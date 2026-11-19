@@ -31,11 +31,24 @@ impl StaThumbnailPool {
                     .name(format!("files-thumb-sta-{}", i))
                     .spawn(move || {
                         #[cfg(windows)]
-                        let _com = unsafe {
-                            windows::Win32::System::Com::CoInitializeEx(
-                                None,
-                                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-                            )
+                        struct PoolComGuard(bool);
+                        #[cfg(windows)]
+                        impl Drop for PoolComGuard {
+                            fn drop(&mut self) {
+                                if self.0 {
+                                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                                }
+                            }
+                        }
+                        #[cfg(windows)]
+                        let _com = {
+                            let hr = unsafe {
+                                windows::Win32::System::Com::CoInitializeEx(
+                                    None,
+                                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                                )
+                            };
+                            PoolComGuard(hr.is_ok())
                         };
                         loop {
                             let job = {
@@ -53,7 +66,7 @@ impl StaThumbnailPool {
                                 guard.pop_front()
                             };
                             if let Some(task) = job {
-                                task();
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
                             }
                         }
                     });
@@ -251,13 +264,10 @@ impl ThumbnailService {
         path: &FilesPath,
         size: ThumbnailSize,
     ) -> Result<ThumbnailResult> {
-        use std::ffi::OsStr;
+        
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Graphics::Gdi::{
-            CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, SelectObject,
-            BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIBSECTION, DIB_RGB_COLORS, RGBQUAD, SRCCOPY,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::GetIconInfo;
+        
+        
 
         let wide_path: Vec<u16> = path
             .as_path()
@@ -318,7 +328,7 @@ impl ThumbnailService {
         #[cfg(windows)]
         {
             use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
-            use windows::Win32::UI::Shell::SHGFI_SYSICONINDEX;
+            
 
             let mut sys_info =
                 unsafe { std::mem::zeroed::<windows::Win32::UI::Shell::SHFILEINFOW>() };
@@ -345,15 +355,14 @@ impl ThumbnailService {
                     // Get the HICON at native 256×256 resolution
                     if let Ok(hicon) =
                         unsafe { image_list.GetIcon(sys_info.iIcon, ILD_TRANSPARENT.0) }
-                    {
-                        if !hicon.is_invalid() {
+                        && !hicon.is_invalid() {
                             let pixels = unsafe { Self::extract_icon_pixels(hicon, cx, cy) };
                             // Destroy icon immediately after extraction — single cleanup point
                             unsafe {
                                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(hicon);
                             }
-                            if let Some(data) = pixels {
-                                if data.len() >= (cx * cy * 4) as usize {
+                            if let Some(data) = pixels
+                                && data.len() >= (cx * cy * 4) as usize {
                                     let mut centered = data;
                                     Self::enlarge_icon_content(&mut centered, cx, cy);
                                     return Ok(ThumbnailResult {
@@ -363,10 +372,8 @@ impl ThumbnailService {
                                         format: ImageFormat::Bmp,
                                     });
                                 }
-                            }
                             // If pixel extraction failed or data too small, fall through to next fallback
                         }
-                    }
                 }
             }
         }
@@ -517,7 +524,7 @@ impl ThumbnailService {
     #[cfg(windows)]
     unsafe fn read_hbitmap_pixels(
         hbitmap: windows::Win32::Graphics::Gdi::HBITMAP,
-    ) -> Option<(Vec<u8>, u32, u32)> {
+    ) -> Option<(Vec<u8>, u32, u32)> { unsafe {
         use windows::Win32::Graphics::Gdi::*;
 
         let mut bitmap = std::mem::zeroed::<BITMAP>();
@@ -540,8 +547,6 @@ impl ThumbnailService {
         if hdc.is_invalid() {
             return None;
         }
-
-        let old_obj = SelectObject(hdc, hbitmap.into());
 
         let bmp_info_header = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -567,6 +572,7 @@ impl ThumbnailService {
         };
 
         let mut pixels = vec![0u8; (w * h * 4) as usize];
+        // MSDN: hbitmap must NOT be selected into `hdc` during GetDIBits
         let result = GetDIBits(
             hdc,
             hbitmap,
@@ -576,8 +582,6 @@ impl ThumbnailService {
             &mut bmp_info,
             DIB_RGB_COLORS,
         );
-
-        SelectObject(hdc, old_obj);
         let _ = DeleteDC(hdc);
 
         if result == 0 {
@@ -585,7 +589,7 @@ impl ThumbnailService {
         } else {
             Some((pixels, w, h))
         }
-    }
+    }}
 
     /// Resize BGRA pixel data to fit within (target_w × target_h) maintaining aspect
     /// ratio (Lanczos3), then center on a (target_w × target_h) transparent canvas.
@@ -630,7 +634,7 @@ impl ThumbnailService {
 
         // Convert BGRA → RGBA for the image crate
         let mut rgba = pixels.to_vec();
-        for chunk in rgba.chunks_exact_mut(4) {
+        for chunk in rgba.as_chunks_mut::<4>().0 {
             chunk.swap(0, 2);
         }
 
@@ -642,7 +646,7 @@ impl ThumbnailService {
         } else {
             // Convert RGBA back for direct copy
             let mut direct = src_img.into_raw();
-            for chunk in direct.chunks_exact_mut(4) {
+            for chunk in direct.as_chunks_mut::<4>().0 {
                 chunk.swap(0, 2);
             }
             return Self::center_pad_bgra(&direct, scaled_w, scaled_h, target_w, target_h);
@@ -652,7 +656,7 @@ impl ThumbnailService {
 
         // Convert back to BGRA for center-padding
         let mut resized_bgra = resized_rgba;
-        for chunk in resized_bgra.chunks_exact_mut(4) {
+        for chunk in resized_bgra.as_chunks_mut::<4>().0 {
             chunk.swap(0, 2);
         }
 
@@ -708,122 +712,118 @@ impl ThumbnailService {
         use windows::Win32::Graphics::Gdi::*;
         use windows::Win32::UI::WindowsAndMessaging::GetIconInfo;
 
-        let mut icon_info = std::mem::zeroed::<windows::Win32::UI::WindowsAndMessaging::ICONINFO>();
-        if GetIconInfo(hicon, &mut icon_info).is_ok() {
-            // Get the color bitmap from the icon
-            let hbitmap = icon_info.hbmColor;
-            if !hbitmap.is_invalid() {
-                // Get bitmap info
-                let mut bitmap = std::mem::zeroed::<BITMAP>();
-                if GetObjectW(
-                    hbitmap.into(),
-                    std::mem::size_of::<BITMAP>() as i32,
-                    Some(&mut bitmap as *mut _ as *mut _),
-                ) != 0
-                {
-                    let bmp_width = bitmap.bmWidth as u32;
-                    let bmp_height = bitmap.bmHeight as u32;
-                    let bmp_bpp = bitmap.bmBitsPixel as u32;
+        unsafe {
+            let mut icon_info = std::mem::zeroed::<windows::Win32::UI::WindowsAndMessaging::ICONINFO>();
+            if GetIconInfo(hicon, &mut icon_info).is_ok() {
+                // Get the color bitmap from the icon
+                let hbitmap = icon_info.hbmColor;
+                if !hbitmap.is_invalid() {
+                    // Get bitmap info
+                    let mut bitmap = std::mem::zeroed::<BITMAP>();
+                    if GetObjectW(
+                        hbitmap.into(),
+                        std::mem::size_of::<BITMAP>() as i32,
+                        Some(&mut bitmap as *mut _ as *mut _),
+                    ) != 0
+                    {
+                        let bmp_width = bitmap.bmWidth as u32;
+                        let bmp_height = bitmap.bmHeight as u32;
+                        let _bmp_bpp = bitmap.bmBitsPixel as u32;
 
-                    if bmp_width > 0 && bmp_height > 0 {
-                        // Create a compatible DC
-                        let hdc = CreateCompatibleDC(None);
-                        if !hdc.is_invalid() {
-                            // Select the bitmap into the DC
-                            let old_obj = SelectObject(hdc, hbitmap.into());
+                        if bmp_width > 0 && bmp_height > 0 {
+                            // Create a compatible DC (do NOT select hbitmap into hdc for GetDIBits per MSDN)
+                            let hdc = CreateCompatibleDC(None);
+                            if !hdc.is_invalid() {
+                                // Prepare BITMAPINFO structure for GetDIBits
+                                let bmp_info_header = BITMAPINFOHEADER {
+                                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                                    biWidth: bmp_width as i32,
+                                    biHeight: -(bmp_height as i32), // Negative = top-down
+                                    biPlanes: 1,
+                                    biBitCount: 32,
+                                    biCompression: 0, // BI_RGB
+                                    biSizeImage: bmp_width * bmp_height * 4,
+                                    biXPelsPerMeter: 0,
+                                    biYPelsPerMeter: 0,
+                                    biClrUsed: 0,
+                                    biClrImportant: 0,
+                                };
+                                let mut bmp_info = BITMAPINFO {
+                                    bmiHeader: bmp_info_header,
+                                    bmiColors: [RGBQUAD {
+                                        rgbBlue: 0,
+                                        rgbGreen: 0,
+                                        rgbRed: 0,
+                                        rgbReserved: 0,
+                                    }; 1],
+                                };
 
-                            // Prepare BITMAPINFO structure for GetDIBits
-                            let bmp_info_header = BITMAPINFOHEADER {
-                                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                                biWidth: bmp_width as i32,
-                                biHeight: -(bmp_height as i32), // Negative = top-down
-                                biPlanes: 1,
-                                biBitCount: 32,
-                                biCompression: 0, // BI_RGB
-                                biSizeImage: bmp_width * bmp_height * 4,
-                                biXPelsPerMeter: 0,
-                                biYPelsPerMeter: 0,
-                                biClrUsed: 0,
-                                biClrImportant: 0,
-                            };
-                            let mut bmp_info = BITMAPINFO {
-                                bmiHeader: bmp_info_header,
-                                bmiColors: [RGBQUAD {
-                                    rgbBlue: 0,
-                                    rgbGreen: 0,
-                                    rgbRed: 0,
-                                    rgbReserved: 0,
-                                }; 1],
-                            };
+                                // Allocate buffer for the pixel data
+                                let pixel_data_size = (bmp_width * bmp_height * 4) as usize;
+                                let mut pixel_data = vec![0u8; pixel_data_size];
 
-                            // Allocate buffer for the pixel data
-                            let pixel_data_size = (bmp_width * bmp_height * 4) as usize;
-                            let mut pixel_data = vec![0u8; pixel_data_size];
+                                // Extract the actual DIB bits
+                                let dib_result = GetDIBits(
+                                    hdc,
+                                    hbitmap,
+                                    0,
+                                    bmp_height,
+                                    Some(pixel_data.as_mut_ptr() as *mut _),
+                                    &mut bmp_info,
+                                    DIB_RGB_COLORS,
+                                );
+                                let _ = DeleteDC(hdc);
 
-                            // Extract the actual DIB bits
-                            let dib_result = GetDIBits(
-                                hdc,
-                                hbitmap,
-                                0,
-                                bmp_height,
-                                Some(pixel_data.as_mut_ptr() as *mut _),
-                                &mut bmp_info,
-                                DIB_RGB_COLORS,
-                            );
-
-                            // Restore old bitmap and clean up
-                            SelectObject(hdc, old_obj);
-                            let _ = DeleteDC(hdc);
-
-                            if dib_result != 0 {
-                                // Successfully extracted pixel data
-                                // Resize if needed to match requested dimensions
-                                if bmp_width == width && bmp_height == height {
+                                if dib_result != 0 {
+                                    // Successfully extracted pixel data
+                                    // Resize if needed to match requested dimensions
+                                    if bmp_width == width && bmp_height == height {
                                         let _ = DeleteObject(hbitmap.into());
                                         if !icon_info.hbmMask.is_invalid() {
                                             let _ = DeleteObject(icon_info.hbmMask.into());
                                         }
                                         return Some(pixel_data);
-                                } else {
-                                    // Lanczos3 interpolation via the image crate (high quality, minimal aliasing)
-                                    use image::imageops::FilterType;
-                                    // Source data is BGRA (from GetDIBits); swap to RGBA for the image crate
-                                    for chunk in pixel_data.chunks_exact_mut(4) {
-                                        chunk.swap(0, 2);
-                                    }
-                                    let src_img =
-                                        image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
-                                            bmp_width, bmp_height, pixel_data,
-                                        );
-                                    if let Some(src_img) = src_img {
-                                        let mut resized_img = image::imageops::resize(
-                                            &src_img,
-                                            width,
-                                            height,
-                                            FilterType::Lanczos3,
-                                        );
-                                        // Swap back to BGRA for the rest of the pipeline
-                                        for chunk in resized_img.chunks_exact_mut(4) {
+                                    } else {
+                                        // Lanczos3 interpolation via the image crate (high quality, minimal aliasing)
+                                        use image::imageops::FilterType;
+                                        // Source data is BGRA (from GetDIBits); swap to RGBA for the image crate
+                                        for chunk in pixel_data.as_chunks_mut::<4>().0 {
                                             chunk.swap(0, 2);
                                         }
-                                        let resized = resized_img.into_raw();
-                                        let _ = DeleteObject(hbitmap.into());
-                                        if !icon_info.hbmMask.is_invalid() {
-                                            let _ = DeleteObject(icon_info.hbmMask.into());
+                                        let src_img =
+                                            image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                                                bmp_width, bmp_height, pixel_data,
+                                            );
+                                        if let Some(src_img) = src_img {
+                                            let mut resized_img = image::imageops::resize(
+                                                &src_img,
+                                                width,
+                                                height,
+                                                FilterType::Lanczos3,
+                                            );
+                                            // Swap back to BGRA for the rest of the pipeline
+                                            for chunk in resized_img.as_chunks_mut::<4>().0 {
+                                                chunk.swap(0, 2);
+                                            }
+                                            let resized = resized_img.into_raw();
+                                            let _ = DeleteObject(hbitmap.into());
+                                            if !icon_info.hbmMask.is_invalid() {
+                                                let _ = DeleteObject(icon_info.hbmMask.into());
+                                            }
+                                            return Some(resized);
                                         }
-                                        return Some(resized);
                                     }
                                 }
                             }
                         }
                     }
+                    // Clean up bitmap if we didn't extract successfully
+                    let _ = DeleteObject(hbitmap.into());
                 }
-                // Clean up bitmap if we didn't extract successfully
-                let _ = DeleteObject(hbitmap.into());
-            }
-            // Clean up mask bitmap if present
-            if !icon_info.hbmMask.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmMask.into());
+                // Clean up mask bitmap if present
+                if !icon_info.hbmMask.is_invalid() {
+                    let _ = DeleteObject(icon_info.hbmMask.into());
+                }
             }
         }
         None
@@ -892,7 +892,7 @@ impl ThumbnailService {
         }
 
         // Convert from BGRA to RGBA for the image crate
-        for chunk in content.chunks_exact_mut(4) {
+        for chunk in content.as_chunks_mut::<4>().0 {
             chunk.swap(0, 2);
         }
 
@@ -906,7 +906,7 @@ impl ThumbnailService {
 
             // Convert back from RGBA to BGRA
             let mut result = scaled.into_raw();
-            for chunk in result.chunks_exact_mut(4) {
+            for chunk in result.as_chunks_mut::<4>().0 {
                 chunk.swap(0, 2);
             }
 
@@ -938,7 +938,7 @@ impl ThumbnailService {
 
         // Convert to RGBA for image crate processing
         let mut rgba = pixels.to_vec();
-        for chunk in rgba.chunks_exact_mut(4) {
+        for chunk in rgba.as_chunks_mut::<4>().0 {
             chunk.swap(0, 2);
         }
 
@@ -965,7 +965,7 @@ impl ThumbnailService {
 
         // Convert back to BGRA
         let mut result = sharpened.into_raw();
-        for chunk in result.chunks_exact_mut(4) {
+        for chunk in result.as_chunks_mut::<4>().0 {
             chunk.swap(0, 2);
         }
         pixels.copy_from_slice(&result);
@@ -989,24 +989,21 @@ impl ThumbnailService {
         }
 
         // 1. Try native ThumbnailService extraction (Windows IShellItemImageFactory WIC / Media Foundation, or image crate)
-        if let Ok(res) = self.extract_thumbnail(path, size) {
-            if res.width > 0
+        if let Ok(res) = self.extract_thumbnail(path, size)
+            && res.width > 0
                 && res.height > 0
                 && res.data.len() >= (res.width * res.height * 4) as usize
             {
                 let mut rgba = res.data;
-                for px in rgba.chunks_exact_mut(4) {
+                for px in rgba.as_chunks_mut::<4>().0 {
                     px.swap(0, 2); // BGRA -> RGBA
                 }
                 if let Some(buf) =
                     image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(res.width, res.height, rgba)
-                {
-                    if buf.save(&out_path).is_ok() {
+                    && buf.save(&out_path).is_ok() {
                         return Some(out_path);
                     }
-                }
             }
-        }
 
         // 2. Cross-platform video/document poster fallback on macOS / Linux
         #[cfg(not(windows))]
@@ -1091,17 +1088,15 @@ impl ThumbnailService {
 
     /// Clear the thumbnail cache
     pub fn clear_cache(&self) {
-        #[cfg(windows)]
-        {
-            let mut cache = self.cache.lock().unwrap();
-            cache.clear();
-            tracing::info!("Thumbnail cache cleared");
-        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.clear();
+        tracing::info!("Thumbnail cache cleared");
     }
 
     /// Get thumbnail for a directory. Uses the newest non-hidden file to create a
     /// composite "preview" thumbnail that matches Windows native folder styling.
     #[cfg(windows)]
+    #[allow(dead_code)]
     fn extract_folder_thumbnail(
         &self,
         path: &FilesPath,
@@ -1130,19 +1125,15 @@ impl ThumbnailService {
 
         // 3. Compose — swap BGRA→RGBA before creating ImageBuffer
         let mut folder_icon_rgba = folder_icon_bgra;
-        for pixel in folder_icon_rgba.chunks_exact_mut(4) {
-            let tmp = pixel[0]; // B
-            pixel[0] = pixel[2]; // R → B position
-            pixel[2] = tmp; // B → R position
+        for pixel in folder_icon_rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2); // B → R position
         }
         let folder_icon = ImageBuffer::<image::Rgba<u8>, _>::from_raw(cx, cy, folder_icon_rgba)
             .ok_or_else(|| anyhow!("Failed to parse folder icon buffer"))?;
         // file_thumb.data is already in BGRA format from extract_thumbnail, swap too
         let mut file_rgba = file_thumb.data;
-        for pixel in file_rgba.chunks_exact_mut(4) {
-            let tmp = pixel[0];
-            pixel[0] = pixel[2];
-            pixel[2] = tmp;
+        for pixel in file_rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
         }
         let file_content = ImageBuffer::<image::Rgba<u8>, _>::from_raw(cx, cy, file_rgba)
             .ok_or_else(|| anyhow!("Failed to parse content thumbnail buffer"))?;
@@ -1159,15 +1150,8 @@ impl ThumbnailService {
 
     /// Get cached thumbnail if available
     pub fn get_cached(&self, path: &FilesPath) -> Option<ThumbnailResult> {
-        #[cfg(windows)]
-        {
-            let mut cache = self.cache.lock().unwrap();
-            cache.get(path).cloned()
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.get(path).cloned()
     }
 
     /// Fast probe of the Windows shell thumbnail cache (`SIIGBF_INCACHEONLY`)
@@ -1214,14 +1198,9 @@ impl ThumbnailService {
         if w == 0 || h == 0 {
             return None;
         }
-        if w == cx && h == cy {
-            Some(ThumbnailResult {
-                data,
-                width: w,
-                height: h,
-                format: ImageFormat::Bmp,
-            })
-        } else if w <= cx && h <= cy && (w >= (cx * 3) / 4 || h >= (cy * 3) / 4) {
+        if (w == cx && h == cy)
+            || (w <= cx && h <= cy && (w >= (cx * 3) / 4 || h >= (cy * 3) / 4))
+        {
             Some(ThumbnailResult {
                 data,
                 width: w,
@@ -1322,14 +1301,14 @@ impl ThumbnailService {
             return false;
         }
         let mut rgba = bgra[..(w as usize * h as usize * 4)].to_vec();
-        for ch in rgba.chunks_exact_mut(4) {
+        for ch in rgba.as_chunks_mut::<4>().0 {
             ch.swap(0, 2);
         }
 
         // Reject blank extractions (single solid color or fully transparent)
         let mut distinct = std::collections::HashSet::new();
         let mut any_opaque = false;
-        for px in rgba.chunks_exact(4).step_by(64) {
+        for px in rgba.as_chunks::<4>().0.iter().step_by(64) {
             if px[3] != 0 {
                 any_opaque = true;
             }
@@ -1342,7 +1321,9 @@ impl ThumbnailService {
             return false;
         }
 
-        let tmp_path = out_path.with_extension("png.tmp");
+        static PNG_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = PNG_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = out_path.with_extension(format!("{}.{}.png.tmp", std::process::id(), seq));
         let Ok(file) = std::fs::File::create(&tmp_path) else {
             return false;
         };
@@ -1351,11 +1332,9 @@ impl ThumbnailService {
         if encoder
             .write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)
             .is_ok()
-        {
-            if std::fs::rename(&tmp_path, out_path).is_ok() {
+            && std::fs::rename(&tmp_path, out_path).is_ok() {
                 return true;
             }
-        }
         let _ = std::fs::remove_file(&tmp_path);
         false
     }
@@ -1484,11 +1463,10 @@ impl ThumbnailService {
         if out_png.file_name().is_none() {
             return false;
         }
-        if let Some(parent) = out_png.parent() {
-            if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
+        if let Some(parent) = out_png.parent()
+            && !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
                 return false;
             }
-        }
 
         let Ok(res) = self.extract_shell_icon(path, size) else {
             return false;
@@ -1506,7 +1484,7 @@ impl ThumbnailService {
 
         let mut rgba = res.data;
         rgba.truncate(expected_len);
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
 
@@ -1683,9 +1661,7 @@ mod platform_tests {
     fn test_service_new_and_default_are_equivalent() {
         let service = ThumbnailService::new();
         let default_service = ThumbnailService::default();
-        assert!(true); // Both created without panic
-        let _ = default_service;
-        let _ = service;
+        let _ = (service, default_service);
     }
 
     #[test]
@@ -1907,7 +1883,7 @@ mod tests {
         let mut temp_file = NamedTempFile::new().unwrap();
         let bmp_data = create_minimal_bmp(4, 4);
         temp_file.write_all(&bmp_data).unwrap();
-        temp_file.flush();
+        let _ = temp_file.flush();
 
         let service = ThumbnailService::new();
         let path = FilesPath::new(temp_file.path().to_str().unwrap());
@@ -1919,7 +1895,7 @@ mod tests {
         let thumb = result.unwrap();
         assert_eq!(thumb.width, 32);
         assert_eq!(thumb.height, 32);
-        assert!(thumb.data.len() > 0);
+        assert!(!thumb.data.is_empty());
     }
 
     #[cfg(windows)]
@@ -1956,7 +1932,7 @@ mod tests {
 
         // Main thread can also use the service
         let path = FilesPath::new("C:\\test\\file2.txt");
-        let _ = service.clear_cache();
+        service.clear_cache();
         let result = service.get_cached(&path);
 
         // Result should be None (file doesn't exist)
@@ -2011,7 +1987,7 @@ mod tests {
         // Minimal BMP
         let bmp_header = create_minimal_bmp(4, 4);
         temp_file.write_all(&bmp_header).unwrap();
-        temp_file.flush();
+        let _ = temp_file.flush();
 
         let service = ThumbnailService::new();
         let path = FilesPath::new(temp_file.path().to_str().unwrap());
@@ -2030,8 +2006,9 @@ mod tests {
 }
 
 // Helper function to create minimal BMP for testing
+#[cfg(test)]
 fn create_minimal_bmp(width: u32, height: u32) -> Vec<u8> {
-    let row_size = ((width * 3 + 3) / 4) * 4;
+    let row_size = (width * 3).div_ceil(4) * 4;
     let pixel_data_size = row_size * height;
     let file_size = 54 + pixel_data_size;
 
@@ -2039,7 +2016,7 @@ fn create_minimal_bmp(width: u32, height: u32) -> Vec<u8> {
 
     // BMP Header
     data.extend_from_slice(&[0x42, 0x4D]); // "BM"
-    data.extend_from_slice(&(file_size as u32).to_le_bytes());
+    data.extend_from_slice(&file_size.to_le_bytes());
     data.extend_from_slice(&[0, 0, 0, 0]); // Reserved
     data.extend_from_slice(&(54u32).to_le_bytes()); // Pixel data offset
 
@@ -2050,7 +2027,7 @@ fn create_minimal_bmp(width: u32, height: u32) -> Vec<u8> {
     data.extend_from_slice(&(1u16).to_le_bytes()); // Color planes
     data.extend_from_slice(&(24u16).to_le_bytes()); // Bits per pixel
     data.extend_from_slice(&[0, 0, 0, 0]); // Compression (none)
-    data.extend_from_slice(&(pixel_data_size as u32).to_le_bytes());
+    data.extend_from_slice(&pixel_data_size.to_le_bytes());
     data.extend_from_slice(&[0, 0, 0, 0]); // X pixels per meter
     data.extend_from_slice(&[0, 0, 0, 0]); // Y pixels per meter
     data.extend_from_slice(&[0, 0, 0, 0]); // Colors in color table
@@ -2062,9 +2039,7 @@ fn create_minimal_bmp(width: u32, height: u32) -> Vec<u8> {
         for _ in 0..width {
             data.extend_from_slice(&[255, 0, 0]); // Blue
         }
-        for _ in 0..padding {
-            data.push(0);
-        }
+        data.resize(data.len() + padding as usize, 0);
     }
 
     data

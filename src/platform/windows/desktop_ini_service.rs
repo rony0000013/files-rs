@@ -1,19 +1,31 @@
 use crate::core::path_util::FilesPath;
 use anyhow::Result;
-use std::fs;
 
 pub struct DesktopIniService;
 
 impl DesktopIniService {
     /// Reads the desktop.ini file for a folder to find custom icons or localized names
     pub async fn read_folder_customization(path: &FilesPath) -> Result<Option<String>> {
-        let ini_path = path.as_path().join(".desktop.ini");
-        if !ini_path.exists() {
+        let primary = path.as_path().join("desktop.ini");
+        let legacy = path.as_path().join(".desktop.ini");
+        let ini_path = if primary.exists() {
+            primary
+        } else if legacy.exists() {
+            legacy
+        } else {
             return Ok(None);
-        }
+        };
 
-        let content = fs::read_to_string(ini_path)?;
-        // Simplified: just return the content for now; real impl would parse [CShellClassInfo]
+        let bytes = tokio::fs::read(ini_path).await?;
+        let content = if bytes.starts_with(&[0xFF, 0xFE]) {
+            let u16s: Vec<u16> = bytes[2..]
+                .as_chunks::<2>().0.iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&u16s)
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
         Ok(Some(content))
     }
 }

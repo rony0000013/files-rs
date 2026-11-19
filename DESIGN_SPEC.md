@@ -8,8 +8,8 @@
 ## 1. Window & Shell Chrome
 
 ### 1.1 Mica Background Material
-- **API**: Call `window-vibrancy::apply_mica(hwnd, Some(true))` immediately after window creation, before first paint. `Some(true)` = dark tint variant on dark theme; `Some(false)` = light.
-- **Fallback on Windows 10**: Mica is unavailable. Fall back to `apply_acrylic(hwnd, Some(0x01000000))` (near-opaque Acrylic). On failure, use a solid `#202020` (dark) / `#F3F3F3` (light) background.
+- **API**: Call `window_vibrancy::apply_mica(hwnd, Some(true))` (or `apply_tabbed(hwnd, Some(true))` for Mica Alt) immediately after window creation, before first paint. `Some(true)` = dark tint variant on dark theme; `Some(false)` = light.
+- **Fallback on Windows 10**: Mica is unavailable. Fall back to `apply_acrylic(hwnd, Some((24, 24, 24, 200)))` (near-opaque Acrylic). On failure, use a solid `#202020` (dark) / `#F3F3F3` (light) background.
 - **Re-apply on theme change**: Listen for `WM_SETTINGCHANGE` with `lParam = "ImmersiveColorSet"`. Re-call apply_mica with updated dark/light flag.
 - **DWM extend frame**: Call `DwmExtendFrameIntoClientArea` with `MARGINS { -1, -1, -1, -1 }` to extend the Mica effect over the entire client area. This is what makes the window background material visible.
 - **Transparency of all panels**: The NavBar, Sidebar, and content area backgrounds must be **semi-transparent or fully transparent** so the Mica material shows through. Never use opaque fills for primary surfaces.
@@ -24,8 +24,8 @@
 - **System Dialog Replacement**: The app can optionally replace the system Open/Save dialogs by injecting/registering specialized DLLs (`Files.App.OpenDialog64.dll`) via `regsvr32`.
 
 ### 1.3 Window Sizing & Responsive Breakpoints
-- **Default size on first launch**: 1280×800 px, centered on primary monitor.
-- **Minimum size**: 640×480 px enforced via `WM_GETMINMAXINFO`.
+- **Default size on first launch**: 1280×800 px fallback bounds (GPUI implementation opens maximized by default).
+- **Minimum size**: 640×480 px WinUI baseline (`500×340 px` enforced in `src/main.rs` via `window_min_size`).
 - **Sidebar hidden breakpoint**: When window width < 750px (`MultiplePaneWidthThreshold`), the dual-pane button becomes unavailable. The sidebar can still be toggled manually.
 - **Navbar collapse breakpoint**: When window width < 540px, the Forward, Up, and Refresh buttons collapse into a single `...` overflow button (`FlyoutButton`). The Back button always remains visible.
 - **Sidebar resize**: User can drag the splitter between sidebar and content. Clamp: min 180px, max 500px. Persist width in config.
@@ -44,7 +44,7 @@
 │  [ShelfToggle 36×32][StatusCenter 36×32][UpdateBtn? 36×32]  │
 ├─────────────────┬────────────────────────────────────────────┤  ← y=88
 │ Sidebar         │  [Toolbar — 40px, shown if enabled]        │
-│ 250px default   ├────────────────────────────────────────────┤  ← y=128
+│ 256px default   ├────────────────────────────────────────────┤  ← y=128
 │ min:180 max:500 │  [File Content Area — flex, overflow:auto] │
 │                 │                                            │
 │ [▌] ← splitter │  (Details / Grid / Columns / Home views)   │
@@ -76,7 +76,9 @@ When dual pane is active, the File Content Area splits:
 
 Files-community surfaces are built on WinUI 3 semantic color tokens that adapt to system theme (Light/Dark) and accent color. Every GPUI color must map to an equivalent semantic meaning.
 
-| WinUI Token | Dark Mode RGBA | Light Mode RGBA | Usage |
+> **Byte-Order Warning:** Table 2.1 lists WinUI XAML hex values in **`#AARRGGBB`** format, whereas GPUI's `rgba(u32)` takes **`0xRRGGBBAA`** (see `src/ui/constants.rs` and `§22.1` for the live GPUI `0xRRGGBBAA` Unibody tokens).
+
+| WinUI Token | Dark Mode RGBA (`#AARRGGBB`) | Light Mode RGBA (`#AARRGGBB`) | Usage |
 |---|---|---|---|
 | `App.Theme.AddressBar.BackgroundBrush` | `#00000000` | `#00000000` | NavBar background (Mica shows through) |
 | `SubtleFillColorSecondary` | `#0FFFFFFF` (6.3%) | `#06000000` (3.7%) | Item hover background |
@@ -105,7 +107,7 @@ fn read_accent_color() -> Rgba {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let dwm = hkcu.open_subkey("Software\\Microsoft\\Windows\\DWM").ok();
     if let Some(key) = dwm {
-        let abgr: u32 = key.get_value("AccentColor").unwrap_or(0xFF0078D4);
+        let abgr: u32 = key.get_value("AccentColor").unwrap_or(0xFFD47800);
         // Convert ABGR → RGBA for GPUI
         let a = ((abgr >> 24) & 0xFF) as u8;
         let b = ((abgr >> 16) & 0xFF) as u8;
@@ -145,7 +147,7 @@ fn is_dark_theme() -> bool {
     true // default dark
 }
 ```
-- **Re-check on `WM_SETTINGCHANGE("ImmersiveColorSet")` and update all GPUI theme tokens.
+- **Re-check on `WM_SETTINGCHANGE("ImmersiveColorSet")`**: Update all GPUI theme tokens dynamically.
 - **App Background Image**: Users can specify a global background image (`AppThemeBackgroundImageSource`) with configurable `AppThemeBackgroundImageOpacity`, `Stretch` (Fit/Tile/Center), and alignment settings. This image is rendered behind all panels using Mica/Acrylic as a semi-transparent filter.
 - **Inactive Pane Dimming**: In dual-pane mode, the inactive pane's background color shifts to `AppThemeFileAreaSecondaryBackgroundColor` to emphasize the current focus.
 
@@ -198,8 +200,6 @@ Never hard-code the font string. GPUI must load this font at startup and use it 
 - **No bold for regular content**: Do not bold file names or dates — this matches the Files-community aesthetic of clean, regular-weight body text.
 - **Selection highlight**: When text is selected (rename mode), use system selection colors, not custom ones.
 
-Detect font at runtime: if `Windows 10 Build >= 22000` → "Segoe UI Variable" else "Segoe UI".
-
 ### 3.4 Relative Date Formatting
 All timestamps support a "Relative" display mode (`ApplicationDateTimeFormatter`):
 - **< 1 min**: "Just now"
@@ -217,8 +217,8 @@ The TabBar occupies the titlebar region of the window. It is simultaneously the 
 
 ### 4.1 Dimensions & Spacing
 - **Strip height**: 40px total. Tabs have `margin-top: 10px`, making each tab 30px tall.
-- **Tab min width**: 80px (compressed when many tabs are open).
-- **Tab max width**: 240px (at this point tabs stop growing even with fewer tabs).
+- **Tab min width**: 80px WinUI baseline (`TAB_MIN_W = 96.0` in `src/ui/components/tab_bar.rs`).
+- **Tab max width**: 240px WinUI baseline (`TAB_MAX_W = 210.0`, `PINNED_TAB_W = 42.0` in `tab_bar.rs`).
 - **Tab horizontal padding**: 8px left, 4px right (before close button).
 - **Corner radius** (top corners only): 8px on active tab, 6px on inactive tabs.
 - **Tab strip left margin**: 4px from the left edge (space for the "tab actions" button).
@@ -337,11 +337,6 @@ All buttons share the `AddressToolbarButtonStyle`:
 - Clicking an item navigates directly to that history entry (skipping intermediate entries).
 - Placement: `BottomEdgeAlignedLeft`.
 
-### 5.4 Navigation Context & Special Interactions
-- **Chevron button on each segment**: `▾` opens `MenuFlyout` listing sibling directories in that parent folder, enabling quick lateral navigation.
-- **Double-click Empty Space**: Double-clicking the empty background area of the breadcrumb bar or the file list navigates to the parent directory (`DoubleClickToGoUp`).
-- **Navigation Context**: When navigating "Up", the view must scroll to and highlight the folder just exited (`ScrollToPreviousFolderWhenNavigatingUp`).
-
 ### 5.2 Omnibar (center, flex-grow, column spacing 4px)
 
 The Omnibar is a mode-switching control. Three named modes tab across the same space:
@@ -402,11 +397,16 @@ Positioned right of the Omnibar, spacing 4px between items. When items are prese
 | Status Center | 36×32 `Button` | always when any op is active | Click opens `StatusCenter` flyout (400px wide, 120–500px tall). Shows `ProgressRing` during active ops, `InfoBadge` showing count. Badge color: success green / warning yellow / error red |
 | Update available | 36×32 `Button` | only when update detected | Click downloads/installs update. Shows `ProgressRing` while downloading. |
 
+### 5.4 Navigation Context & Special Interactions
+- **Chevron button on each segment**: `▾` opens `MenuFlyout` listing sibling directories in that parent folder, enabling quick lateral navigation.
+- **Double-click Empty Space**: Double-clicking the empty background area of the breadcrumb bar or the file list navigates to the parent directory (`DoubleClickToGoUp`).
+- **Navigation Context**: When navigating "Up", the view must scroll to and highlight the folder just exited (`ScrollToPreviousFolderWhenNavigatingUp`).
+
 ---
 
 ## 6. Sidebar
 
-The sidebar is implemented via `NavigationViewItemButtonStyle.xaml` with a custom scroll view. Width: **250px default**, resizable **180px–500px** by dragging the right splitter edge.
+The sidebar is implemented via `NavigationViewItemButtonStyle.xaml` with a custom scroll view. Width: **256px default** (`UiConstants::SIDEBAR_WIDTH_RAW`), resizable **180px–500px** by dragging the right splitter edge.
 
 ### 6.1 Section Structure & Visibility Rules
 
@@ -639,8 +639,8 @@ Pressing a segment switches the current tab's view mode and persists per-folder 
 ## 8. File List — View Modes
 
 The file list is the core content area. All views share:
-- Virtualized rendering using GPUI's `List` or `UniformList` — only visible rows are rendered. This is **mandatory** for directories with 100k+ items.
-- A single unified `DirectoryLoader` produces items as a `Stream<Item=StorableItem>`. Items are batched into the UI in groups of 100.
+- Virtualized rendering using GPUI's `uniform_list` (for flat views) and binary-searched windowed `render_virtualized_grouped_list` in `src/ui/views/main_view_grouped.rs` (for variable-height grouped views) — only visible rows are rendered. This is **mandatory** for directories with 50k–100k+ items.
+- Progressive navigation (`src/app_navigation.rs`) reads Phase 1 via `std::fs::read_dir` and enriches metadata in `2,048`-item $O(1)$-indexed Phase 2 batches (`jwalk` powers parallel recursive search).
 - Selection state is maintained in `SelectionState` (set of indices or paths). It is shared across all view modes for the same pane.
 - Keyboard navigation works in all views.
 
@@ -687,15 +687,15 @@ The Details view (`DetailsLayoutPage.xaml`) is a virtualized list with resizable
 File names are sorted using a **natural string comparer** (numbers in strings sorted numerically):
 - "File 2" comes before "File 10" ✓  
 - "img_100" comes after "img_20" ✓  
-Implementation: the `NaturalStringComparer.cs` uses `CompareStringEx` Win32 API with `SORT_DIGITSASNUMBERS` flag. Use `windows-rs` equivalent.
+Implementation: `Files-community` uses Win32 `CompareStringEx` (`SORT_DIGITSASNUMBERS`); `files-rs` implements a cross-platform zero-allocation equivalent (`natural_cmp`) in `src/ui/views/helpers.rs`.
 
 ### 8.2 Grid / Tiles View
 
 The Grid view (`GridLayoutPage.xaml`) shows files as icon+label cards in a wrapping grid.
 
 #### Layout
-- Item cell: **100px wide × 120px tall** (default; can be resized by user in settings).
-- Gap between items: **4px** horizontally and vertically.
+- **WinUI baseline:** 100px × 120px default cell, 4px gap.
+- **GPUI implementation (`src/ui/views/grid_view.rs` & `UiConstants`):** Stepped `GridViewSizeKind` tile sizes (`80px..300px` in `20px` increments) with `gap = 6.0`, 3-line filename clamping (`UiConstants::GRID_ITEM_SIZE = 120.0`, `GRID_ITEM_HEIGHT = 130.0`, `GRID_GAP_RAW = 8.0`).
 - Items wrap left-to-right, then new row.
 - All items in a row are the same height (uniform grid, not masonry).
 
@@ -760,7 +760,7 @@ Sort direction: Ascending / Descending (toggle).
 - Interleaved (directories sorted alongside files alphabetically)
 
 ### 8.7 Per-Folder Layout Persistence
-- **Behavior**: The application tracks layout mode (Grid vs Details), Sort field, Sort direction, and Group-by settings on a per-directory basis using a SQLite database (`LayoutPreferencesDatabaseManager`).
+- **Behavior**: The application tracks layout mode (Grid vs Details), Sort field, Sort direction, and Group-by settings on a per-directory basis using JSON config / preferences (`config.rs` in `files-rs`, matching Files-community `LayoutPreferencesDatabaseManager`).
 - **Global Fallback**: If no specific layout is saved for a path, the app falls back to the globally configured default view settings.
 
 **Group by** options:
@@ -771,9 +771,9 @@ OriginalPath, DateDeleted
 ```
 Groups can be **collapsed** (chevron UI on group header row).
 
-Sort and group settings are **per-folder** (stored in `LayoutPreferences` alongside folder path). Optionally: sync across all folders via `SyncFolderPreferencesAcrossDirectories` setting.
+Sort and group settings are **per-folder**. Optionally: sync across all folders via `SyncFolderPreferencesAcrossDirectories` setting.
 
-### 8.5 Selection Mechanics
+### 8.8 Selection Mechanics
 
 - **Single click**: select item (deselect previous).
 - **Ctrl+click**: toggle selection of item (multi-select).
@@ -785,17 +785,16 @@ Sort and group settings are **per-folder** (stored in `LayoutPreferences` alongs
 - **Checkbox mode**: when `ShowCheckboxesWhenSelectingItems` is on, clicking anywhere on the row (not the checkbox) selects it; clicking the checkbox toggles it. Allows building a selection without holding Ctrl.
 - **Select on hover**: when enabled, hovering over an item for a short delay selects it (useful for touch/accessibility). Off by default.
 
-### 8.6 Grouping Header Rows
+### 8.9 Grouping Header Rows
 
 When `GroupBy` is set, group header rows appear between groups:
-- Height: 36px.
+- Height: 28–36px.
 - Background: `CardBackgroundFillColorDefault`.
 - Left: `▼` chevron (click to collapse/expand group) + group name text (13px SemiBold).
 - Right: item count in group (12px `TextFillColorSecondary`).
-- Sticky: group headers remain visible as you scroll through the group (pinned at top).
 - Collapsed group: shows only the header row; items hidden.
 
-### 8.7 Empty State Indicators
+### 8.10 Empty State Indicators
 
 - **Empty folder**: centered vertically in content area. Large folder icon (64px, semi-transparent), then "This folder is empty" (14px `TextFillColorSecondary`).
 - **No search results**: same layout but "No items match your search" and a smaller search icon.
@@ -884,14 +883,13 @@ Shows live preview of selected item:
 | File type | Renderer |
 |-----------|----------|
 | Images (jpg, png, gif, webp, svg) | `resvg` / raw decode via `image` crate |
-| Text, code, markdown | syntax-highlighted text (char limit 10,000) |
-| PDF | first 10 pages via `pdfium-render` or similar |
-| HTML | system WebView2 embed |
-| Audio/Video | system media player embed |
-| Folder | thumbnail grid of first N children |
-| Other | shell `IPreviewHandler` COM interop |
+| Text, code, markdown | syntax-highlighted text (`syntect`/custom highlighter) |
+| PDF | multi-page raster via `pdfium-render` + `lopdf` metadata |
+| Office (docx, xlsx, pptx) | `betteroffice-{docx,xlsx,pptx}` raster + `OfficePreviewHost` (`IPreviewHandler`) |
+| Audio/Video | MediaFoundation `MfPlayer` + `rodio` PCM output + scrub controls |
+| Archives / Folder | virtual entry tree (`ArchiveService`) / child grid |
 
-### Info Pane (right side, same space, tabbed with Preview)
+### 10.3 Info Pane (right side, same space, tabbed with Preview)
 Shows properties of selected item:
 - Name, full path, type, size (folders: calculated async).
 - Created, Modified, Accessed timestamps.
@@ -947,7 +945,7 @@ Shell extension items injected at bottom via `IContextMenu` COM.
 
 ---
 
-## 12.1 Smart Tags Context Menu
+### 12.1 Smart Tags Context Menu
 The `FileTagsContextMenu` provides a reactive interface for managing item tags.
 
 ### Behavioral Logic
@@ -1183,13 +1181,12 @@ fn group_items(items: &[StorableItem], state: &SortState) -> Vec<Group> {
 ```
 
 ### 14.7 Thumbnail & Icon Cache
+*(Note: the live `files-rs` implementation uses `Arc<Mutex<lru::LruCache<...>>>` rather than `DashMap`, bounded to `128` raw bitmaps [`<= 32 MB`] in `ThumbnailService`, `4,096` entries in `ThumbnailCache`, `8,192` in `AppState::icon_cache`, and `256` in `tab_thumbnail_cache`.)*
 ```rust
 struct IconCache {
-    // Keyed by lowercase extension ("png", "rs", "exe")
-    by_extension: DashMap<String, Arc<ImageData>>,
-    // Keyed by full path for special folders and exact thumbnails
-    by_path: DashMap<FilesPath, Arc<ImageData>>,
-    lru: Mutex<LruCache<CacheKey, ()>>,  // max 1000 entries total
+    // Conceptual layout; production code uses bounded lru::LruCache
+    by_extension: std::collections::HashMap<String, std::sync::Arc<ImageData>>,
+    by_path: lru::LruCache<FilesPath, std::sync::Arc<ImageData>>,
 }
 
 impl IconCache {
@@ -1276,7 +1273,7 @@ fn empty_recycle_bin(confirm: bool) -> Result<()> {
 
 ### 15.1 Shell Icon Extraction Pipeline
 ```rust
-// All shell icon calls must happen on the COM STA thread (src/windows_interop.rs).
+// All shell icon calls must happen on the COM STA thread (src/platform/windows/windows_interop.rs).
 // Results are sent back to the UI thread via oneshot channel.
 
 async fn get_shell_icon(path: FilesPath, size: IconSize) -> Result<ImageData> {
@@ -1352,7 +1349,7 @@ Cache strategy:
 | Shield / Admin | `E8D7` | `\u{E8D7}` |
 | Git (branch) | `E902` | custom |
 
-All glyphs rendered via GPUI with font family **"Segoe MDL2 Assets"** (always available on Windows 10+).
+All glyphs rendered via GPUI with font family **"Segoe Fluent Icons"** (`UiConstants::FONT_MDL2`, fallback `"Segoe MDL2 Assets"` on Windows 10).
 
 ### 15.3 Themed Icon System (Files-community Custom Icons)
 Files-community also uses custom `ThemedIcon` SVG paths stored in `PathIcons.xaml` (29 KB of SVG path data). These cover:
@@ -1362,7 +1359,7 @@ Files-community also uses custom `ThemedIcon` SVG paths stored in `PathIcons.xam
 - Git icons (pull, push, sync, branch)
 - View layout icons (single pane, split pane arrangements)
 
-For the Rust port: these must be converted to GPUI `Path`-based rendering or loaded as SVG via `resvg`. Store the SVG path strings in a `themed_icons.rs` constants file, one constant per icon. Render at the correct size using GPUI's vector path API.
+For the Rust port: vector icons use `"Segoe Fluent Icons"` glyphs, `lucide-rs`, and `resvg` SVG rendering (no separate `themed_icons.rs` file is required).
 
 ---
 
@@ -1437,44 +1434,10 @@ When the user drags with the **right mouse button** and drops:
 | Preview pane slide in | 250ms | CubicEaseOut |
 | Status center flyout | 150ms | CubicEaseOut |
 
-### Shell Icon Extraction
-```rust
-// Use windows-rs: SHGetFileInfoW with SHGFI_ICON | SHGFI_SMALLICON
-// Convert HICON to GPUI ImageData via GetIconInfo + GetDIBits
-// Cache by: extension for files, path for special folders
-// Shell Overlays: Use `SHGFI_OVERLAYINDEX` to extract system overlays (shortcut arrow, sync checkmark, BitLocker lock) and composite them over the primary icon.
-// NTFS Attributes: Detect `FILE_ATTRIBUTE_COMPRESSED` (blue arrows) and `FILE_ATTRIBUTE_ENCRYPTED` (lock icon) to apply thematic overlays.
-// Tag Storage: Tags are stored in an NTFS Alternate Data Stream (ADS) named `:files`. This ensures tag portability across NTFS volumes.
-// File Tracking: The app uses `System.FileFRN` (File Reference Number) to maintain a persistent link to tagged files even if they are renamed or moved within the same volume.
-// Cloud Integration: Quota and sync status for cloud drives (OneDrive, iCloud, etc.) are retrieved via the Windows Cloud Filter API (`IStorageProviderStatusUISourceFactory`).
-// BitLocker Status: Detect drive encryption status via `System.Volume.BitLockerProtection`. Status code `6` indicates a locked drive; trigger system unlock prompt on access.
-// MTP Path Resolution: Convert `\\?\Device...` paths into shell Portable Device namespace paths to ensure thumbnail and property extraction works for mobile devices.
-// Sizes: 16px (list), 32px (grid small), 48px (grid normal), 256px (jumbo)
-```
-
-### Fluent Icon Replacements (for non-shell icons)
-Files-community uses Segoe MDL2 Assets glyphs. Map key glyphs:
-
-| Meaning | Glyph codepoint |
-|---------|-----------------|
-| Home | `E80F` |
-| Back | `E72B` |
-| Forward | `E72A` |
-| Up | `E74A` |
-| Refresh | `E72C` |
-| Search | `E721` |
-| New folder | `E8F4` |
-| Delete | `E74D` |
-| Rename | `E8AC` |
-| Cut | `E8C6` |
-| Copy | `E8C8` |
-| Paste | `E77F` |
-| Pin | `E840` |
-| Tag | `E1CB` |
-| Git branch | `E902` (custom) |
-| Settings | `E713` |
-
-Render via GPUI text with "Segoe MDL2 Assets" font family at specified px size.
+### 16.9 Shell Icon & Namespace Metadata Notes
+- Use `SHGetFileInfoW` / `IShellItemImageFactory` (`StaThumbnailPool` in `src/platform/windows/thumbnail_service.rs`) and cache extracted PNGs with `(size, mtime)` keys.
+- Overlay / NTFS / Cloud / BitLocker / MTP status notes: see `cloud_filter_service.rs`, `bitlocker_service.rs`, `mtp_device_service.rs`, `tag_service.rs` (`tags.db`).
+- Fluent UI glyph mapping uses `"Segoe Fluent Icons"` (`UiConstants::FONT_MDL2`).
 
 ---
 
@@ -1483,71 +1446,58 @@ Render via GPUI text with "Segoe MDL2 Assets" font family at specified px size.
 Files-community provides deep system integration to optionally replace the native Windows Explorer.
 
 ### 17.1 Native "New File" Menu (`ShellNew`)
-- **Behavior**: Instead of hardcoding "New Text Document" or "New Folder", the application dynamically queries the Windows Registry (`HKCR\*\ShellNew` and `HKCR\*\FileName`) to populate the right-click "New" context menu with the exact same templates that the native Windows Explorer provides (e.g., "New Microsoft Word Document", "New Photoshop Image").
+- **Behavior**: Dynamically queries the Windows Registry (`HKCR\*\ShellNew` and `HKCR\*\FileName`) to populate "New" templates (`shell_new_service.rs`).
 
 ### 17.2 Set as Default File Manager
 - **Mechanism**: Modifies the Windows Registry at `HKCU\Software\Classes\Folder\shell\open\command`.
-- **Behavior**: Intercepts attempts to open folders from other applications or the Run dialog, redirecting them to `Files.App.Launcher.exe` which then forwards the request via IPC to the main application instance.
-- **Settings UI**: Advanced -> "Set Files as the default file manager". Requires a UAC elevation prompt (`ElevateConfirmDialog`).
+- **Behavior**: Redirects folder open requests via launcher IPC (`default_file_manager_service.rs`, `launcher_service.rs`).
+- **Settings UI**: Advanced -> "Set Files as the default file manager". Requires UAC elevation.
 
-## 18. Additional Power User Operations
+### 17.3 Replace Default File Dialogs
+- **Mechanism**: Registers custom COM DLLs (`Files.App.OpenDialog` and `Files.App.SaveDialog`) to override `IFileOpenDialog` and `IFileSaveDialog` (`dialog_replacement_service.rs`).
 
-### 18.1 Shelf Pane (Staging Area)
-- **Concept**: A non-hierarchical, persistent virtual drop-zone that stays open alongside the file list.
-- **Behavior**: Users can drag and drop items from various directories into the Shelf. This does not immediately move the files. Users can later select all staged items in the Shelf to bulk-copy, bulk-move, or bulk-delete them in a single action to a final destination.
+### 17.4 Background Lifecycle
+- **Startup**: App launch on Windows startup (`startup_service.rs`).
+- **Background Persistence & System Tray**: `LeaveAppRunning` & tray icon (`tray_service.rs`).
 
-### 18.2 Advanced Context Operations
-- **New Folder with Selection**: (`CreateFolderWithSelectionAction`) Select multiple files, right click, and execute this action to automatically group them into a newly created folder.
-- **Copy Path with Quotes**: (`CopyItemPathWithQuotesAction`) Copies the absolute path wrapped in double quotes for easy pasting into terminal environments.
+### 17.5 Third-Party Preview Integrations
+- **Spacebar Trigger**: Invokes **PowerToys Peek**, **QuickLook**, or **SeerPro** when installed, plus internal Code/Markdown/PDF/Office/Audio/Video previews.
 
-### 17.2 Replace Default File Dialogs
-- **Mechanism**: Registers custom COM DLLs (`Files.App.OpenDialog` and `Files.App.SaveDialog`) to override `IFileOpenDialog` and `IFileSaveDialog`.
-- **Behavior**: When any standard Windows app opens a file picker, the Files-community UI is shown instead.
-- **Settings UI**: Advanced -> "Set Files as default open/save dialog". Requires UAC elevation.
+### 17.6 Native Windows OS Integrations
+- **Share UI** (`share_service.rs`) and **Toast Notifications** (`toast_service.rs` + in-app `StatusCenterToastView`).
 
-### 17.3 Background Lifecycle
-- **Startup**: App can be configured to launch on Windows startup via the WinRT `StartupTask` API.
-- **Background Persistence**: The setting `LeaveAppRunning` keeps the application process alive in the background even when all windows are closed. This eliminates cold-start times for subsequent window opens.
-- **System Tray**: When running in the background, a System Tray (Notification Area) icon is shown (`ShowSystemTrayIcon`). Clicking it opens a new window; right-clicking provides options like "Quit".
+### 17.7 Custom Properties Dialog
+- Custom Properties dialog (`src/ui/dialog_services/custom_properties_dialog.rs`) with General, Security (ACLs), Customization (`desktop.ini`), Hashes (MD5/SHA1/SHA256/CRC32), Compatibility, and Details/Signatures tabs + Shell `properties` verb fallback.
 
-### 17.4 Third-Party Preview Integrations
-- **Spacebar Trigger**: Pressing Spacebar on a selected file invokes an installed third-party quick-preview utility if available, bypassing the internal preview pane.
-- **Supported Providers**: Integration implemented for **PowerToys Peek**, **QuickLook**, and **SeerPro**.
-- **In-App Rich Previews**:
-  - **Code**: Syntax highlighting for dozens of languages.
-  - **Markdown**: Full HTML-rendered preview of `.md` files.
-  - **PDF & Media**: Native handling for document formats and Video/Audio playback.
+### 17.8 File Lock Detection (RestartManager)
+- Uses Win32 Restart Manager (`file_lock_service.rs`) to identify locking processes on sharing violations.
 
-### 17.5 Native Windows OS Integrations
-- **Share UI**: Triggers the native Windows `DataTransferManager` to show the OS-level Share dialog when clicking the Share button.
-- **Toast Notifications**: Utilizes `AppToastNotificationHelper` to send system-level notifications for background operations (e.g. file transfer completion).
+### 17.9 Taskbar Progress Badges
+- Displays taskbar progress via `ITaskbarList3` (`taskbar_service.rs` wired into `app.rs` `ProgressEngine` job updates).
 
-### 17.6 Custom Properties Dialog
-- **Behavior**: Instead of relying solely on `ShellExecuteExW` to show the native Windows file properties dialog, Files-community uses a fully custom properties dialog window (`BasePropertiesPage`).
-- **Tabs**: General, Security (ACLs), Customization (folder icons & `desktop.ini`), Hashes (MD5, SHA1, SHA256, CRC32), Compatibility (Run as Admin, OS emulation), and Signatures (Digital Certificates).
-- **Fallback**: The native shell properties dialog is still invoked if the custom dialog cannot handle a specific extension or shell namespace object.
+### 17.10 Command Line Interface (CLI)
+- Parses command-line arguments to open target paths/actions (`src/core/ipc.rs`).
 
-### 17.7 File Lock Detection (RestartManager)
-- **Behavior**: If a file operation (delete, move) fails because the file is in use, the application uses the Win32 `RmStartSession` and `RmGetList` APIs to query exactly which background process has a lock on the file and presents the process name to the user.
+### 17.11 Status Center
+- Non-blocking "Status Center" flyout aggregating active/completed transfers, speed graph, and conflict resolution cards (`src/ui/components/status_center.rs`).
 
-### 17.8 Taskbar Progress Badges
-- **Behavior**: During long-running file operations (copying, extracting), the Windows Taskbar icon will display a progress bar overlay, turning green on success or red on error/conflict using the `TaskbarManager` interface.
+### 17.12 Compact Overlay (Picture-in-Picture)
+- Always-on-top mini-window state (`src/ui/components/compact_overlay.rs`).
 
-### 17.9 Command Line Interface (CLI)
-- **Behavior**: The application must parse incoming command-line arguments to support being launched from terminal environments (e.g., `Files.exe C:\` to open a specific path, or flags for specific actions).
-
-### 17.8 Status Center
-- **Behavior**: Rather than intrusive modal popups, background tasks (file copying, zipping) and their respective errors/conflict resolutions must be aggregated into a non-blocking "Status Center" flyout accessible from the main toolbar.
-
-### 17.9 Compact Overlay (Picture-in-Picture)
-- **Behavior**: Provide an "Always on top" Compact Overlay mode (`WindowEx`) allowing users to pin a minimalistic version of the file explorer or a media preview to the corner of their screen.
-
-### 17.10 App Update Mechanisms
-- **Behavior**: The application handles background update checking using abstract update services (`AppUpdateStoreService`, `AppUpdateSideloadService`) to notify the user of new releases depending on their installation source.
+### 17.13 App Update Mechanisms
+- GitHub releases / sideload version check (`src/core/update_service.rs`).
 
 ---
 
-## 18. Accessibility & UX Details to Match
+## 18. Power User Operations, Accessibility & UX Fidelity
+
+### 18.1 Shelf Pane (Staging Area)
+- Non-hierarchical virtual staging pane for collecting paths across folders before bulk copy/move/delete.
+
+### 18.2 Advanced Context Operations
+- **New Folder with Selection** (`create_folder_with_selection`), **Copy Path with Quotes** (`copy_item_path` / quoted), **Compress / Extract Here**, and STA-loaded native `IContextMenu` ("Show more options").
+
+### 18.3 Accessibility & UX Details to Match
 
 - **Tooltip on all buttons**: label + hotkey string, e.g. "Navigate Back (Alt+Left)".
 - **Keyboard navigation**: Tab moves between sidebar / file list / preview pane.
@@ -1594,6 +1544,7 @@ Files-community ships with various binary and JSON assets that must be directly 
 
 ### 19.5 Registry Templates
 - **Shell Replacement Keys**: `Files-community/src/Files.App/Assets/FilesOpenDialog/SetFilesAsDefault.reg` and `UnsetFilesAsDefault.reg`. These are used by the elevated Launcher to overwrite the native `Folder\shell\open\command` keys.
+
 ---
 
 ## 20. Terminal Integration & Detection
@@ -1621,35 +1572,25 @@ To support full user customization, the application uses a dynamic `ShortcutMana
 - **Storage**: Keybindings are stored in `shortcuts.json`.
 - **Mapping**: Actions are referenced by their unique ID (e.g., `files.copy`).
 - **Conflict Handling**: If two actions share a shortcut, the most specific one (e.g., a file-list specific shortcut) takes precedence over a global one.
-- **UI Interaction**: The Settings -> Actions page allows users to record new key combinations. The `ShortcutRecorder` component listens for raw `KeyDown` events and captures the `Key + Modifiers` combination.
-
-### 21.2 Default Terminal
-The application provides a "Terminal Detection Service" that scans the registry and common paths for:
-1. **Windows Terminal** (`wt.exe`)
-2. **Git Bash** (`sh.exe`)
-3. **PowerShell Core** (`pwsh.exe`)
-4. **Command Prompt** (`cmd.exe`)
-5. **WSL** (invoked via `wsl.exe ~`)
+- **UI Interaction**: The Settings -> Actions page displays bindings (interactive chord recording / `shortcuts.json` persistence tracked alongside `ActionRegistry`).
 
 ---
 
-## 22. GPUI 0.2.2 Implementation & Cross-Platform Architecture Notes (2026-10 Update)
+## 22. GPUI 0.2.2 Implementation & Cross-Platform Architecture Notes (2026-11 Update)
 
-### 22.1 DWM Mica / Mica Alt & Translucent Surface Layering
-- **`src/main.rs`:** Sets `WindowOptions.window_background` to `WindowBackgroundAppearance::MicaAltBackdrop` (when `appearance.mica_alt` is true) or `WindowBackgroundAppearance::MicaBackdrop` (when `appearance.mica_enabled` is true), paired with `window_vibrancy::apply_tabbed(&win, Some(true))` or `window_vibrancy::apply_mica(&win, Some(true))`.
-- **`src/ui/constants.rs` (`UiConstants`):**
+### 22.1 DWM Mica / Mica Alt & Unibody Surface Layering
+- **`src/main.rs` & `src/wallpaper_mica.rs`:** GPUI `0.2.2` defines `WindowBackgroundAppearance::{Opaque, Transparent, Blurred}` (`MicaAltBackdrop`/`MicaBackdrop` do not exist). `main.rs` sets `WindowBackgroundAppearance::Opaque` (or `Transparent` when `transparent_window` is enabled), calls `window_vibrancy::apply_tabbed(&*window, Some(true))` (`mica_alt`) or `apply_mica(&*window, Some(true))`, applies the window icon, and drives cached blurred wallpaper sliding via `wallpaper_mica::{prime, ensure_async, watch_source}`.
+- **`src/ui/constants.rs` (`UiConstants`, `0xRRGGBBAA`):**
   - `FONT_MAIN` / `FONT_FAMILY_DEFAULT` = `"Segoe UI Variable Text"`
-  - `FONT_MDL2` = `"Segoe Fluent Icons"`
-  - `BG_MAIN_RGBA = 0x191919CC` (80% alpha)
-  - `BG_MAIN_MICA_ALT_RGBA = 0x141414CC` (80% alpha, deeper Mica Alt tint)
-  - `BG_SIDEBAR_RGBA = 0x1F1F1FB3` (70% alpha)
-  - `BG_TAB_BAR_RGBA = 0x14141499` (60% alpha)
-  - `BG_STATUS_BAR_RGBA = 0x1F1F1FB3` (70% alpha)
-  - `CARD_STROKE_RGBA = 0xFFFFFF0F` (1px subtle Fluent card border)
-- **`src/ui/components/app_background.rs` (`AppBackground::build`):** Composites custom per-folder background images (`desktop.ini` `image_path`, `opacity`, `BackgroundFit`) beneath the translucent Mica tint layer.
+  - `FONT_ICONS` / `FONT_MDL2` = `"Segoe Fluent Icons"`
+  - `BG_MICA_ROOT_RGBA = 0x1F1F1FA6`, `BG_MAIN_MICA_ALT_RGBA = 0x161616D4`
+  - `BG_UNIBODY_LAYER_RGBA = 0xFFFFFF0A` (shared by active tab, `BG_SIDEBAR_RGBA`, `BG_NAV_BAR_RGBA`)
+  - `BG_MAIN_RGBA = 0xFFFFFF0D`, `BG_TOOLBAR_RGBA = 0xFFFFFF08`, `BG_TAB_BAR_RGBA = 0x00000000`, `BG_STATUS_BAR_RGBA = 0x00000000`
+  - `BG_FLYOUT_MICA_RGBA = 0x202020F0`, `CARD_STROKE_RGBA = 0xFFFFFF0F`, `SURFACE_STROKE_FLYOUT_RGBA = 0xFFFFFF1F`
+- **`src/ui/components/app_background.rs` (`AppBackground::build`):** 5-argument compositor `(folder_bg, mica_enabled, mica_alt, mica_geo, children)` layering `wallpaper_mica` (`MicaGeo` slide math), Mica base tint, and optional per-folder background images (`desktop.ini` with `Fill|Stretch => Cover`, `Fit|Center => Contain`).
 
-### 22.2 Strict Viewport Virtualization (`uniform_list`)
-- Both flat and grouped views in `src/ui/views/details_view.rs` (`details_view_flat` and `details_view_grouped`), `src/ui/views/grid_view.rs`, and `src/ui/views/columns_view.rs` use GPUI's `uniform_list` so layout and GPU draw calls scale strictly with the visible viewport rows ($O(\text{viewport})$) rather than total directory size.
+### 22.2 Strict Viewport Virtualization (`uniform_list` & Windowed Grouped List)
+- All 6 `ViewMode`s are virtualized: flat `Details`, `Tree` (inside `details_view.rs`), `List`, `Cards` (both inside `list_view.rs`), `Grid` (`grid_view.rs`), and 3-column Miller `Columns` (`columns_view.rs`) use GPUI's `uniform_list`. Variable-height grouped views (`GroupedItemType`) use custom binary-searched windowed `render_virtualized_grouped_list` (`src/ui/views/main_view_grouped.rs`) so only visible viewport rows + overscan are constructed.
 
 ### 22.3 Zero-Allocation Natural Sort & $O(1)$ Civil-From-Days Timestamp Formatting
 - **`src/ui/views/helpers.rs` (`natural_cmp`):** Compares filenames case-insensitively with numeric runs compared by magnitude (`file2.txt` < `file10.txt`), matching Windows Explorer `StrCmpLogicalW` across Windows, macOS, and Linux with zero heap allocations.

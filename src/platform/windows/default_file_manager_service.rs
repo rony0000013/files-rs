@@ -3,7 +3,6 @@
 //!
 //! This enables files-rs to handle folder open commands system-wide.
 
-use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +20,7 @@ pub enum DefaultManagerStatus {
 /// Service to set files-rs as the default Windows file manager
 pub struct DefaultFileManagerService {
     app_path: String,
-    app_name: String,
+    _app_name: String,
 }
 
 impl DefaultFileManagerService {
@@ -31,7 +30,7 @@ impl DefaultFileManagerService {
             app_path: std::env::current_exe()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default(),
-            app_name: "files-rs".to_string(),
+            _app_name: "files-rs".to_string(),
         }
     }
 
@@ -39,7 +38,7 @@ impl DefaultFileManagerService {
     pub fn with_path(app_path: &str) -> Self {
         Self {
             app_path: app_path.to_string(),
-            app_name: "files-rs".to_string(),
+            _app_name: "files-rs".to_string(),
         }
     }
 
@@ -52,27 +51,23 @@ impl DefaultFileManagerService {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
 
         // Check if files-rs is registered as the shell open command for folders
-        match hkcu.open_subkey(r"Software\Classes\Directory\shell\open\command") {
-            Ok(key) => {
-                if let Ok(value) = key.get_value::<String, _>("") {
-                    if value.to_lowercase().contains("files-rs") {
-                        return DefaultManagerStatus::IsDefault;
-                    } else {
-                        return DefaultManagerStatus::NotDefault {
-                            current_manager: value,
-                        };
-                    }
+        if let Ok(key) = hkcu.open_subkey(r"Software\Classes\Directory\shell\open\command")
+            && let Ok(value) = key.get_value::<String, _>("") {
+                if value.to_lowercase().contains("files-rs") {
+                    return DefaultManagerStatus::IsDefault;
+                } else {
+                    return DefaultManagerStatus::NotDefault {
+                        current_manager: value,
+                    };
                 }
             }
-            Err(_) => {}
-        }
 
         // Also check the old location
-        match hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\file_ms") {
-            Ok(_) => {
-                // Could check more here
-            }
-            Err(_) => {}
+        if hkcu
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\file_ms")
+            .is_ok()
+        {
+            // Could check more here
         }
 
         DefaultManagerStatus::Unknown
@@ -231,6 +226,7 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[ignore = "mutates live HKCU file association; run explicitly with --ignored"]
     #[test]
     fn test_remove_as_default() {
         let service = DefaultFileManagerService::with_path(r"C:\test\files-rs.exe");

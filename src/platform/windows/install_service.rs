@@ -7,18 +7,15 @@ use std::path::Path;
 
 /// Package type for installation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum PackageType {
     Msix,
     Appx,
     Inf,
+    #[default]
     Unknown,
 }
 
-impl Default for PackageType {
-    fn default() -> Self {
-        Self::Unknown
-    }
-}
 
 impl PackageType {
     /// Determines the package type from a file extension
@@ -60,7 +57,7 @@ impl InstallService {
     /// Installs a package (.msix, .appx, .inf)
     #[cfg(windows)]
     pub async fn install(&self, path: &Path) -> Result<InstallResult> {
-        use std::process::Command;
+        
 
         let path_str = path.to_string_lossy();
         tracing::info!("Installing package: {}", path_str);
@@ -242,10 +239,8 @@ mod tests {
     #[test]
     fn test_service_creation() {
         let service = InstallService::new();
-        let default_service = InstallService::default();
-        assert!(true); // Both created successfully
-        let _ = default_service;
-        let _ = service;
+        let default_service = InstallService;
+        let _ = (service, default_service);
     }
 
     #[test]

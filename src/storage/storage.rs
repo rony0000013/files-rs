@@ -86,17 +86,18 @@ impl StorageService for LocalFileSystem {
             FileType::File
         };
 
-        let mut is_hidden = false;
-        let mut is_system = false;
-
         #[cfg(windows)]
-        {
+        let (is_hidden, is_system) = {
             use std::os::windows::fs::MetadataExt;
 
             let attrs = meta.file_attributes();
-            is_hidden = (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0) != 0;
-            is_system = (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0) != 0;
-        }
+            (
+                (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0) != 0,
+                (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0) != 0,
+            )
+        };
+        #[cfg(not(windows))]
+        let (is_hidden, is_system) = (false, false);
 
         Ok(StorableItem {
             path: path.clone(),
@@ -314,18 +315,19 @@ async fn get_metadata_from_entry(
         FileType::File
     };
 
-    let mut is_hidden = false;
-    let mut is_system = false;
-
     #[cfg(windows)]
-    {
+    let (is_hidden, is_system) = {
         use std::os::windows::fs::MetadataExt;
 
         // file_attributes() comes from the same metadata() call above — no extra syscall
         let attrs = meta.file_attributes();
-        is_hidden = (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0) != 0;
-        is_system = (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0) != 0;
-    }
+        (
+            (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0) != 0,
+            (attrs & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0) != 0,
+        )
+    };
+    #[cfg(not(windows))]
+    let (is_hidden, is_system) = (false, false);
 
     Ok(StorableItem {
         path: path.clone(),

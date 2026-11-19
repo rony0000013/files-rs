@@ -43,8 +43,8 @@ fn handle_titlebar_drag_mouse_down(
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, PostMessageW, HTCAPTION, SC_MOVE, WM_SYSCOMMAND,
     };
-    if let Ok(raw_handle) = HasWindowHandle::window_handle(window) {
-        if let raw_window_handle::RawWindowHandle::Win32(win32) = raw_handle.as_raw() {
+    if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
+        && let raw_window_handle::RawWindowHandle::Win32(win32) = raw_handle.as_raw() {
             let hwnd = HWND(win32.hwnd.get() as *mut _);
             unsafe {
                 let _ = ReleaseCapture();
@@ -64,7 +64,6 @@ fn handle_titlebar_drag_mouse_down(
                 }
             }
         }
-    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -411,16 +410,14 @@ impl TabBarView {
 
         // ── Build all tab elements (plus optional cross-window incoming preview slot)
         let mut tab_elements: Vec<gpui::AnyElement> = Vec::with_capacity(effective_tab_count);
-        for i in 0..tab_count {
+        for (i, tab) in state.tabs.tabs.iter().take(tab_count).enumerate() {
             // If another window is hovering a dragged tab over this window at slot `i`,
             // render the live incoming drop slot before tab `i`!
-            if let Some((ext_idx, ref ext_label, _)) = external_preview {
-                if ext_idx == i {
+            if let Some((ext_idx, ref ext_label, _)) = external_preview
+                && ext_idx == i {
                     tab_elements.push(Self::build_external_drop_slot(ext_label, metrics.tab_w));
                 }
-            }
 
-            let tab = &state.tabs.tabs[i];
             let is_active = i == active_idx;
             let is_dragged = drag_active && dragged_index == Some(i);
             let is_hovered = tab_drag.hovered_tab_index == Some(i);
@@ -747,11 +744,10 @@ impl TabBarView {
         }
 
         // If external drop preview is at the very end (`ext_idx >= tab_count`), append it after the last tab
-        if let Some((ext_idx, ref ext_label, _)) = external_preview {
-            if ext_idx >= tab_count {
+        if let Some((ext_idx, ref ext_label, _)) = external_preview
+            && ext_idx >= tab_count {
                 tab_elements.push(Self::build_external_drop_slot(ext_label, metrics.tab_w));
             }
-        }
 
         // ── Left Split/Actions button (`flex_shrink_0`)
         let actions_btn = {
@@ -1278,8 +1274,8 @@ impl TabBarView {
 
         // 1. Detached Tab Window Preview Ghost (`drag_active && is_dragging_out`)
         if tab_drag.drag_active && tab_drag.is_dragging_out {
-            if let Some(di) = tab_drag.dragged_index {
-                if let Some(tab) = state.tabs.tabs.get(di) {
+            if let Some(di) = tab_drag.dragged_index
+                && let Some(tab) = state.tabs.tabs.get(di) {
                     let label = tab_display_label(tab);
                     let full_path = tab.path.to_string_lossy().to_string();
                     let card_w = 240.0f32;
@@ -1385,14 +1381,13 @@ impl TabBarView {
 
                     overlays.push(ghost_card);
                 }
-            }
             return overlays;
         }
 
         // 2. Rich Tab Hover Preview Card (`show_tab_hover_card && !is_dragging`)
-        if tab_drag.show_tab_hover_card && !tab_drag.is_dragging {
-            if let Some(hi) = tab_drag.hovered_tab_index {
-                if let Some(tab) = state.tabs.tabs.get(hi) {
+        if tab_drag.show_tab_hover_card && !tab_drag.is_dragging
+            && let Some(hi) = tab_drag.hovered_tab_index
+                && let Some(tab) = state.tabs.tabs.get(hi) {
                     let is_settings =
                         matches!(tab.target, crate::ui::views::types::ViewTarget::Settings);
                     let is_home = matches!(tab.target, crate::ui::views::types::ViewTarget::Home)
@@ -1518,8 +1513,6 @@ impl TabBarView {
 
                     overlays.push(card);
                 }
-            }
-        }
 
         overlays
     }

@@ -1,14 +1,11 @@
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
 #[cfg(windows)]
-use windows::{
-    core::PCWSTR,
-    Win32::UI::Shell::{SHAddToRecentDocs, SHARD_PATHW},
-};
+use windows::Win32::UI::Shell::{SHAddToRecentDocs, SHARD_PATHW};
 
 /// Service for pinning items to Windows Start Menu
 pub struct StartMenuPinService;
@@ -89,13 +86,12 @@ impl Default for StartMenuPinService {
     }
 }
 
-/// A more complete implementation would use these approaches:
-/// 1. Modify `%APPDATA%\Microsoft\Windows\Start Menu\Programs\` shortcut files
-/// 2. Use IStartMenuPinnedList COM interface (internal to explorer.exe)
-/// 3. Use the StartTileData XML in registry at:
-///    HKCU\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\Cache\DefaultAccount
+// A more complete implementation would use these approaches:
+// 1. Modify `%APPDATA%\Microsoft\Windows\Start Menu\Programs\` shortcut files
+// 2. Use IStartMenuPinnedList COM interface (internal to explorer.exe)
+// 3. Use the StartTileData XML in registry at:
+//    HKCU\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\Cache\DefaultAccount
 
-#[cfg(windows)]
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

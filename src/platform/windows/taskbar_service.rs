@@ -9,8 +9,10 @@ use std::sync::Mutex;
 
 /// Taskbar progress state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum TaskbarProgressState {
     /// No progress shown
+    #[default]
     None,
     /// Indeterminate progress (spinning)
     Indeterminate,
@@ -22,11 +24,6 @@ pub enum TaskbarProgressState {
     Paused,
 }
 
-impl Default for TaskbarProgressState {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 /// Windows Taskbar Progress Service
 /// Sets progress indication on the Windows taskbar button.
@@ -100,7 +97,7 @@ impl TaskbarProgressService {
     /// Set the progress state on the taskbar
     #[cfg(windows)]
     pub fn set_state(&self, state: TaskbarProgressState) -> Result<()> {
-        use windows::core::Interface;
+        
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -118,13 +115,23 @@ impl TaskbarProgressService {
             }
         };
 
-        // Initialize COM
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                }
+            }
+        }
 
-            // Create ITaskbarList3 instance
+        // Initialize COM cleanly and initialize ITaskbarList3 per MSDN contract
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _com_guard = ComGuard(hr.is_ok());
+
             let taskbar: ITaskbarList3 =
                 CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+            taskbar.HrInit()?;
 
             // Map our state to Windows TBPFLAG
             let tbp_flag = match state {
@@ -140,9 +147,9 @@ impl TaskbarProgressService {
             taskbar.SetProgressState(hwnd, tbp_flag)?;
 
             // Update internal state
-            *self.state.lock().unwrap() = state;
+            *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
             if state == TaskbarProgressState::None {
-                *self.progress.lock().unwrap() = 0;
+                *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = 0;
             }
 
             tracing::debug!("Taskbar progress state set to: {:?}", state);
@@ -160,7 +167,6 @@ impl TaskbarProgressService {
     /// Set the progress value (0-100)
     #[cfg(windows)]
     pub fn set_progress(&self, progress: u64) -> Result<()> {
-        use windows::core::Interface;
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -168,7 +174,7 @@ impl TaskbarProgressService {
         use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
 
         let hwnd = {
-            let hwnd_guard = self.hwnd.lock().unwrap();
+            let hwnd_guard = self.hwnd.lock().unwrap_or_else(|e| e.into_inner());
             match *hwnd_guard {
                 Some(h) => HWND(h as *mut _),
                 None => {
@@ -178,25 +184,39 @@ impl TaskbarProgressService {
             }
         };
 
-        // Ensure state is Normal when setting progress value
-        let current_state = *self.state.lock().unwrap();
-        if current_state != TaskbarProgressState::Normal
-            && current_state != TaskbarProgressState::Paused
-        {
+        // Ensure state is active when setting progress value without clobbering Paused/Error
+        let current_state = *self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(
+            current_state,
+            TaskbarProgressState::Normal
+                | TaskbarProgressState::Paused
+                | TaskbarProgressState::Error
+        ) {
             self.set_state(TaskbarProgressState::Normal)?;
         }
 
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                }
+            }
+        }
+
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _com_guard = ComGuard(hr.is_ok());
 
             let taskbar: ITaskbarList3 =
                 CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)?;
+            taskbar.HrInit()?;
 
             // Clamp progress to 0-100
             let clamped = progress.min(100);
             taskbar.SetProgressValue(hwnd, clamped, 100)?;
 
-            *self.progress.lock().unwrap() = clamped;
+            *self.progress.lock().unwrap_or_else(|e| e.into_inner()) = clamped;
             tracing::debug!("Taskbar progress value set to: {}%", clamped);
         }
 

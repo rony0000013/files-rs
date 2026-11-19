@@ -8,8 +8,10 @@ use std::path::Path;
 
 /// Media playback mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum PlaybackMode {
     /// Play all files sequentially in default player
+    #[default]
     Sequential,
     /// Shuffle and play all files
     Shuffle,
@@ -17,11 +19,6 @@ pub enum PlaybackMode {
     Loop,
 }
 
-impl Default for PlaybackMode {
-    fn default() -> Self {
-        Self::Sequential
-    }
-}
 
 /// Result of a play all operation
 #[derive(Debug)]
@@ -374,9 +371,7 @@ mod tests {
     #[test]
     fn test_service_creation() {
         let service = PlayAllService::new();
-        let default_service = PlayAllService::default();
-        assert!(true); // Both created successfully
-        let _ = default_service;
-        let _ = service;
+        let default_service = PlayAllService;
+        let _ = (service, default_service);
     }
 }

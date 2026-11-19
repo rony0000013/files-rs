@@ -1,9 +1,6 @@
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::sync::Mutex;
-
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
 
 /// Windows Jump List Service
 /// Adds recent folders and tasks to the Windows taskbar jump list

@@ -1,27 +1,58 @@
 use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
 use std::fs;
-use std::io;
 
 pub struct AdsService;
 
 impl AdsService {
+    fn validate_stream_name(stream_name: &str) -> Result<&str> {
+        let trimmed = stream_name.strip_prefix(':').unwrap_or(stream_name);
+        if trimmed.is_empty()
+            || trimmed.contains(':')
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains('\0')
+        {
+            return Err(anyhow!("Invalid NTFS alternate data stream name: {:?}", stream_name));
+        }
+        Ok(trimmed)
+    }
+
     /// Reads content from a specific NTFS Alternate Data Stream
     pub async fn read_stream(path: &FilesPath, stream_name: &str) -> Result<Vec<u8>> {
-        let stream_path = format!("{}:{}", path.as_path().to_string_lossy(), stream_name);
-        let data = fs::read(stream_path)?;
-        Ok(data)
+        #[cfg(not(windows))]
+        {
+            let _ = (path, stream_name);
+            return Err(anyhow!("NTFS Alternate Data Streams are only supported on Windows"));
+        }
+        #[cfg(windows)]
+        {
+            let clean = Self::validate_stream_name(stream_name)?.to_string();
+            let stream_path = format!("{}:{}", path.as_path().to_string_lossy(), clean);
+            let data = tokio::task::spawn_blocking(move || fs::read(stream_path)).await??;
+            Ok(data)
+        }
     }
 
     /// Writes content to a specific NTFS Alternate Data Stream
     pub async fn write_stream(path: &FilesPath, stream_name: &str, data: &[u8]) -> Result<()> {
-        let stream_path = format!("{}:{}", path.as_path().to_string_lossy(), stream_name);
-        fs::write(stream_path, data)?;
-        Ok(())
+        #[cfg(not(windows))]
+        {
+            let _ = (path, stream_name, data);
+            return Err(anyhow!("NTFS Alternate Data Streams are only supported on Windows"));
+        }
+        #[cfg(windows)]
+        {
+            let clean = Self::validate_stream_name(stream_name)?.to_string();
+            let stream_path = format!("{}:{}", path.as_path().to_string_lossy(), clean);
+            let owned = data.to_vec();
+            tokio::task::spawn_blocking(move || fs::write(stream_path, owned)).await??;
+            Ok(())
+        }
     }
 
     /// Lists all streams for a file (requires Win32 API, scaffolded here)
-    pub async fn list_streams(path: &FilesPath) -> Result<Vec<String>> {
+    pub async fn list_streams(_path: &FilesPath) -> Result<Vec<String>> {
         // In a full implementation, this would use `FindFirstStreamW` / `FindNextStreamW`
         // For now, we return a stub or use a known common stream if applicable
         Err(anyhow!(
@@ -31,19 +62,39 @@ impl AdsService {
 
     /// Checks if ADS is supported on the current filesystem (NTFS only)
     pub fn is_supported(path: &FilesPath) -> bool {
-        // Check filesystem type via volume information (non-destructive).
-        // On Windows we can use GetVolumeInformationW; fall back to attempting
-        // a non-destructive stat on the path to confirm it exists, then
-        // assume NTFS if running on Windows (ADS is an NTFS feature).
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::ffi::OsStrExt;
+            use std::path::{Component, Prefix};
 
-            let wide: Vec<u16> = std::path::Path::new(path.as_path())
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
+            let abs = std::fs::canonicalize(path.as_path())
+                .unwrap_or_else(|_| path.as_path().to_path_buf());
+            let root_path: Option<String> = match abs.components().next() {
+                Some(Component::Prefix(p)) => match p.kind() {
+                    Prefix::Disk(d) | Prefix::VerbatimDisk(d) => {
+                        Some(format!("{}:\\", (d as char).to_ascii_uppercase()))
+                    }
+                    Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                        Some(format!(
+                            "\\\\{}\\{}\\",
+                            server.to_string_lossy(),
+                            share.to_string_lossy()
+                        ))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let wide: Vec<u16> = root_path
+                .as_deref()
+                .map(|r| r.encode_utf16().chain(std::iter::once(0)).collect())
+                .unwrap_or_else(|| {
+                    std::path::Path::new(path.as_path())
+                        .as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect()
+                });
 
             let mut vol_name = [0u16; 256];
             let mut vol_serial = 0u32;
@@ -65,6 +116,10 @@ impl AdsService {
             };
 
             if ok {
+                const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+                if (fs_flags & FILE_NAMED_STREAMS) != 0 {
+                    return true;
+                }
                 let fs: String = fs_name
                     .iter()
                     .take_while(|&&c| c != 0)
@@ -72,12 +127,14 @@ impl AdsService {
                     .collect();
                 return fs.eq_ignore_ascii_case("NTFS");
             }
-            // Cannot determine filesystem — assume not supported
             false
         }
 
         #[cfg(not(target_os = "windows"))]
-        false
+        {
+            let _ = path;
+            false
+        }
     }
 
     /// Gets the stream path format string (for reference)

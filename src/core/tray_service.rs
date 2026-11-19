@@ -45,6 +45,12 @@ pub struct SystemTrayManager {
     powershell_pid: Option<u32>,
 }
 
+impl Default for SystemTrayManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SystemTrayManager {
     /// Create a new tray manager with default config.
     pub fn new() -> Self {
@@ -204,8 +210,8 @@ $consolePtr = [Console.Window]::GetConsoleWindow()
 [System.Reflection.Assembly]::LoadWithPartialName("System.Windows.Forms") | Out-Null
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
-$tray.Text = "{title}"
-$tray.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon("{icon_path}")
+$tray.Text = '{title}'
+$tray.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon('{icon_path}')
 $tray.Visible = $true
 
 # Context Menu
@@ -231,8 +237,12 @@ $tray.ContextMenuStrip = $menu
 # Keep alive
 [System.Windows.Forms.Application]::Run()
 "#,
-            title = title.replace("'", "''"),
-            icon_path = icon_path.replace("'", "''")
+            title = title
+                .replace(['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'], "'")
+                .replace('\'', "''"),
+            icon_path = icon_path
+                .replace(['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'], "'")
+                .replace('\'', "''")
         )
     }
 
@@ -277,19 +287,12 @@ pub enum TrayAction {
 
 /// Background execution state.
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct BackgroundExecutionState {
     pub is_background: bool,
     pub config: SystemTrayConfig,
 }
 
-impl Default for BackgroundExecutionState {
-    fn default() -> Self {
-        Self {
-            is_background: false,
-            config: SystemTrayConfig::default(),
-        }
-    }
-}
 
 impl BackgroundExecutionState {
     pub fn new() -> Self {
@@ -324,7 +327,7 @@ mod tests {
 
     #[test]
     fn test_tray_manager_creation() {
-        let mut mgr = SystemTrayManager::new();
+        let mgr = SystemTrayManager::new();
         assert!(!mgr.icon_visible);
         assert!(mgr.config.minimize_to_tray);
         assert!(!mgr.should_minimize_to_tray());
@@ -380,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "windows", ignore = "spawns live system tray PowerShell process")]
     fn test_non_windows_initialize_returns_err() {
         let mut mgr = SystemTrayManager::new();
         #[cfg(not(target_os = "windows"))]
@@ -415,6 +419,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "windows", ignore = "displays live Windows tray balloon notification")]
     fn test_notification_on_non_windows() {
         let mgr = SystemTrayManager::new();
         #[cfg(not(target_os = "windows"))]

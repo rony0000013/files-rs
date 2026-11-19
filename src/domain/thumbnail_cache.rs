@@ -93,54 +93,66 @@ impl ThumbnailCache {
 
     /// Resize the in-memory LRU capacity dynamically.
     pub fn set_capacity(&self, capacity: usize) {
-        if let Ok(mut cache) = self.cache.lock() {
-            if let Some(cap) = NonZeroUsize::new(capacity.max(1)) {
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(cap) = NonZeroUsize::new(capacity.max(1)) {
                 cache.resize(cap);
             }
+    }
+
+    fn cache_key(path: &FilesPath) -> String {
+        let s = path.as_path().to_string_lossy();
+        if cfg!(windows) {
+            s.to_ascii_lowercase()
+        } else {
+            s.into_owned()
         }
     }
 
-    /// Get a thumbnail if it exists and is still valid (hash matches)
+    /// Get a thumbnail if it exists and is still valid (hash + mtime match)
     pub fn get(&self, path: &FilesPath) -> Option<PathBuf> {
-        let key = path.as_path().to_string_lossy().to_string();
+        let key = Self::cache_key(path);
+        let src_meta = std::fs::metadata(path.as_path()).ok()?;
+        let current_identity = FileIdentity::from_metadata(&src_meta);
 
         // Check in-memory cache first
-        if let Ok(mut cache) = self.cache.lock() {
-            if let Some(entry) = cache.get(&key) {
-                if let Ok(meta) = std::fs::metadata(path.as_path()) {
-                    let current_identity = FileIdentity::from_metadata(&meta);
-                    if entry.identity.matches(&current_identity) && entry.png_path.exists() {
-                        return Some(entry.png_path.clone());
-                    }
+        if let Ok(mut cache) = self.cache.lock()
+            && let Some(entry) = cache.get(&key) {
+                if entry.identity.matches(&current_identity) && entry.png_path.exists() {
+                    return Some(entry.png_path.clone());
                 }
                 cache.pop(&key);
             }
-        }
 
-        // Check disk cache
+        // Check disk cache only if the cached PNG is at least as new as the source file
         let sanitized = self.sanitize_path(path);
         let disk_path = self.cache_dir.join(format!("{}.png", sanitized));
-        if disk_path.exists() {
-            if let Ok(meta) = std::fs::metadata(path.as_path()) {
-                let identity = FileIdentity::from_metadata(&meta);
-                let entry = ThumbnailEntry {
-                    png_path: disk_path.clone(),
-                    identity,
-                    last_access: SystemTime::now(),
+        if let Ok(disk_meta) = std::fs::metadata(&disk_path)
+            && disk_meta.is_file() {
+                let src_mtime = src_meta.modified().ok();
+                let disk_mtime = disk_meta.modified().ok();
+                let fresh = match (src_mtime, disk_mtime) {
+                    (Some(s), Some(d)) => d >= s,
+                    _ => false,
                 };
-                if let Ok(mut cache) = self.cache.lock() {
-                    cache.put(key, entry);
+                if fresh {
+                    let entry = ThumbnailEntry {
+                        png_path: disk_path.clone(),
+                        identity: current_identity,
+                        last_access: SystemTime::now(),
+                    };
+                    if let Ok(mut cache) = self.cache.lock() {
+                        cache.put(key, entry);
+                    }
+                    return Some(disk_path);
                 }
-                return Some(disk_path);
             }
-        }
 
         None
     }
 
     /// Insert a thumbnail into the cache
     pub fn insert(&self, path: &FilesPath, png_path: PathBuf) {
-        let key = path.as_path().to_string_lossy().to_string();
+        let key = Self::cache_key(path);
 
         if let Ok(meta) = std::fs::metadata(path.as_path()) {
             let identity = FileIdentity::from_metadata(&meta);
@@ -158,7 +170,7 @@ impl ThumbnailCache {
 
     /// Invalidate cache for a specific file (called on file change)
     pub fn invalidate(&self, path: &FilesPath) {
-        let key = path.as_path().to_string_lossy().to_string();
+        let key = Self::cache_key(path);
 
         if let Ok(mut cache) = self.cache.lock() {
             cache.pop(&key);
@@ -171,12 +183,16 @@ impl ThumbnailCache {
 
     /// Invalidate all thumbnails in a directory (called on folder change)
     pub fn invalidate_directory(&self, dir: &FilesPath) {
-        let dir_str = dir.as_path().to_string_lossy().to_string();
+        let mut dir_prefix = Self::cache_key(dir);
+        while (dir_prefix.ends_with('\\') || dir_prefix.ends_with('/')) && dir_prefix.len() > 3 {
+            dir_prefix.pop();
+        }
+        let dir_path = std::path::Path::new(&dir_prefix);
 
         if let Ok(mut cache) = self.cache.lock() {
             let keys_to_remove: Vec<String> = cache
                 .iter()
-                .filter(|(k, _)| k.starts_with(&dir_str))
+                .filter(|(k, _)| std::path::Path::new(k.as_str()).starts_with(dir_path))
                 .map(|(k, _)| k.clone())
                 .collect();
             for key in keys_to_remove {

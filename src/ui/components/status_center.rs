@@ -584,13 +584,15 @@ impl StatusCenterToastView {
         let base_bottom_y = (window_height - 44.0).max(80.0);
 
         let mut elements = Vec::with_capacity(active_toasts.len());
-        for (idx, toast) in active_toasts.into_iter().enumerate() {
+        let mut cursor_bottom_y = base_bottom_y;
+        for toast in active_toasts.into_iter() {
             let card_h = if toast.target_path.is_some() {
                 84.0f32
             } else {
                 68.0f32
             };
-            let top_y = (base_bottom_y - (idx as f32 + 1.0) * (card_h + 8.0)).max(48.0);
+            let top_y = (cursor_bottom_y - card_h).max(48.0);
+            cursor_bottom_y = top_y - 8.0;
             let (ring_bg, icon_glyph, icon_color, border_accent) = match toast.severity {
                 NotificationSeverity::Success => (
                     rgba(0x107C1038u32),
@@ -985,30 +987,26 @@ mod tests {
 
     #[test]
     fn test_conflict_type_variants() {
-        let variants = vec![
-            ConflictType::FileExists,
+        let variants = [ConflictType::FileExists,
             ConflictType::SizeMismatch,
             ConflictType::SourceModified,
             ConflictType::DestinationLocked,
             ConflictType::PermissionDenied,
             ConflictType::NetworkError,
-            ConflictType::Other("custom".to_string()),
-        ];
+            ConflictType::Other("custom".to_string())];
 
         assert_eq!(variants.len(), 7);
     }
 
     #[test]
     fn test_conflict_resolution_variants() {
-        let variants = vec![
-            ConflictResolution::Replace,
+        let variants = [ConflictResolution::Replace,
             ConflictResolution::Skip,
             ConflictResolution::Rename,
             ConflictResolution::Merge,
             ConflictResolution::KeepBoth,
             ConflictResolution::Retry,
-            ConflictResolution::Cancel,
-        ];
+            ConflictResolution::Cancel];
 
         assert_eq!(variants.len(), 7);
     }

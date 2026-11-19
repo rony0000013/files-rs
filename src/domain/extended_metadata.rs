@@ -42,26 +42,22 @@ impl ExtendedProperties {
         if let Some((w, h)) = self.dimensions {
             parts.push(format!("{}x{}", w, h));
         }
-        if let Some(ref cam) = self.camera_model {
-            if !cam.is_empty() {
+        if let Some(ref cam) = self.camera_model
+            && !cam.is_empty() {
                 parts.push(cam.clone());
             }
-        }
-        if let Some(ref title) = self.title {
-            if !title.is_empty() {
+        if let Some(ref title) = self.title
+            && !title.is_empty() {
                 parts.push(format!("Title: {}", title));
             }
-        }
-        if let Some(ref author) = self.author {
-            if !author.is_empty() {
+        if let Some(ref author) = self.author
+            && !author.is_empty() {
                 parts.push(format!("Author: {}", author));
             }
-        }
-        if let Some(ref album) = self.album {
-            if !album.is_empty() {
+        if let Some(ref album) = self.album
+            && !album.is_empty() {
                 parts.push(format!("Album: {}", album));
             }
-        }
         if let Some(dur) = self.duration {
             let secs = dur.as_secs();
             parts.push(format!("{}:{:02}", secs / 60, secs % 60));
@@ -69,16 +65,14 @@ impl ExtendedProperties {
         if let Some(pages) = self.page_count {
             parts.push(format!("{} pages", pages));
         }
-        if let Some(ref tags) = self.tags {
-            if !tags.is_empty() {
+        if let Some(ref tags) = self.tags
+            && !tags.is_empty() {
                 parts.push(format!("Tags: {}", tags.join(", ")));
             }
-        }
-        if let Some(ref comment) = self.comment {
-            if !comment.is_empty() {
+        if let Some(ref comment) = self.comment
+            && !comment.is_empty() {
                 parts.push(comment.clone());
             }
-        }
         parts.join(" • ")
     }
 }
@@ -109,7 +103,8 @@ impl ExtendedMetadataExtractor {
                         album: info.album,
                         duration: info
                             .duration_secs
-                            .map(|s| std::time::Duration::from_secs_f64(s.max(0.0))),
+                            .filter(|s| s.is_finite() && *s >= 0.0)
+                            .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()),
                         ..Default::default()
                     })
                 } else {
@@ -127,7 +122,8 @@ impl ExtendedMetadataExtractor {
                         dimensions: dims,
                         duration: info
                             .duration_secs
-                            .map(|s| std::time::Duration::from_secs_f64(s.max(0.0))),
+                            .filter(|s| s.is_finite() && *s >= 0.0)
+                            .and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()),
                         comment: info.codec,
                         ..Default::default()
                     })
@@ -184,15 +180,17 @@ impl ExtendedMetadataExtractor {
                         continue;
                     }
                     0x0100 | 0xA002 => {
-                        if let Ok(v) = val.split_whitespace().next().unwrap_or("").parse::<u32>() {
-                            ex_w = Some(v);
-                        }
+                        if ex_w.is_none()
+                            && let Ok(v) = val.split_whitespace().next().unwrap_or("").parse::<u32>() {
+                                ex_w = Some(v);
+                            }
                         continue;
                     }
                     0x0101 | 0xA003 => {
-                        if let Ok(v) = val.split_whitespace().next().unwrap_or("").parse::<u32>() {
-                            ex_h = Some(v);
-                        }
+                        if ex_h.is_none()
+                            && let Ok(v) = val.split_whitespace().next().unwrap_or("").parse::<u32>() {
+                                ex_h = Some(v);
+                            }
                         continue;
                     }
                     _ => {}
@@ -212,7 +210,10 @@ impl ExtendedMetadataExtractor {
                     rexif::ExifTag::LensModel => {
                         lens_model = Some(val.to_string());
                     }
-                    rexif::ExifTag::DateTimeOriginal | rexif::ExifTag::DateTime => {
+                    rexif::ExifTag::DateTimeOriginal => {
+                        exif_date = Some(val.to_string());
+                    }
+                    rexif::ExifTag::DateTime => {
                         if exif_date.is_none() {
                             exif_date = Some(val.to_string());
                         }
@@ -234,20 +235,18 @@ impl ExtendedMetadataExtractor {
                             title = Some(val.to_string());
                         }
                     }
-                    rexif::ExifTag::UserComment | rexif::ExifTag::Software => {
-                        if comment.is_none() {
+                    rexif::ExifTag::UserComment | rexif::ExifTag::Software
+                        if comment.is_none() => {
                             comment = Some(val.to_string());
                         }
-                    }
                     _ => {}
                 }
             }
 
-            if dims.is_none() {
-                if let (Some(w), Some(h)) = (ex_w, ex_h) {
+            if dims.is_none()
+                && let (Some(w), Some(h)) = (ex_w, ex_h) {
                     dims = Some((w, h));
                 }
-            }
 
             if !model.is_empty() {
                 if !make.is_empty() && !model.to_lowercase().starts_with(&make.to_lowercase()) {
@@ -282,7 +281,13 @@ impl ExtendedMetadataExtractor {
     }
 
     fn extract_id3(path: &FilesPath) -> Result<ExtendedProperties> {
-        let tag = id3::Tag::read_from_path(path.as_path())?;
+        let tag = match id3::Tag::read_from_path(path.as_path()) {
+            Ok(t) => t,
+            Err(e) if matches!(e.kind, id3::ErrorKind::NoTag) => {
+                return Ok(ExtendedProperties::default());
+            }
+            Err(e) => return Err(e.into()),
+        };
         let duration = tag
             .duration()
             .map(|ms| std::time::Duration::from_millis(ms as u64));
@@ -291,11 +296,10 @@ impl ExtendedMetadataExtractor {
             if !g.is_empty() {
                 tags.push(g.to_string());
             }
-        } else if let Some(g) = tag.genre() {
-            if !g.is_empty() {
+        } else if let Some(g) = tag.genre()
+            && !g.is_empty() {
                 tags.push(g.to_string());
             }
-        }
         if let Some(y) = tag.year() {
             tags.push(y.to_string());
         }
@@ -439,11 +443,8 @@ mod tests {
         let path = FilesPath::from(mp3_file.to_str().unwrap());
         let result = ExtendedMetadataExtractor::extract(&path);
 
-        match result {
-            Ok(props) => {
-                assert!(props.author.is_none());
-            }
-            Err(_) => {}
+        if let Ok(props) = result {
+            assert!(props.author.is_none());
         }
     }
 

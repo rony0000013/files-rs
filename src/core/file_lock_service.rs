@@ -22,7 +22,7 @@ pub struct LockingProcess {
 /// Uses Windows RestartManager (RmStartSession) to detect file locks.
 pub struct FileLockService {
     #[cfg(windows)]
-    session_handle: u64,
+    _session_handle: u64,
     #[cfg(not(windows))]
     _stub: u64,
 }
@@ -35,7 +35,7 @@ impl FileLockService {
             // On Windows, we would start an RmSession here
             // For now, return a service that works but logs that it needs Windows APIs
             tracing::info!("FileLockService initialized");
-            Ok(Self { session_handle: 0 })
+            Ok(Self { _session_handle: 0 })
         }
         #[cfg(not(windows))]
         {

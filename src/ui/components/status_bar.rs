@@ -127,11 +127,10 @@ impl StatusBarView {
         let mut selected_folders = 0usize;
         if state.selected_count > 0 {
             for &idx in &pv.selected_indices {
-                if let Some(item) = pv.items.get(idx) {
-                    if matches!(item.file_type, FileType::Directory) {
+                if let Some(item) = pv.items.get(idx)
+                    && matches!(item.file_type, FileType::Directory) {
                         selected_folders += 1;
                     }
-                }
             }
         }
         let selected_files = state.selected_count.saturating_sub(selected_folders);
@@ -235,8 +234,8 @@ impl StatusBarView {
         // ── RIGHT STACK (Fluent WinUI 3 + File Pilot status bar controls)
         let mut right_row = div().flex().flex_row().items_center().gap(px(4.0));
 
-        if state.show_git_actions {
-            if let Some(branch) = state.git_branch.as_ref() {
+        if state.show_git_actions
+            && let Some(branch) = state.git_branch.as_ref() {
                 let v_git_sync = view.clone();
                 right_row = right_row
                     .child(
@@ -253,7 +252,7 @@ impl StatusBarView {
                             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 v_git_sync.update(cx, |this, cx| {
-                                    let _ = this.refresh(cx);
+                                    this.refresh(cx);
                                 });
                             })
                             .child(
@@ -299,7 +298,6 @@ impl StatusBarView {
                     )
                     .child(Self::vertical_divider());
             }
-        }
 
         // Open in Terminal button (`\u{E756}`)
         {
@@ -518,7 +516,7 @@ impl StatusBarView {
                             .text_color(if sort_prio_active_accent {
                                 rgb(0x60CDFF)
                             } else {
-                                rgba(UiConstants::TEXT_SECONDARY_RGBA).into()
+                                rgba(UiConstants::TEXT_SECONDARY_RGBA)
                             })
                             .child(sort_prio_icon),
                     )
@@ -595,7 +593,7 @@ impl StatusBarView {
                                 .text_color(if is_locked {
                                     rgb(0x60CDFF)
                                 } else {
-                                    rgba(UiConstants::TEXT_SECONDARY_RGBA).into()
+                                    rgba(UiConstants::TEXT_SECONDARY_RGBA)
                                 })
                                 .child(if is_locked { "\u{E72E}" } else { "\u{E785}" }),
                         ),

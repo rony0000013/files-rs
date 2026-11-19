@@ -253,6 +253,7 @@ pub struct KeyBindings {
 /// Core application settings, persisted to disk.
 /// Mirrors the functionality of Files.App settings storage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 #[allow(dead_code)]
 pub struct AppConfig {
     #[serde(default = "default_version")]
@@ -314,7 +315,7 @@ pub struct AppearanceConfig {
     pub font_family: String,
     #[serde(default = "default_font_size")]
     pub font_size: f64,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub mica_alt: bool,
     /// Transparent swapchain (vs Opaque).
     #[serde(default)]
@@ -437,6 +438,7 @@ pub enum ContextMenuStyle {
 }
 
 impl ContextMenuStyle {
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "expanded" => Self::Expanded,
@@ -741,7 +743,8 @@ impl GroupColumn {
 
 pub type GroupBy = GroupColumn;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FolderPreferences {
     pub view_mode: ViewMode,
     pub zoom_level: f32,
@@ -749,6 +752,19 @@ pub struct FolderPreferences {
     pub sort_ascending: bool,
     pub folder_on_top: bool,
     pub group_by: GroupColumn,
+}
+
+impl Default for FolderPreferences {
+    fn default() -> Self {
+        Self {
+            view_mode: ViewMode::Details,
+            zoom_level: 0.25,
+            sort_by: SortBy::default(),
+            sort_ascending: true,
+            folder_on_top: true,
+            group_by: GroupColumn::default(),
+        }
+    }
 }
 
 fn default_cache_limit() -> u32 {
@@ -796,6 +812,10 @@ fn default_startup_mode() -> String {
     "continue_session".to_string()
 }
 
+fn default_startup_pages() -> Vec<String> {
+    vec!["Home".to_string()]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionConfig {
@@ -814,7 +834,7 @@ pub struct SessionConfig {
     #[serde(default = "default_startup_mode")]
     pub startup_mode: String,
     /// Specific pages to open when startup_mode == "specific_pages"
-    #[serde(default)]
+    #[serde(default = "default_startup_pages")]
     pub startup_pages: Vec<String>,
     /// Open new tabs in existing instance
     #[serde(default = "default_true")]
@@ -852,7 +872,8 @@ fn default_active_pane() -> String {
     "primary".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct TabSession {
     pub path: String,
     pub view_mode: ViewMode,
@@ -903,7 +924,7 @@ impl AppConfig {
     pub fn get_folder_preferences(&self, path: &FilesPath) -> FolderPreferences {
         if self.view.sync_folder_preferences {
             return FolderPreferences {
-                view_mode: self.view.default_view_mode.clone(),
+                view_mode: self.view.default_view_mode,
                 zoom_level: self.view.last_zoom_level,
                 sort_by: self.view.sort_by.clone(),
                 sort_ascending: self.view.sort_ascending,
@@ -916,7 +937,7 @@ impl AppConfig {
             .get(&key)
             .cloned()
             .unwrap_or_else(|| FolderPreferences {
-                view_mode: self.view.last_view_mode.clone(),
+                view_mode: self.view.last_view_mode,
                 zoom_level: self.view.last_zoom_level,
                 sort_by: self.view.sort_by.clone(),
                 sort_ascending: self.view.sort_ascending,
@@ -947,30 +968,50 @@ impl AppConfig {
     pub fn load() -> Self {
         let path = Self::config_path();
         if path.exists() {
-            if let Ok(contents) = fs::read_to_string(&path) {
-                if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&contents) {
-                    let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            match fs::read_to_string(&path) {
+                Ok(contents) => match serde_json::from_str::<serde_json::Value>(&contents) {
+                    Ok(mut value) => {
+                        let version = value
+                            .get("version")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0) as u32;
 
-                    if version < CURRENT_CONFIG_VERSION {
-                        tracing::info!(
-                            "Migrating config from version {} to {}",
-                            version,
-                            CURRENT_CONFIG_VERSION
-                        );
-                        Self::migrate(&mut value, version);
-                    }
-
-                    if let Ok(mut config) = serde_json::from_value::<AppConfig>(value) {
-                        if let Some(ref mut reg) = config.action_bindings {
-                            reg.rebuild_cache();
+                        if version < CURRENT_CONFIG_VERSION {
+                            tracing::info!(
+                                "Migrating config from version {} to {}",
+                                version,
+                                CURRENT_CONFIG_VERSION
+                            );
+                            Self::migrate(&mut value, version);
                         }
-                        tracing::info!("Loaded settings from {:?}", path);
-                        return config;
-                    } else {
-                        tracing::warn!("Failed to parse migrated settings. Using defaults.");
+
+                        match serde_json::from_value::<AppConfig>(value) {
+                            Ok(mut config) => {
+                                if let Some(ref mut reg) = config.action_bindings {
+                                    reg.rebuild_cache();
+                                }
+                                tracing::info!("Loaded settings from {:?}", path);
+                                return config;
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    "Failed to deserialize settings JSON ({}). Backing up and using defaults.",
+                                    e
+                                );
+                                Self::backup_corrupt_config(&path);
+                            }
+                        }
                     }
-                } else {
-                    tracing::warn!("Failed to read settings file. Using defaults.");
+                    Err(e) => {
+                        tracing::warn!(
+                            "Failed to parse settings JSON ({}). Backing up and using defaults.",
+                            e
+                        );
+                        Self::backup_corrupt_config(&path);
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!("Failed to read settings file {:?}: {}", path, e);
                 }
             }
         }
@@ -979,20 +1020,35 @@ impl AppConfig {
         Self::default()
     }
 
+    fn backup_corrupt_config(path: &std::path::Path) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let bak_name = format!("settings.json.bak.{}", ts);
+        let bak_path = path.with_file_name(bak_name);
+        if let Err(e) = fs::copy(path, &bak_path) {
+            tracing::warn!("Failed to back up corrupt config to {:?}: {}", bak_path, e);
+        } else {
+            tracing::info!("Backed up corrupt settings to {:?}", bak_path);
+        }
+    }
+
     /// Perform migrations for different versions.
     fn migrate(value: &mut serde_json::Value, from_version: u32) {
-        if from_version < CURRENT_CONFIG_VERSION {
-            if let Some(obj) = value.as_object_mut() {
+        if from_version < CURRENT_CONFIG_VERSION
+            && let Some(obj) = value.as_object_mut() {
                 obj.insert(
                     "version".to_string(),
                     serde_json::json!(CURRENT_CONFIG_VERSION),
                 );
             }
-        }
     }
 
-    /// Save current settings to disk.
+    /// Save current settings to disk atomically.
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+        static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = Self::config_path();
 
         if let Some(parent) = path.parent() {
@@ -1000,13 +1056,42 @@ impl AppConfig {
         }
 
         let json = serde_json::to_string_pretty(self)?;
+        let seq = SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_name = format!("settings.{}.{}.tmp", std::process::id(), seq);
+        let tmp_path = path.with_file_name(tmp_name);
 
-        let tmp_path = path.with_extension("tmp");
-        fs::write(&tmp_path, &json)?;
-        fs::rename(&tmp_path, &path)?;
+        let write_res = (|| -> std::io::Result<()> {
+            let mut file = fs::File::create(&tmp_path)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(Box::new(e));
+        }
 
-        tracing::info!("Settings saved to {:?}", path);
-        Ok(())
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match fs::rename(&tmp_path, &path) {
+                Ok(()) => {
+                    tracing::info!("Settings saved to {:?}", path);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && attempt < 2 => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp_path);
+        Err(Box::new(last_err.unwrap_or_else(|| {
+            std::io::Error::other("rename failed")
+        })))
     }
 
     /// Export settings to a specified backup path.

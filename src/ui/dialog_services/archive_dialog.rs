@@ -208,11 +208,10 @@ impl CreateArchiveState {
     /// Validate the archive settings
     pub fn validate(&self) -> Result<(), String> {
         // Validate encryption requirements first (user-facing)
-        if self.encrypt {
-            if self.password.is_none() || self.password.as_ref().map_or(true, |p| p.is_empty()) {
+        if self.encrypt
+            && (self.password.is_none() || self.password.as_ref().is_none_or(|p| p.is_empty())) {
                 return Err("Password is required when encryption is enabled".to_string());
             }
-        }
         // Check if source paths are provided
         if self.source_paths.is_empty() {
             return Err("No files selected for archiving".to_string());
@@ -221,7 +220,7 @@ impl CreateArchiveState {
         if self
             .destination_base
             .to_str()
-            .map_or(true, |s| s.is_empty())
+            .is_none_or(|s| s.is_empty())
         {
             return Err("No destination specified".to_string());
         }
@@ -258,7 +257,7 @@ impl CreateArchiveState {
     /// Set password
     pub fn set_password(&mut self, password: Option<String>) {
         // Auto-enable encryption when password is set and non-empty
-        let should_encrypt = password.as_ref().map_or(false, |p| !p.is_empty());
+        let should_encrypt = password.as_ref().is_some_and(|p| !p.is_empty());
         // Treat empty string as None
         self.password = password.filter(|p| !p.is_empty());
         if should_encrypt {

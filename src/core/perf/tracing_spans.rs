@@ -24,8 +24,8 @@ pub fn trace_directory_list(path: &str) -> tracing::span::EnteredSpan {
 
 /// Record the result into an active span.
 pub fn record_span_result(files_count: usize, duration_ms: u64) {
-    tracing::Span::current().record("files", &files_count);
-    tracing::Span::current().record("duration_ms", &duration_ms);
+    tracing::Span::current().record("files", files_count);
+    tracing::Span::current().record("duration_ms", duration_ms);
 }
 
 /// Timer for measuring operation duration.

@@ -14,7 +14,7 @@ use crate::storage::storage::FileType;
 use crate::ui::components::icon_renderer::is_thumbnail_image;
 use crate::ui::constants::UiConstants;
 use crate::ui::views::helpers::{
-    adaptive_three_line_label, format_system_time, get_file_type_icon_and_color,
+    format_system_time, get_file_type_icon_and_color,
 };
 use crate::ui::views::main_view::{
     format_size, get_extension, FileItems, GroupedGridItem, MainView, MainViewState, SelectionMode,
@@ -1299,7 +1299,7 @@ impl MainViewState {
         };
 
         let v_cb = view.clone();
-        let mut card = div()
+        let card = div()
             .id(ElementId::from(
                 idx + match pane_focus {
                     PaneFocus::Primary => 30000,

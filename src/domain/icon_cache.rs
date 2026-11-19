@@ -3,7 +3,7 @@
 //! Also detects NTFS file attributes (compressed/encrypted).
 
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -161,13 +161,11 @@ impl IconCacheService {
         // Check if file is on a BitLocker-protected drive
         #[cfg(windows)]
         {
-            if let Some(parent) = path.as_path().parent() {
-                if let Ok(volume_info) = Self::get_volume_bitlocker_status(parent) {
-                    if volume_info {
+            if let Some(parent) = path.as_path().parent()
+                && let Ok(volume_info) = Self::get_volume_bitlocker_status(parent)
+                    && volume_info {
                         return IconOverlay::BitLocker;
                     }
-                }
-            }
         }
 
         IconOverlay::None
@@ -181,21 +179,22 @@ impl IconCacheService {
     /// Check if a volume has BitLocker protection
     #[cfg(windows)]
     fn get_volume_bitlocker_status(volume_path: &std::path::Path) -> Result<bool> {
-        use std::os::windows::ffi::OsStrExt;
+        
+        use std::path::{Component, Prefix};
         use windows::Win32::Storage::FileSystem::GetFileAttributesW;
 
-        // Get drive letter from path
-        let drive_str = volume_path
-            .to_string_lossy()
-            .chars()
-            .take(2)
-            .collect::<String>();
-
-        if drive_str.len() < 2 {
+        let drive_letter = match volume_path.components().next() {
+            Some(Component::Prefix(p)) => match p.kind() {
+                Prefix::Disk(b) | Prefix::VerbatimDisk(b) => Some((b as char).to_ascii_uppercase()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(letter) = drive_letter else {
             return Ok(false);
-        }
+        };
 
-        let wide_drive: Vec<u16> = format!("\\\\.\\{}:", &drive_str[..1])
+        let wide_drive: Vec<u16> = format!("\\\\.\\{}:", letter)
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();

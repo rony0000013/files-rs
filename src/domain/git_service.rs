@@ -1,7 +1,6 @@
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use git2::{Repository, StatusOptions};
-use std::fs;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GitProperties {
@@ -120,8 +119,35 @@ impl GitService {
     /// Get the branch name for the repo containing this path
     pub fn get_branch(path: &FilesPath) -> Option<String> {
         let repo = Repository::discover(path.as_path()).ok()?;
-        let head = repo.head().ok()?;
-        head.shorthand().ok().map(|s| s.to_string())
+        match repo.head() {
+            Ok(head) => {
+                if head.is_branch() {
+                    head.shorthand().ok().map(|s| s.to_string())
+                } else {
+                    head.target()
+                        .map(|oid| format!("HEAD ({:.7})", oid.to_string()))
+                }
+            }
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => repo
+                .find_reference("HEAD")
+                .ok()
+                .and_then(|r| r.symbolic_target().ok().flatten().map(|s| s.to_string()))
+                .map(|target| {
+                    target
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(&target)
+                        .to_string()
+                }),
+            Err(_) => None,
+        }
+    }
+
+    fn join_normalized_path(workdir: &std::path::Path, rel: &str) -> FilesPath {
+        let joined: std::path::PathBuf = workdir
+            .components()
+            .chain(std::path::Path::new(rel).components())
+            .collect();
+        FilesPath::new(joined)
     }
 
     /// Batch-compute git statuses for all non-clean files in the repository containing `dir_path`.
@@ -134,6 +160,9 @@ impl GitService {
             Ok(r) => r,
             Err(_) => return map,
         };
+        if repo.is_bare() {
+            return map;
+        }
         let workdir = match repo.workdir() {
             Some(w) => w.to_path_buf(),
             None => return map,
@@ -145,24 +174,33 @@ impl GitService {
         if let Ok(statuses) = repo.statuses(Some(&mut opts)) {
             for entry in statuses.iter() {
                 if let Ok(rel_path) = entry.path() {
+                    let clean_rel = rel_path.trim_end_matches('/');
                     let st = entry.status();
                     use git2::Status;
-                    let file_status = if st == Status::CURRENT {
+                    let file_status = if st.contains(Status::CONFLICTED) {
+                        GitFileStatus::Conflicted
+                    } else if st == Status::CURRENT {
                         GitFileStatus::Clean
-                    } else if st.contains(Status::WT_NEW) || st.contains(Status::INDEX_NEW) {
+                    } else if st.contains(Status::WT_NEW) {
+                        GitFileStatus::Untracked
+                    } else if st.contains(Status::INDEX_NEW) {
                         GitFileStatus::Added
-                    } else if st.contains(Status::WT_MODIFIED) || st.contains(Status::INDEX_MODIFIED) {
+                    } else if st.contains(Status::WT_MODIFIED) {
                         GitFileStatus::Modified
-                    } else if st.contains(Status::WT_DELETED) || st.contains(Status::INDEX_DELETED) {
+                    } else if st.contains(Status::INDEX_MODIFIED) {
+                        GitFileStatus::Staged
+                    } else if st.contains(Status::WT_DELETED) || st.contains(Status::INDEX_DELETED)
+                    {
                         GitFileStatus::Deleted
-                    } else if st.contains(Status::WT_RENAMED) || st.contains(Status::INDEX_RENAMED) {
+                    } else if st.contains(Status::WT_RENAMED) || st.contains(Status::INDEX_RENAMED)
+                    {
                         GitFileStatus::Renamed
                     } else if st.contains(Status::IGNORED) {
                         GitFileStatus::Ignored
                     } else {
                         GitFileStatus::Modified
                     };
-                    let full_path = FilesPath::new(workdir.join(rel_path));
+                    let full_path = Self::join_normalized_path(&workdir, clean_rel);
                     map.insert(full_path, file_status);
                 }
             }
@@ -264,7 +302,7 @@ impl GitService {
                 let time = commit.time();
                 let seconds = time.seconds();
                 let datetime = if seconds >= 0 {
-                    use std::time::{SystemTime, UNIX_EPOCH};
+                    use std::time::UNIX_EPOCH;
                     if let Some(d) =
                         UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds as u64))
                     {
@@ -292,7 +330,7 @@ impl GitService {
         let time = commit.time();
         let seconds = time.seconds();
         let datetime = if seconds >= 0 {
-            use std::time::{SystemTime, UNIX_EPOCH};
+            use std::time::UNIX_EPOCH;
             UNIX_EPOCH
                 .checked_add(std::time::Duration::from_secs(seconds as u64))
                 .map(format_timestamp)
@@ -498,7 +536,12 @@ mod tests {
         let files_path = FilesPath::from(repo_path.to_str().unwrap());
         let branch = GitService::get_branch(&files_path);
         assert!(branch.is_some());
-        assert_eq!(branch.unwrap(), "master"); // default branch name
+        let branch_name = branch.unwrap();
+        assert!(
+            branch_name == "master" || branch_name == "main",
+            "unexpected default branch: {}",
+            branch_name
+        );
     }
 
     #[test]

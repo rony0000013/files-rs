@@ -1,5 +1,5 @@
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 
 pub struct SecurityService;
 
@@ -16,7 +16,7 @@ impl SecurityService {
 
     pub async fn can_write(path: &FilesPath) -> bool {
         match std::fs::metadata(path.as_path()) {
-            Ok(meta) => meta.permissions().readonly() == false,
+            Ok(meta) => !meta.permissions().readonly(),
             Err(_) => false,
         }
     }
@@ -52,7 +52,6 @@ mod tests {
     #[tokio::test]
     async fn test_can_write_readonly_file() {
         use std::fs;
-        use std::io;
         use tempfile::TempDir;
 
         let temp_dir = TempDir::new().unwrap();
@@ -67,9 +66,10 @@ mod tests {
         let path = FilesPath::new(file_path.to_str().unwrap());
         let can_write = SecurityService::can_write(&path).await;
 
-        // Clean up - make writable again
+        // Clean up - make writable again so TempDir drops cleanly on Windows
         let metadata = fs::metadata(&file_path).unwrap();
         let mut permissions = metadata.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         let _ = fs::set_permissions(&file_path, permissions);
 

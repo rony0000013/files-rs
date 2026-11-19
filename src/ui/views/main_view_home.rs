@@ -103,52 +103,69 @@ fn resolve_standard_folder(
 }
 
 /// Build the ordered list of Quick Access folder cards, appending deduplicated user-pinned folders.
+fn standard_quick_access_bases() -> &'static Vec<(&'static str, &'static str, u32, PathBuf)> {
+    static BASES: std::sync::OnceLock<Vec<(&'static str, &'static str, u32, PathBuf)>> =
+        std::sync::OnceLock::new();
+    BASES.get_or_init(|| {
+        let home = dirs::home_dir().unwrap_or_else(|| {
+            if cfg!(windows) {
+                PathBuf::from("C:\\Users\\User")
+            } else {
+                PathBuf::from("/")
+            }
+        });
+        vec![
+            (
+                "Desktop",
+                "\u{E8FC}",
+                0x60CDFF,
+                resolve_standard_folder("Desktop", dirs::desktop_dir(), &home),
+            ),
+            (
+                "Downloads",
+                "\u{E896}",
+                0x4CCB5E,
+                resolve_standard_folder("Downloads", dirs::download_dir(), &home),
+            ),
+            (
+                "Documents",
+                "\u{E8A5}",
+                0xF7B93E,
+                resolve_standard_folder("Documents", dirs::document_dir(), &home),
+            ),
+            (
+                "Pictures",
+                "\u{EB9F}",
+                0xB4A0FF,
+                resolve_standard_folder("Pictures", dirs::picture_dir(), &home),
+            ),
+            (
+                "Music",
+                "\u{EC4F}",
+                0xFF7B9C,
+                resolve_standard_folder("Music", dirs::audio_dir(), &home),
+            ),
+            (
+                "Videos",
+                "\u{E714}",
+                0xFF9E5E,
+                resolve_standard_folder("Videos", dirs::video_dir(), &home),
+            ),
+        ]
+    })
+}
+
 fn collect_quick_access_cards(pinned_folders: &[String]) -> Vec<QuickAccessCard> {
-    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("C:\\Users\\User"));
-    let mut cards = vec![
-        QuickAccessCard {
-            label: "Desktop".to_string(),
-            glyph: "\u{E8FC}",
-            accent_rgb: 0x60CDFF,
-            path: resolve_standard_folder("Desktop", dirs::desktop_dir(), &home),
+    let mut cards: Vec<QuickAccessCard> = standard_quick_access_bases()
+        .iter()
+        .map(|(label, glyph, accent_rgb, path)| QuickAccessCard {
+            label: (*label).to_string(),
+            glyph,
+            accent_rgb: *accent_rgb,
+            path: path.clone(),
             is_custom_pinned: false,
-        },
-        QuickAccessCard {
-            label: "Downloads".to_string(),
-            glyph: "\u{E896}",
-            accent_rgb: 0x4CCB5E,
-            path: resolve_standard_folder("Downloads", dirs::download_dir(), &home),
-            is_custom_pinned: false,
-        },
-        QuickAccessCard {
-            label: "Documents".to_string(),
-            glyph: "\u{E8A5}",
-            accent_rgb: 0xF7B93E,
-            path: resolve_standard_folder("Documents", dirs::document_dir(), &home),
-            is_custom_pinned: false,
-        },
-        QuickAccessCard {
-            label: "Pictures".to_string(),
-            glyph: "\u{EB9F}",
-            accent_rgb: 0xB4A0FF,
-            path: resolve_standard_folder("Pictures", dirs::picture_dir(), &home),
-            is_custom_pinned: false,
-        },
-        QuickAccessCard {
-            label: "Music".to_string(),
-            glyph: "\u{EC4F}",
-            accent_rgb: 0xFF7B9C,
-            path: resolve_standard_folder("Music", dirs::audio_dir(), &home),
-            is_custom_pinned: false,
-        },
-        QuickAccessCard {
-            label: "Videos".to_string(),
-            glyph: "\u{E714}",
-            accent_rgb: 0xFF9E5E,
-            path: resolve_standard_folder("Videos", dirs::video_dir(), &home),
-            is_custom_pinned: false,
-        },
-    ];
+        })
+        .collect();
 
     for pinned in pinned_folders {
         let trimmed = pinned.trim();
@@ -832,7 +849,7 @@ impl MainView {
             )
     }
 
-    /// 2. Drives Widget (`DrivesWidget.xaml` parity) with live capacity bars, `(i)` properties button,
+    /// Drives Widget (`DrivesWidget.xaml` parity) with live capacity bars, `(i)` properties button,
     /// and Storage Sense button. Uses `state.cached_drives` so `render()` never blocks on Win32 queries.
     fn build_drives_widget(
         state: &MainViewState,
@@ -840,33 +857,20 @@ impl MainView {
         cached_drives: &[DriveInfo],
         view: Entity<crate::app::AppWindow>,
     ) -> Div {
-        let (mut drives, _) = partition_home_drives(cached_drives);
-        if cached_drives.is_empty() {
-            drives = vec![
-                DriveInfo {
-                    root: FilesPath::new("C:\\"),
-                    label: "Windows".to_string(),
-                    drive_type: DriveType::Fixed,
-                    file_system: "NTFS".to_string(),
-                    total_bytes: 512 * 1024 * 1024 * 1024,
-                    free_bytes: 186 * 1024 * 1024 * 1024,
-                    is_ready: true,
-                },
-                DriveInfo {
-                    root: FilesPath::new("D:\\"),
-                    label: "Data".to_string(),
-                    drive_type: DriveType::Fixed,
-                    file_system: "NTFS".to_string(),
-                    total_bytes: 1024 * 1024 * 1024 * 1024,
-                    free_bytes: 740 * 1024 * 1024 * 1024,
-                    is_ready: true,
-                },
-            ];
-        }
+        let (drives, _) = partition_home_drives(cached_drives);
 
         let mut grid = div().w_full().flex().flex_row().flex_wrap().gap(px(10.0));
-        for drive in drives {
-            grid = grid.child(Self::render_drive_card(state, drive, view.clone()));
+        if drives.is_empty() {
+            grid = grid.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .child("No drives detected yet."),
+            );
+        } else {
+            for drive in drives {
+                grid = grid.child(Self::render_drive_card(state, drive, view.clone()));
+            }
         }
 
         let v_storage = view.clone();

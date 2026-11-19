@@ -9,6 +9,7 @@ use winreg::RegKey;
 use crate::core::path_util::FilesPath;
 use serde::{Deserialize, Serialize};
 
+#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CloudProvider {
     OneDrive,
@@ -76,31 +77,39 @@ fn detect_onedrive() -> Option<CloudDriveInfo> {
 
 #[cfg(windows)]
 fn detect_dropbox() -> Option<CloudDriveInfo> {
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    if let Ok(key) = hkcu.open_subkey("Software\\Dropbox") {
-        if let Ok(install_path) = key.get_value::<String, _>("InstallPath") {
-            let db_path = format!("{}\\Dropbox", install_path);
-            let path = FilesPath::from(db_path.as_str());
-            return Some(CloudDriveInfo {
-                provider: CloudProvider::Dropbox,
-                root: path,
-                display_name: "Dropbox".to_string(),
-                is_connected: std::path::Path::new(&db_path).exists(),
-            });
+    for env_var in ["LOCALAPPDATA", "APPDATA"] {
+        if let Ok(base) = std::env::var(env_var) {
+            let info_json = std::path::PathBuf::from(base).join("Dropbox").join("info.json");
+            if let Ok(raw) = std::fs::read_to_string(&info_json)
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let db_path = val
+                        .get("personal")
+                        .or_else(|| val.get("business"))
+                        .and_then(|o| o.get("path"))
+                        .and_then(|p| p.as_str());
+                    if let Some(p) = db_path {
+                        return Some(CloudDriveInfo {
+                            provider: CloudProvider::Dropbox,
+                            root: FilesPath::from(p),
+                            display_name: "Dropbox".to_string(),
+                            is_connected: std::path::Path::new(p).exists(),
+                        });
+                    }
+                }
         }
     }
-    // Also check namespace
-    if let Ok(ns_key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\{FB314ED9-A251-47B7-93E1-CDD82E34AF8B}") {
-        let _ = ns_key;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\{FB314ED9-A251-47B7-93E1-CDD82E34AF8B}").is_ok() {
         let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
         let db_path = format!("{}\\Dropbox", user_profile);
-        let path = FilesPath::from(db_path.as_str());
-        return Some(CloudDriveInfo {
-            provider: CloudProvider::Dropbox,
-            root: path,
-            display_name: "Dropbox".to_string(),
-            is_connected: std::path::Path::new(&db_path).exists(),
-        });
+        if std::path::Path::new(&db_path).exists() {
+            return Some(CloudDriveInfo {
+                provider: CloudProvider::Dropbox,
+                root: FilesPath::from(db_path.as_str()),
+                display_name: "Dropbox".to_string(),
+                is_connected: true,
+            });
+        }
     }
     None
 }
@@ -108,35 +117,36 @@ fn detect_dropbox() -> Option<CloudDriveInfo> {
 #[cfg(windows)]
 fn detect_google_drive() -> Option<CloudDriveInfo> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    // Check both user and team drive locations
-    let possible_paths = [
-        std::env::var("USERPROFILE")
-            .map(|p| format!("{}\\Google Drive", p))
-            .ok(),
-        Some("C:\\Program Files\\Google\\Drive File Stream".to_string()),
-        Some("C:\\Program Files (x86)\\Google\\Drive File Stream".to_string()),
-    ];
-    for user_path in possible_paths.into_iter().flatten() {
-        if std::path::Path::new(&user_path).exists() {
-            let path = FilesPath::from(user_path.as_str());
-            return Some(CloudDriveInfo {
-                provider: CloudProvider::GoogleDrive,
-                root: path,
-                display_name: "Google Drive".to_string(),
-                is_connected: true,
-            });
+    if let Ok(key) = hkcu.open_subkey("Software\\Google\\DriveFS")
+        && let Ok(mount) = key.get_value::<String, _>("MountPoint") {
+            let root_str = if mount.ends_with(':') {
+                format!("{}\\", mount)
+            } else {
+                mount
+            };
+            if std::path::Path::new(&root_str).exists() {
+                return Some(CloudDriveInfo {
+                    provider: CloudProvider::GoogleDrive,
+                    root: FilesPath::from(root_str.as_str()),
+                    display_name: "Google Drive".to_string(),
+                    is_connected: true,
+                });
+            }
         }
-    }
-    // Also check namespace
-    if hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\{FB314ED9-A251-47B7-93E1-CDD82E34AF8B}").is_ok() {
-        let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
-        let path = FilesPath::from(format!("{}\\Google Drive", user_profile).as_str());
-        return Some(CloudDriveInfo {
-            provider: CloudProvider::GoogleDrive,
-            root: path,
-            display_name: "Google Drive".to_string(),
-            is_connected: true,
-        });
+    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+        for cand in [
+            format!("{}\\Google Drive", user_profile),
+            format!("{}\\My Drive", user_profile),
+        ] {
+            if std::path::Path::new(&cand).exists() {
+                return Some(CloudDriveInfo {
+                    provider: CloudProvider::GoogleDrive,
+                    root: FilesPath::from(cand.as_str()),
+                    display_name: "Google Drive".to_string(),
+                    is_connected: true,
+                });
+            }
+        }
     }
     None
 }
@@ -144,14 +154,14 @@ fn detect_google_drive() -> Option<CloudDriveInfo> {
 #[cfg(windows)]
 fn detect_icloud() -> Option<CloudDriveInfo> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    if let Ok(key) = hkcu.open_subkey("Software\\Apple Inc\\iCloud") {
-        let _ = key;
-        let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
-        let icloud_path = format!("{}\\Apple Cloud", user_profile);
-        let path = FilesPath::from(icloud_path.as_str());
+    let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
+    let icloud_path = format!("{}\\iCloudDrive", user_profile);
+    if hkcu.open_subkey("Software\\Apple Inc.\\iCloud").is_ok()
+        || std::path::Path::new(&icloud_path).exists()
+    {
         return Some(CloudDriveInfo {
             provider: CloudProvider::iCloud,
-            root: path,
+            root: FilesPath::from(icloud_path.as_str()),
             display_name: "iCloud Drive".to_string(),
             is_connected: std::path::Path::new(&icloud_path).exists(),
         });

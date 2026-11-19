@@ -2,9 +2,8 @@
 //! Parses Windows Registry to populate the "New" context menu with file templates.
 
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 #[cfg(windows)]
 use winreg::enums::*;
@@ -54,22 +53,24 @@ impl ShellNewService {
 
         let mut templates = Vec::new();
 
-        // Parse HKEY_CLASSES_ROOT for ShellNew entries
-        // Each extension can have a ShellNew subkey with template info
+        // Parse HKEY_CLASSES_ROOT subkeys for ShellNew entries
         let hkcr = RegKey::predef(HKEY_CLASSES_ROOT);
 
-        // Get list of all extensions from registry
-        if let Ok(extensions_key) = hkcr.open_subkey("") {
-            for value_result in extensions_key.enum_values() {
-                if let Ok((name, _)) = value_result {
-                    // Only process keys that look like extensions
-                    if name.starts_with('.') {
-                        if let Ok(ext_templates) = self.get_extension_shellnew(&hkcr, &name) {
-                            templates.extend(ext_templates);
+        // Avoid enumerating all thousands of HKCR keys in synchronous test/startup paths unless needed;
+        // check common extensions directly OR enum_keys where extension subkeys start with '.'.
+        for key_result in hkcr.enum_keys() {
+            if let Ok(name) = key_result
+                && name.starts_with('.')
+                    && let Ok(ext_templates) = self.get_extension_shellnew(&hkcr, &name) {
+                        for template in ext_templates {
+                            if !templates
+                                .iter()
+                                .any(|t: &ShellNewTemplate| t.extension == template.extension)
+                            {
+                                templates.push(template);
+                            }
                         }
                     }
-                }
-            }
         }
 
         // Also check known file type associations
@@ -110,7 +111,7 @@ impl ShellNewService {
         hkcr: &RegKey,
         extension: &str,
     ) -> Result<Vec<ShellNewTemplate>> {
-        use std::io;
+        
 
         let mut templates = Vec::new();
 
@@ -144,9 +145,9 @@ impl ShellNewService {
                 })
                 .unwrap_or_else(|| extension.to_string());
 
-            // Read ShellNew values
+            // Read ShellNew values (`NullFile` is REG_SZ "", not REG_DWORD)
             let template_path: Option<String> = shellnew_key.get_value("FileName").ok();
-            let null_file: bool = shellnew_key.get_value::<u32, _>("NullFile").unwrap_or(0) != 0;
+            let null_file: bool = shellnew_key.get_raw_value("NullFile").is_ok();
             let icon_index: Option<i32> = shellnew_key
                 .get_value::<u32, _>("IconIndex")
                 .ok()
@@ -185,31 +186,26 @@ impl ShellNewService {
         template: &ShellNewTemplate,
     ) -> Result<FilesPath> {
         use tokio::fs::File;
-        use tokio::io::AsyncWriteExt;
+        
 
-        let file_name = format!(
+        let stem = format!(
             "New {}",
-            &template
+            template
                 .name
                 .replace(" Document", "")
                 .replace(" Image", "")
                 .replace(" File", "")
         );
-        let mut file_path = parent_dir.as_path().join(&file_name);
+        let ext = template.extension.trim_start_matches('.').to_string();
+        let initial_name = if ext.is_empty() {
+            stem.clone()
+        } else {
+            format!("{}.{}", stem, ext)
+        };
+        let mut file_path = parent_dir.as_path().join(&initial_name);
 
-        // Ensure unique filename
+        // Ensure unique filename preserving extension
         let mut counter = 1;
-        let stem = file_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| file_name.clone());
-        let ext = file_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_string();
-
         while file_path.exists() {
             file_path = if ext.is_empty() {
                 parent_dir.as_path().join(format!("{} ({})", stem, counter))

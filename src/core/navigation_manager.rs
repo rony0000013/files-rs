@@ -123,6 +123,7 @@ impl TabState {
         }
         self.history_back.push_back(self.path.clone());
         self.history_forward.clear();
+        self.target = Self::target_for_path(&path);
         self.path = path;
         self.selection.clear();
         self.scroll_offset_px = 0.0;
@@ -134,8 +135,10 @@ impl TabState {
                 self.history_forward.pop_front();
             }
             self.history_forward.push_back(self.path.clone());
+            self.target = Self::target_for_path(&prev);
             self.path = prev.clone();
             self.selection.clear();
+            self.scroll_offset_px = 0.0;
             Some(prev)
         } else {
             None
@@ -148,8 +151,10 @@ impl TabState {
                 self.history_back.pop_front();
             }
             self.history_back.push_back(self.path.clone());
+            self.target = Self::target_for_path(&next);
             self.path = next.clone();
             self.selection.clear();
+            self.scroll_offset_px = 0.0;
             Some(next)
         } else {
             None
@@ -299,8 +304,8 @@ impl TabManagerState {
     pub fn add_settings_tab(&mut self) {
         use crate::ui::views::types::ViewTarget;
         let home = directories::UserDirs::new()
-            .map(|d| FilesPath::new(d.home_dir().to_path_buf()))
-            .unwrap_or_else(|| FilesPath::from("C:\\"));
+            .map(|d| FilesPath::new(d.home_dir()))
+            .unwrap_or_else(|| FilesPath::from(if cfg!(windows) { "C:\\" } else { "/" }));
         let mut tab = TabState::new(home, ViewMode::Details);
         tab.target = ViewTarget::Settings;
         self.tabs.push(tab);
@@ -309,7 +314,7 @@ impl TabManagerState {
     }
 
     pub fn close_tab(&mut self, index: usize) {
-        if self.tabs.len() <= 1 {
+        if self.tabs.len() <= 1 || index >= self.tabs.len() {
             return;
         }
         let closed = self.tabs.remove(index);
@@ -334,34 +339,39 @@ impl TabManagerState {
         // Reset the remaining tab to home
         if let Some(tab) = self.tabs.first_mut() {
             let home = directories::UserDirs::new()
-                .map(|d| FilesPath::new(d.home_dir().to_path_buf()))
-                .unwrap_or_else(|| FilesPath::from("C:\\"));
-            tab.path = home.clone();
+                .map(|d| FilesPath::new(d.home_dir()))
+                .unwrap_or_else(|| FilesPath::from(if cfg!(windows) { "C:\\" } else { "/" }));
+            tab.target = TabState::target_for_path(&home);
+            tab.path = home;
             tab.history_back.clear();
             tab.history_forward.clear();
             tab.selection.clear();
             tab.secondary_pane_path = None;
+            tab.pinned = false;
         }
         self.active_tab_index = 0;
+        self.rebuild_mru();
     }
 
     pub fn close_other_tabs(&mut self) {
         let active = self.active_tab_index;
         let mut kept = Vec::new();
-        let current = self.tabs.remove(active);
-        kept.push(current);
-
-        // Save closed tabs for reopen
-        for mut tab in self.tabs.drain(..) {
-            tab.secondary_pane_path = None;
-            self.closed_tabs.push_front(tab);
+        for (i, mut tab) in self.tabs.drain(..).enumerate() {
+            if i == active || tab.pinned {
+                if i == active {
+                    self.active_tab_index = kept.len();
+                }
+                kept.push(tab);
+            } else {
+                tab.secondary_pane_path = None;
+                self.closed_tabs.push_front(tab);
+            }
         }
         while self.closed_tabs.len() > MAX_CLOSED_TABS {
             self.closed_tabs.pop_back();
         }
-
         self.tabs = kept;
-        self.active_tab_index = 0;
+        self.rebuild_mru();
     }
 
     pub fn close_tabs_to_left(&mut self) {
@@ -369,34 +379,50 @@ impl TabManagerState {
         if active == 0 {
             return;
         }
-        for i in (0..active).rev() {
-            let mut tab = self.tabs.remove(i);
-            tab.secondary_pane_path = None;
-            self.closed_tabs.push_front(tab);
+        let mut kept = Vec::new();
+        for (i, mut tab) in self.tabs.drain(..).enumerate() {
+            if i >= active || tab.pinned {
+                if i == active {
+                    self.active_tab_index = kept.len();
+                }
+                kept.push(tab);
+            } else {
+                tab.secondary_pane_path = None;
+                self.closed_tabs.push_front(tab);
+            }
         }
         while self.closed_tabs.len() > MAX_CLOSED_TABS {
             self.closed_tabs.pop_back();
         }
-        self.active_tab_index = 0;
+        self.tabs = kept;
+        self.rebuild_mru();
     }
 
     pub fn close_tabs_to_right(&mut self) {
         let active = self.active_tab_index;
-        while self.tabs.len() > active + 1 {
-            let idx = self.tabs.len() - 1;
-            let mut tab = self.tabs.remove(idx);
-            tab.secondary_pane_path = None;
-            self.closed_tabs.push_front(tab);
+        let mut kept = Vec::new();
+        for (i, mut tab) in self.tabs.drain(..).enumerate() {
+            if i <= active || tab.pinned {
+                kept.push(tab);
+            } else {
+                tab.secondary_pane_path = None;
+                self.closed_tabs.push_front(tab);
+            }
         }
         while self.closed_tabs.len() > MAX_CLOSED_TABS {
             self.closed_tabs.pop_back();
         }
+        self.tabs = kept;
+        self.rebuild_mru();
     }
 
     pub fn duplicate_tab(&mut self) {
-        let current = self.active_tab().clone();
-        self.tabs.push(current);
-        self.active_tab_index = self.tabs.len() - 1;
+        let mut current = self.active_tab().clone();
+        current.pinned = false;
+        let insert_idx = (self.active_tab_index + 1).min(self.tabs.len());
+        self.tabs.insert(insert_idx, current);
+        self.active_tab_index = insert_idx;
+        self.record_mru(self.active_tab_index);
     }
 
     /// Reorder a tab by moving it from one index to another.
@@ -517,11 +543,10 @@ impl TabManagerState {
                 .iter()
                 .enumerate()
                 .rposition(|(i, t)| i != index && t.pinned);
-            if let Some(lp) = last_pinned {
-                if index < lp {
+            if let Some(lp) = last_pinned
+                && index < lp {
                     self.reorder_tab(index, lp);
                 }
-            }
         }
     }
 
@@ -651,7 +676,18 @@ impl NavigationState {
 
     pub fn close_active_pane(&mut self) {
         let active = self.tabs.active_tab_mut();
-        active.secondary_pane_path = None;
+        if self.active_pane == PaneFocus::Primary {
+            if let Some(sec_path) = active.secondary_pane_path.take() {
+                active.path = sec_path;
+                active.target = TabState::target_for_path(&active.path);
+                active.history_back = std::mem::take(&mut active.secondary_history_back);
+                active.history_forward = std::mem::take(&mut active.secondary_history_forward);
+            }
+        } else {
+            active.secondary_pane_path = None;
+            active.secondary_history_back.clear();
+            active.secondary_history_forward.clear();
+        }
         self.pane_layout = PaneLayout::Single;
         self.active_pane = PaneFocus::Primary;
     }

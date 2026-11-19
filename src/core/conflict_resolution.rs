@@ -146,21 +146,15 @@ impl ConflictResolutionService {
         let source_path = source.as_path();
         let dest_path = dest.as_path();
 
-        // Check if destination exists
-        if !dest_path.exists() {
-            return None;
-        }
+        // Use symlink_metadata so broken symlinks at dest are still detected as collisions
+        let dst_meta = std::fs::symlink_metadata(dest_path).ok()?;
+        let src_meta = std::fs::symlink_metadata(source_path).ok();
 
-        // Detect conflict type
-        let conflict_type = if source_path.is_dir() != dest_path.is_dir() {
-            ConflictType::NameCollision
-        } else if source_path.is_file() && dest_path.is_file() {
-            // Check content differences
-            let source_meta = std::fs::metadata(source_path).ok();
-            let dest_meta = std::fs::metadata(dest_path).ok();
-
-            if let (Some(src_meta), Some(dst_meta)) = (source_meta, dest_meta) {
-                if src_meta.len() != dst_meta.len() {
+        let conflict_type = if let Some(ref sm) = src_meta {
+            if sm.is_dir() != dst_meta.is_dir() {
+                ConflictType::NameCollision
+            } else if sm.is_file() && dst_meta.is_file() {
+                if sm.len() != dst_meta.len() {
                     ConflictType::SizeMismatch
                 } else {
                     ConflictType::ContentCollision
@@ -173,15 +167,10 @@ impl ConflictResolutionService {
         };
 
         let mut info = ConflictInfo::new(conflict_type, source.clone(), dest.clone());
-
-        // Add file sizes if available
-        if let Ok(src_meta) = std::fs::metadata(source_path) {
-            if let Ok(dst_meta) = std::fs::metadata(dest_path) {
-                info = info.with_sizes(Some(src_meta.len()), Some(dst_meta.len()));
-            }
+        if let Some(sm) = src_meta {
+            info = info.with_sizes(Some(sm.len()), Some(dst_meta.len()));
         }
 
-        // Add suggested rename suffix
         if let Some(suffix) = self.suggest_rename_suffix(dest) {
             info = info.with_suffix(suffix);
         }
@@ -189,17 +178,27 @@ impl ConflictResolutionService {
         Some(info)
     }
 
+    fn split_name_and_ext(path: &std::path::Path) -> (String, Option<String>) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if path.is_dir() {
+            return (name, None);
+        }
+        match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), Some(ext.to_string())),
+            _ => (name, None),
+        }
+    }
+
     /// Auto-generate a rename suffix for a file
     /// Returns a suffix based on the configured rename_pattern (default: " (1)", " (2)", etc.)
     pub fn suggest_rename_suffix(&self, path: &FilesPath) -> Option<String> {
-        let path_buf = path.as_path().to_path_buf();
+        let path_buf = path.as_path();
         let parent = path_buf.parent()?;
-        let filename = path_buf.file_stem()?.to_string_lossy();
-        let extension = path_buf
-            .extension()
-            .map(|e| e.to_string_lossy().to_string());
+        let (filename, extension) = Self::split_name_and_ext(path_buf);
 
-        // Check for existing copies using the configured pattern
         for counter in 1..=99 {
             let suffix = self
                 .rename_pattern
@@ -211,7 +210,7 @@ impl ConflictResolutionService {
             };
 
             let new_path = parent.join(&new_filename);
-            if !new_path.exists() {
+            if new_path.symlink_metadata().is_err() {
                 return Some(suffix);
             }
         }
@@ -219,21 +218,19 @@ impl ConflictResolutionService {
         None
     }
 
-    /// Generate a unique filename by appending a counter
+    /// Generate a unique filename by appending a counter using the configured rename_pattern
     pub fn generate_unique_name(&self, path: &FilesPath) -> PathBuf {
-        let path_buf = path.as_path().to_path_buf();
-        let parent = path_buf.parent().unwrap_or(path_buf.as_path());
-        let filename = path_buf
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let extension = path_buf
-            .extension()
-            .map(|e| e.to_string_lossy().to_string());
+        let path_buf = path.as_path();
+        let parent = path_buf
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let (filename, extension) = Self::split_name_and_ext(path_buf);
 
-        // Start from 1 and find an unused name
         for counter in 1..=9999 {
-            let suffix = format!(" ({})", counter);
+            let suffix = self
+                .rename_pattern
+                .replace("{counter}", &counter.to_string());
             let new_filename = if let Some(ref ext) = extension {
                 format!("{}{}.{}", filename, suffix, ext)
             } else {
@@ -241,12 +238,11 @@ impl ConflictResolutionService {
             };
 
             let new_path = parent.join(&new_filename);
-            if !new_path.exists() {
+            if new_path.symlink_metadata().is_err() {
                 return new_path;
             }
         }
 
-        // Fallback: use timestamp
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -267,17 +263,12 @@ impl ConflictResolutionService {
     }
 
     /// Check if a conflict can be auto-resolved (no user input needed)
-    pub fn can_auto_resolve(&self, conflict: &ConflictInfo) -> bool {
-        // Same-size files can still have different content — don't auto-resolve.
-        // Only auto-resolve if both files are truly identical (same size AND same content hash),
-        // which requires a full file comparison. For safety, always require user input
-        // for ContentCollision conflicts.
+    pub fn can_auto_resolve(&self, _conflict: &ConflictInfo) -> bool {
         false
     }
 
     /// Auto-resolve a conflict based on internal rules
-    pub fn auto_resolve(&self, conflict: &ConflictInfo) -> Resolution {
-        // Default behavior: skip
+    pub fn auto_resolve(&self, _conflict: &ConflictInfo) -> Resolution {
         self.default_resolution
     }
 }
@@ -291,7 +282,7 @@ impl Default for ConflictResolutionService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::{TempDir, TempPath};
+    use tempfile::TempDir;
 
     #[test]
     fn test_conflict_type_descriptions() {
@@ -479,8 +470,7 @@ mod tests {
         // With same content and same size, can_auto_resolve should return true
         // because we can detect they're identical
         if conflict.source_size == conflict.dest_size {
-            // This test documents current behavior
-            assert!(true);
+            assert_eq!(conflict.source_size, Some(12));
         }
     }
 

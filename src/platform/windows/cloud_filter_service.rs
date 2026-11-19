@@ -3,10 +3,10 @@
 //! Provides Windows Cloud Files API integration for monitoring cloud storage providers.
 
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 
 /// Cloud file sync status
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,10 +54,10 @@ impl CloudFilterService {
     #[cfg(windows)]
     pub fn get_sync_status(path: &FilesPath) -> Result<CloudSyncStatus> {
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::Storage::FileSystem::{
-            CreateFileW, GetFileAttributesExW, GetFileExInfoStandard, GetFileInformationByHandle,
-            FILE_BASIC_INFO, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
+            CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+            FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
             OPEN_EXISTING,
         };
@@ -72,14 +72,14 @@ impl CloudFilterService {
         unsafe {
             let handle = CreateFileW(
                 windows::core::PCWSTR(wide_path.as_ptr()),
-                0u32,                                                    // dwDesiredAccess
-                FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0), // dwShareMode
-                std::option::Option::None,                               // lpSecurityAttributes
-                OPEN_EXISTING,                                           // dwCreationDisposition
+                0u32,
+                FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0),
+                std::option::Option::None,
+                OPEN_EXISTING,
                 FILE_FLAGS_AND_ATTRIBUTES(
                     FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0,
-                ), // dwFlagsAndAttributes
-                None,                                                    // hTemplateFile
+                ),
+                None,
             );
 
             let handle = match handle {
@@ -87,23 +87,36 @@ impl CloudFilterService {
                 Err(_) => return Ok(CloudSyncStatus::Unknown),
             };
 
-            let mut basic_info: FILE_BASIC_INFO = std::mem::zeroed();
-            let result = GetFileInformationByHandle(handle, &mut basic_info as *mut _ as *mut _);
-
+            let mut file_info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            let result = GetFileInformationByHandle(handle, &mut file_info);
             let _ = CloseHandle(handle);
 
-            // Check for cloud provider reparse point
-            // FILE_ATTRIBUTE_NOT_CONTENT_INDEXED is used as a proxy for cloud status
-            // Real implementation would use ICloudSyncPropertyStore
+            const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+            const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+            const FILE_ATTRIBUTE_PINNED: u32 = 0x0008_0000;
+            const FILE_ATTRIBUTE_UNPINNED: u32 = 0x0010_0000;
+            const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
             if result.is_ok() {
-                let attrs = basic_info.FileAttributes;
-                if (attrs & 0x00004000) != 0 {
-                    // FILE_ATTRIBUTE_NOT_CONTENT_INDEXED often indicates cloud files
-                    // Check FILE_ATTRIBUTE_PINNED (0x00080000) for pinned state
-                    if (attrs & 0x00080000) != 0 {
+                let attrs = file_info.dwFileAttributes;
+                if (attrs
+                    & (FILE_ATTRIBUTE_PINNED
+                        | FILE_ATTRIBUTE_UNPINNED
+                        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+                        | FILE_ATTRIBUTE_OFFLINE))
+                    != 0
+                {
+                    if (attrs & FILE_ATTRIBUTE_PINNED) != 0 {
                         return Ok(CloudSyncStatus::Synced);
                     }
-                    return Ok(CloudSyncStatus::Syncing);
+                    if (attrs
+                        & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))
+                        != 0
+                    {
+                        return Ok(CloudSyncStatus::Syncing);
+                    }
+                    return Ok(CloudSyncStatus::Synced);
                 }
             }
 
@@ -156,16 +169,20 @@ impl CloudFilterService {
             }
         }
 
-        // Also check via WMI for registered cloud providers
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        if let Ok(shell_folders) = hkcu.open_subkey(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace",
+        // Check SyncRootManager in HKLM against the candidate path
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        let path_lower = path.to_string_lossy().to_lowercase();
+        if let Ok(sync_roots) = hklm.open_subkey(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager",
         ) {
-            for value_result in shell_folders.enum_values() {
-                if let Ok((name, _)) = value_result {
-                    // Look for cloud provider GUIDs
-                    if name.contains("OneDrive") || name.contains("Dropbox") {
-                        return true;
+            for subkey_name in sync_roots.enum_keys().filter_map(|r| r.ok()) {
+                if let Ok(ns_key) = sync_roots.open_subkey(format!("{}\\UserSyncRoots", subkey_name))
+                {
+                    for (_, val) in ns_key.enum_values().filter_map(|r| r.ok()) {
+                        let root_str = val.to_string().to_lowercase();
+                        if !root_str.is_empty() && path_lower.starts_with(&root_str) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -190,10 +207,8 @@ impl CloudFilterService {
         // Use Windows API to get disk space info
         #[cfg(windows)]
         {
-            use std::os::windows::ffi::OsStrExt;
-            use windows::Win32::Storage::FileSystem::{
-                GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
-            };
+            
+            use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
             // Get the root of the cloud provider path
             let root: String = if path_str.len() >= 3 && path_str.chars().nth(1) == Some(':') {
@@ -313,7 +328,7 @@ impl CloudFilterService {
         #[cfg(windows)]
         {
             let providers = self.providers.read().unwrap();
-            return providers.values().cloned().collect();
+            providers.values().cloned().collect()
         }
         #[cfg(not(windows))]
         Vec::new()

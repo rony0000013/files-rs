@@ -104,7 +104,6 @@ impl MfPlayer {
     }
 
     pub fn play(&self) {
-        self.shared.ended.store(false, Ordering::SeqCst);
         let _ = self.cmd.send(Cmd::Play);
     }
 
@@ -165,12 +164,38 @@ impl MfPlayer {
         use windows::core::HSTRING;
         use windows::Win32::Media::MediaFoundation::*;
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-        use windows::core::GUID;
+        
         use windows::Win32::System::Variant::VT_UI8;
 
+        struct ComMfGuard {
+            com_ok: bool,
+            mf_ok: bool,
+        }
+        impl Drop for ComMfGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if self.mf_ok {
+                        let _ = MFShutdown();
+                    }
+                    if self.com_ok {
+                        windows::Win32::System::Com::CoUninitialize();
+                    }
+                }
+            }
+        }
+
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("MFStartup: {:?}", e))?;
+            let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| {
+                if com_hr.is_ok() {
+                    windows::Win32::System::Com::CoUninitialize();
+                }
+                format!("MFStartup: {:?}", e)
+            })?;
+            let _com_mf_guard = ComMfGuard {
+                com_ok: com_hr.is_ok(),
+                mf_ok: true,
+            };
 
             let reader: IMFSourceReader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)
                 .map_err(|e| format!("open: {:?}", e))?;
@@ -179,14 +204,13 @@ impl MfPlayer {
             if let Ok(prop) = reader.GetPresentationAttribute(
                 MF_SOURCE_READER_MEDIASOURCE.0 as u32,
                 &MF_PD_DURATION as *const _,
-            ) {
-                if prop.Anonymous.Anonymous.vt == VT_UI8 {
-                    let hns = unsafe { prop.Anonymous.Anonymous.Anonymous.uhVal };
+            )
+                && prop.Anonymous.Anonymous.vt == VT_UI8 {
+                    let hns = prop.Anonymous.Anonymous.Anonymous.uhVal;
                     if hns > 0 {
                         shared.duration_ms.store(hns / 10_000, Ordering::SeqCst);
                     }
                 }
-            }
 
             // Video: first video stream -> RGB32.
             reader
@@ -218,21 +242,18 @@ impl MfPlayer {
             let astream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
             let has_audio = reader.SetStreamSelection(astream, true).is_ok();
             let mut audio_rate = 44100u32;
-            if has_audio {
-                if let Ok(atype) = MFCreateMediaType() {
+            if has_audio
+                && let Ok(atype) = MFCreateMediaType() {
                     let _ = atype.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
                     let _ = atype.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float);
                     let _ = atype.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2);
                     let _ = atype.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 44100);
-                    if reader.SetCurrentMediaType(astream, None, &atype).is_ok() {
-                        if let Ok(cur) = reader.GetCurrentMediaType(astream) {
-                            if let Ok(r) = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) {
+                    if reader.SetCurrentMediaType(astream, None, &atype).is_ok()
+                        && let Ok(cur) = reader.GetCurrentMediaType(astream)
+                            && let Ok(r) = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND) {
                                 audio_rate = r.max(8000);
                             }
-                        }
-                    }
                 }
-            }
 
             // rodio output (created once; silence when no audio stream).
             let mut device = rodio::DeviceSinkBuilder::open_default_sink()
@@ -269,14 +290,14 @@ impl MfPlayer {
                 while let Ok(cmd) = cmd_rx.try_recv() {
                     match cmd {
                         Cmd::Play => {
-                            if shared.ended.load(Ordering::SeqCst) {
+                            if shared.ended.swap(false, Ordering::SeqCst) {
                                 // Restart from 0 after natural end.
                                 let _ = reader.Flush(vstream);
                                 if has_audio {
                                     let _ = reader.Flush(astream);
                                 }
                                 Self::seek_to(&reader, vstream, astream, has_audio, 0.0);
-                                base_pts = 0.0;
+                                shared.progress_ms.store(0, Ordering::SeqCst);
                                 shared.audio_epoch.fetch_add(1, Ordering::SeqCst);
                             }
                             base_instant = std::time::Instant::now();
@@ -386,7 +407,6 @@ impl MfPlayer {
         has_audio: bool,
         secs: f64,
     ) {
-        use windows::Win32::Media::MediaFoundation::*;
         use windows::Win32::System::Com::StructuredStorage::{
             PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
         };
@@ -429,35 +449,39 @@ impl MfPlayer {
             reader
                 .ReadSample(vstream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))
                 .map_err(|e| format!("read: {:?}", e))?;
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || sample.is_none() {
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                 return Err("eos".to_string());
             }
-            let sample = sample.unwrap();
+            let Some(sample) = sample else {
+                return Err("skip".to_string());
+            };
             let buf = sample
                 .ConvertToContiguousBuffer()
                 .map_err(|e| format!("contig: {:?}", e))?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut max_len = 0u32;
             buf.Lock(&mut ptr, None, Some(&mut max_len)).map_err(|e| format!("lock: {:?}", e))?;
-            let need = (w as usize) * (h as usize) * 4;
-            if (max_len as usize) < need {
+            let row_bytes = (w as usize) * 4;
+            let abs_stride = (stride.unsigned_abs() as usize).max(row_bytes);
+            let need_src = abs_stride * (h as usize);
+            let need_dst = row_bytes * (h as usize);
+            if ptr.is_null() || (max_len as usize) < need_src {
                 let _ = buf.Unlock();
                 return Err("short buffer".to_string());
             }
-            let src = std::slice::from_raw_parts(ptr, need.max(max_len as usize));
-            // RGB32 == BGRA (possibly bottom-up when stride < 0).
-            let row_bytes = (w as usize) * 4;
-            let mut rgba = vec![0u8; need];
+            let src = std::slice::from_raw_parts(ptr, max_len as usize);
+            // RGB32 == BGRX (possibly bottom-up when stride < 0). Force alpha = 255 for RGBA.
+            let mut rgba = vec![0u8; need_dst];
             let bottom_up = stride < 0;
             for y in 0..(h as usize) {
                 let sy = if bottom_up { h as usize - 1 - y } else { y };
-                let srow = &src[sy * row_bytes..sy * row_bytes + row_bytes];
+                let srow = &src[sy * abs_stride..sy * abs_stride + row_bytes];
                 let drow = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
-                for (d, s) in drow.chunks_exact_mut(4).zip(srow.chunks_exact(4)) {
+                for (d, s) in drow.as_chunks_mut::<4>().0.iter_mut().zip(srow.as_chunks::<4>().0) {
                     d[0] = s[2];
                     d[1] = s[1];
                     d[2] = s[0];
-                    d[3] = s[3];
+                    d[3] = 255;
                 }
             }
             let _ = buf.Unlock();
@@ -488,9 +512,16 @@ impl MfPlayer {
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut cur_len = 0u32;
             buf.Lock(&mut ptr, None, Some(&mut cur_len)).map_err(|e| format!("alock: {:?}", e))?;
-            let bytes = std::slice::from_raw_parts(ptr as *const f32, cur_len as usize / 4).to_vec();
+            let samples = if ptr.is_null() || cur_len < 4 {
+                Vec::new()
+            } else {
+                let raw = std::slice::from_raw_parts(ptr, cur_len as usize);
+                raw.as_chunks::<4>().0.iter()
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect()
+            };
             let _ = buf.Unlock();
-            Ok(bytes)
+            Ok(samples)
         }
     }
 
@@ -545,13 +576,30 @@ impl MfAudioSource {
 impl Iterator for MfAudioSource {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
+        let cur_epoch = self.epoch.load(Ordering::SeqCst);
+        if cur_epoch != self.seen_epoch {
+            self.seen_epoch = cur_epoch;
+            self.buf.clear();
+            while self.rx.try_recv().is_ok() {}
+        }
+        let mut disconnected = false;
         while self.buf.len() < 1024 {
             match self.rx.try_recv() {
                 Ok(chunk) => self.buf.extend(chunk),
-                Err(_) => break,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
             }
         }
-        self.buf.pop_front().or(Some(0.0))
+        if let Some(sample) = self.buf.pop_front() {
+            Some(sample)
+        } else if disconnected {
+            None
+        } else {
+            Some(0.0)
+        }
     }
 }
 

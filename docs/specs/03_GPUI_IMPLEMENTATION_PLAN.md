@@ -1,100 +1,95 @@
 # 03 — GPUI Frontend & Fluent Design Specification (`files-rs`)
 
-**Target Modules:** `src/main.rs`, `src/app_render.rs`, `src/ui/constants.rs`, `src/ui/components/`, `src/ui/views/`  
-**Framework:** Zed's `gpui = "0.2.2"` + `window-vibrancy = "0.7.1"`  
+**Target Modules:** `src/main.rs`, `src/wallpaper_mica.rs`, `src/app_render.rs`, `src/ui/constants.rs`, `src/ui/components/`, `src/ui/views/`  
+**Framework:** Zed's `gpui = "0.2.2"` + `window-vibrancy = "0.8.1"`  
 **Visual Target:** `Files-community` (Windows 11 WinUI 3 Fluent Design) at locked **120+ FPS / 144 Hz** (`< 6.94 ms` frame time)
 
 ---
 
 ## 1. Windows 11 Mica / Mica Alt & Translucent Surface Architecture
 
-### 1.1 Window Creation & DWM Backdrop (`src/main.rs`)
-To achieve true Windows 11 Mica / Mica Alt translucency without opaque black fills:
-1. Read `appearance.mica_enabled` and `appearance.mica_alt` from `SettingsModel` before opening the window.
-2. Set `WindowOptions::window_background` to:
-   - `WindowBackgroundAppearance::MicaAltBackdrop` when `mica_enabled && mica_alt`
-   - `WindowBackgroundAppearance::MicaBackdrop` when `mica_enabled && !mica_alt`
-   - `WindowBackgroundAppearance::Opaque` when `!mica_enabled`
-3. Inside `cx.open_window`, apply `window_vibrancy`:
+### 1.1 Window Creation & DWM Backdrop (`src/main.rs` & `src/wallpaper_mica.rs`)
+GPUI `0.2.2` defines `WindowBackgroundAppearance::{Opaque, Transparent, Blurred}` (there are **no** `MicaAltBackdrop` or `MicaBackdrop` variants in GPUI `0.2.2`). Both `Transparent` (`TRANSPARENTGRADIENT`) and `Blurred` (`ACRYLICBLURBEHIND`) install legacy Win32 accent policies that fight `DWMWA_SYSTEMBACKDROP_TYPE` and composite opaque. Therefore `src/main.rs` uses:
+1. Read `appearance.mica_enabled`, `appearance.mica_alt`, and `appearance.transparent_window` from `AppConfig`.
+2. Set `WindowOptions::window_background`:
+   - `WindowBackgroundAppearance::Transparent` when `transparent_window` is `true`
+   - `WindowBackgroundAppearance::Opaque` (`ACCENT_DISABLED` — clean DWM composition slate) otherwise
+3. Inside `cx.open_window(...)` on `#[cfg(windows)]`:
 ```rust
 #[cfg(windows)]
 {
-    if let Ok(raw_win) = raw_window_handle::HasWindowHandle::window_handle(window) {
-        struct RawWinWrapper(raw_window_handle::RawWindowHandle);
-        unsafe impl raw_window_handle::HasWindowHandle for RawWinWrapper {
-            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-                Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(self.0) })
-            }
-        }
-        let wrapper = RawWinWrapper(raw_win.as_raw());
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(h) = window.window_handle()
+        && let RawWindowHandle::Win32(w) = h.as_raw()
+    {
+        let hwnd_raw = w.hwnd.get();
+        files_rs::platform::windows::shell::apply_window_icon(hwnd_raw);
         if mica_enabled {
-            let res = if mica_alt {
-                window_vibrancy::apply_tabbed(&wrapper, Some(true))
-            } else {
-                window_vibrancy::apply_mica(&wrapper, Some(true))
-            };
-            if res.is_err() {
-                let _ = window_vibrancy::apply_acrylic(&wrapper, Some((24, 24, 24, 200)));
-            }
+            files_rs::wallpaper_mica::set_main_hwnd(hwnd_raw);
         }
+    }
+    if mica_enabled {
+        if mica_alt {
+            let _ = window_vibrancy::apply_tabbed(&*window, Some(true));
+        } else {
+            let _ = window_vibrancy::apply_mica(&*window, Some(true));
+        }
+        // In-app blurred-wallpaper backdrop slid per-frame from live window bounds
+        files_rs::wallpaper_mica::prime();
+        std::thread::spawn(files_rs::wallpaper_mica::ensure_async);
+        std::thread::spawn(files_rs::wallpaper_mica::watch_source);
     }
 }
 ```
 
 ### 1.2 Semantic Fluent Color & Typography Tokens (`src/ui/constants.rs`)
+Note: GPUI `rgba(u32)` expects **`0xRRGGBBAA`** byte order.
 
-| Token Constant | Value | WinUI 3 Equivalent | Purpose |
+| Token Constant | Value (`0xRRGGBBAA`) | WinUI 3 Equivalent | Purpose |
 | :--- | :--- | :--- | :--- |
 | `FONT_MAIN` / `FONT_FAMILY_DEFAULT` | `"Segoe UI Variable Text"` | `BodyStrongTextBlockStyle` / `BodyTextBlockStyle` | Primary UI & file list font family |
-| `FONT_MDL2` | `"Segoe Fluent Icons"` | `SymbolThemeFontFamily` | Crisp Windows 11 vector icon glyphs |
-| `BG_MAIN_RGBA` | `0x191919CC` (80% alpha) | `LayerOnMicaBaseAltFillColorDefault` | Content pane translucent tint |
-| `BG_MAIN_MICA_ALT_RGBA` | `0x141414CC` (80% alpha) | `MicaAlt` base tint | Deeper content tint when `mica_alt` is active |
-| `BG_SIDEBAR_RGBA` | `0x1F1F1FB3` (70% alpha) | `NavigationViewDefaultPaneBackground` | Translucent navigation rail |
-| `BG_TAB_BAR_RGBA` | `0x14141499` (60% alpha) | `TabViewBackground` | Titlebar / tab strip over Mica Alt |
-| `BG_STATUS_BAR_RGBA` | `0x1F1F1FB3` (70% alpha) | `StatusBarBackground` | Translucent bottom status bar |
-| `CARD_STROKE_RGBA` | `0xFFFFFF0F` (5.9% alpha) | `CardStrokeColorDefault` | 1px subtle border stroke on cards & flyouts |
-| `BG_ITEM_HOVER_RGBA` | `0xFFFFFF0F` (5.9% alpha) | `SubtleFillColorSecondary` | Row/tile hover highlight |
-| `BG_ITEM_SELECTED_RGBA` | `0xFFFFFF18` (9.4% alpha) | `SubtleFillColorTertiary` | Row/tile selection fill (+ 3px accent pill) |
+| `FONT_ICONS` / `FONT_MDL2` | `"Segoe Fluent Icons"` | `SymbolThemeFontFamily` | Crisp Windows 11 vector icon glyphs |
+| `BG_MICA_ROOT_RGBA` | `0x1F1F1FA6` (65% alpha) | `MicaBaseAlt` dark tint | Root scene layer over `wallpaper_mica` |
+| `BG_MAIN_MICA_ALT_RGBA` | `0x161616D4` (83% alpha) | `MicaAlt` active tint | Deeper Mica Alt window base |
+| `BG_UNIBODY_LAYER_RGBA` | `0xFFFFFF0A` (3.9% alpha) | `LayerOnMicaBaseAltFillColorDefault` | Active tab, sidebar (`BG_SIDEBAR_RGBA`), address bar (`BG_NAV_BAR_RGBA`) |
+| `BG_MAIN_RGBA` / `BG_MICA_CONTENT_RGBA` | `0xFFFFFF0D` (5.1% alpha) | `CardBackgroundFillColorDefault` | Floating FileArea card surface |
+| `BG_TOOLBAR_RGBA` | `0xFFFFFF08` (3.1% alpha) | `CardBackgroundFillColorSecondary` | Toolbar & Info/Preview card surface |
+| `BG_TAB_BAR_RGBA` / `BG_STATUS_BAR_RGBA` | `0x00000000` (transparent) | `App.Theme.BackgroundBrush` | Transparent titlebar strip & status bar |
+| `BG_FLYOUT_MICA_RGBA` | `0x202020F0` (94% alpha) | Elevated acrylic flyout | Context menus, sort/view/tooltip flyouts |
+| `CARD_STROKE_RGBA` / `SURFACE_STROKE_FLYOUT_RGBA` | `0xFFFFFF0F` / `0xFFFFFF1F` | `CardStrokeColorDefault` | 1px subtle borders on cards & flyouts |
+| `BG_ITEM_HOVER_RGBA` / `BG_ITEM_SELECTED_RGBA` | `0xFFFFFF0F` / `0xFFFFFF18` | `SubtleFillColorSecondary` / `Tertiary` | Row/tile hover and selection fills |
 
 ### 1.3 `AppBackground` Compositor (`src/ui/components/app_background.rs`)
-`AppBackground::build(folder_bg, mica_enabled, mica_alt, children)` composites:
-1. The base surface tint (`BG_MAIN_MICA_ALT_RGBA` or `BG_MAIN_RGBA` when `mica_enabled` is true, or solid `0x191919FF` when disabled).
-2. An optional per-folder background image layer (`desktop.ini` `image_path`, `opacity`, and `BackgroundFit` mapped to `ObjectFit::Fill | Contain | Cover | ScaleDown`).
-3. The foreground UI child stack.
+`AppBackground::build(folder_bg, mica_enabled, mica_alt, mica_geo, children)` composites:
+1. Solid opaque fallback `BG_MAIN_RGB` (`0x191919`) when `mica_enabled` is false, or `wallpaper_mica` full-screen blurred wallpaper positioned via `MicaGeo` (`left/top/w/h` offset relative to virtual screen) beneath `BG_MAIN_MICA_ALT_RGBA` / `BG_MICA_ROOT_RGBA` when `mica_enabled` is true.
+2. Optional per-folder background image layer (`desktop.ini` `image_path`, `opacity`, mapping `BackgroundFit::Fill | Stretch => ObjectFit::Cover` and `BackgroundFit::Fit | Center => ObjectFit::Contain`).
+3. Foreground UI child stack.
 
 ---
 
-## 2. Strict Viewport Virtualization (`uniform_list`)
+## 2. Strict Viewport Virtualization (`uniform_list` + Windowed Grouped List)
 
-### 2.1 Flat & Grouped Virtualization in `details_view.rs`
+### 2.1 Flat Views (`uniform_list` across all 6 `ViewMode`s)
 To maintain `< 6.94 ms` frame times on 50,000+ file directories:
-- **Flat Details View (`details_view_flat`):** Uses `uniform_list("details-file-list", visible_count, ...)` with `track_scroll(&self.details_scroll_handle)`. Only rows inside `range: Range<usize>` are constructed per frame.
-- **Grouped Details View (`details_view_grouped`):** Flattens collapsible group headers and visible items into `Rc<Vec<GroupedDetailsRow>>`:
-```rust
-#[derive(Clone)]
-enum GroupedDetailsRow {
-    Header {
-        key: String,
-        count: usize,
-        is_collapsed: bool,
-    },
-    Item(usize),
-}
-```
-And renders `rows.len()` via `uniform_list("details-grouped-list", total_rows, ...)`, ensuring grouped directories with 50,000+ items never fall back to unvirtualized `.overflow_y_scroll()` DOM trees.
+- **Details & Tree (`src/ui/views/details_view.rs`):** Both flat `Details` and `Tree` render via `uniform_list("details-scroll-primary" / "details-scroll-secondary", visible_count, ...)` bound to `state.uniform_list_scroll_handle`.
+- **List & Cards (`src/ui/views/list_view.rs`):** Both `List` (multi-column horizontal-wrap `260px` columns via `uniform_list`) and `Cards` (`GridViewSizeKind`-stepped card rows via `uniform_list`) stay $O(\text{viewport rows})$.
+- **Grid (`src/ui/views/grid_view.rs`):** Computes `cols = grid_columns_for_width(pane_w, tile_size)` using `((avail + gap) / (item_width + gap)).floor().clamp(1, 32)` across stepped tile sizes (`80px..300px` in `20px` increments) and virtualizes rows via `uniform_list`.
+- **Columns (`src/ui/views/columns_view.rs`):** Virtualizes all 3 Miller panes (`col1_scroll_handle`, `uniform_list_scroll_handle`, `col3_scroll_handle`) via `uniform_list`; sibling/child directory reads are cached off-thread via `schedule_columns_caches_refresh` so `render()` never blocks on `std::fs`.
 
-### 2.2 Grid View & Columns View Virtualization
-- **Grid View (`src/ui/views/grid_view.rs`):** Computes `cols = ((available_w - 16.0) / (card_w + gap)).floor().max(1.0) as usize` and virtualizes by **grid row** (`row_count = (visible.len() + cols - 1) / cols`) via `uniform_list`.
-- **Columns View (`src/ui/views/columns_view.rs`):** Uses `uniform_list("columns-file-list", visible_len, ...)` for the active directory column (`col2_scroll_handle`).
+### 2.2 Variable-Height Grouped Views (`src/ui/views/main_view_grouped.rs`)
+GPUI `0.2.2`'s `uniform_list` measures only item `0` (a `28–32px` header) and forces every row, card, or grid tile to that fixed height. Therefore grouped views (`Details`, `List`, `Cards`, `Grid`, `Columns`) flatten collapsible headers (`GroupedItemType::Header`) and rows (`GroupedItemType::Item` / `GridRow`) with explicit per-entry heights and render through binary-searched windowed virtualization (`MainViewState::render_virtualized_grouped_list`), building only viewport-visible items plus overscan between top and bottom spacer `div`s.
 
 ---
 
 ## 3. Single-Clock Display-Refresh-Rate Physics & WinUI 3 Easing (`src/ui/components/bouncy_scroll.rs`)
 
-### 3.1 Single-Clock Momentum & Spring-Back Loop
-- `bouncy_scroll_handler_with_handle` accumulates scroll wheel velocity (`VELOCITY_BLEND_HISTORY = 0.35`), applies rubber-band resistance (`RUBBER_BAND_RESISTANCE = 0.35`, `MAX_OVERSCROLL = 60.0`), updates the `UniformListScrollHandle` offset immediately, and sets `state.animating = true`.
-- `AppWindow::render()` calls `self.tick_bouncy_scrolls(_window, cx)` once per frame using the measured frame delta `dt` (`last_render_time`) and requests the next VSync frame via `_window.request_animation_frame()` while `any_active` is true.
-- No detached `8ms` background timers are spawned during scroll events, eliminating dual-clock phase beating on 120 Hz / 144 Hz / 240 Hz displays.
+### 3.1 Single-Clock Smooth Scroll & Spring-Back Loop
+- Constants in `src/ui/components/bouncy_scroll.rs`:
+  - `SPRING_STIFFNESS = 220.0`, `SPRING_DAMPING = 32.0` (critically damped overscroll spring)
+  - `SMOOTH_SCROLL_SPEED = 24.0`, `INITIAL_STEP_FRACTION = 0.34` (WinUI 3 exponential target glide)
+  - `RUBBER_BAND_RESISTANCE = 30.0`, `MAX_OVERSCROLL = 48.0`, `SETTLE_OFFSET = 0.45`, `MOMENTUM_GRACE_TICKS = 1`, `VELOCITY_BLEND_HISTORY = 0.80`
+- Wheel events update `target_offset` and set `state.animating = true` with zero detached background timers.
+- `AppWindow::render()` calls `self.tick_bouncy_scrolls(_window, cx)` once per frame using measured `dt` (`last_render_time`) and calls `_window.request_animation_frame()` while active.
 
 ### 3.2 WinUI 3 Cubic-Bezier Easing Functions
 `src/ui/components/bouncy_scroll.rs` provides Newton-Raphson cubic-bezier evaluators matching Windows 11 WinUI 3 motion tokens:

@@ -15,7 +15,7 @@
 //! app.screenshot("test_output.png")?;
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Visual test configuration
 #[derive(Debug, Clone)]
@@ -165,7 +165,7 @@ pub mod test_data {
 
 /// Screenshot capture utilities
 pub mod screenshot {
-    use std::path::PathBuf;
+    
 
     /// Generate a screenshot filename with timestamp
     pub fn generate_filename(component: &str, theme: &str, variant: Option<&str>) -> String {
@@ -289,7 +289,7 @@ impl VisualRegressionTest {
     }
 
     /// Get the baseline image path for this test
-    pub fn baseline_path(&self, baseline_dir: &PathBuf) -> PathBuf {
+    pub fn baseline_path(&self, baseline_dir: &Path) -> PathBuf {
         let filename = format!(
             "{}_{}_{}_{}x{}.png",
             self.component,

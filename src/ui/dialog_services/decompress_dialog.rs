@@ -497,7 +497,7 @@ impl DecompressState {
     /// Validate the decompress settings
     pub fn validate(&self) -> Result<(), String> {
         // Check destination first (user can fix this easily)
-        if self.destination.to_str().map_or(true, |s| s.is_empty()) {
+        if self.destination.to_str().is_none_or(|s| s.is_empty()) {
             return Err("No destination folder specified".to_string());
         }
         // Check selection
@@ -505,7 +505,7 @@ impl DecompressState {
             return Err("No files selected for extraction".to_string());
         }
         // Check archive path is specified (existence is checked by archive service)
-        if self.archive_path.to_str().map_or(true, |s| s.is_empty()) {
+        if self.archive_path.to_str().is_none_or(|s| s.is_empty()) {
             return Err("No archive file specified".to_string());
         }
         Ok(())

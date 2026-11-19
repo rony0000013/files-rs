@@ -17,7 +17,7 @@ impl ShareService {
     /// Uses DataTransferManagerInterop to invoke the system share dialog.
     #[cfg(windows)]
     pub async fn show_share_ui(&self, window_handle: isize, paths: &[FilesPath]) -> Result<()> {
-        use std::os::windows::ffi::OsStrExt;
+        
         use windows::core::PCWSTR;
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Com::{
@@ -44,7 +44,7 @@ impl ShareService {
             let wide_path: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
 
             unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let com_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
                 let mut sei = windows::Win32::UI::Shell::SHELLEXECUTEINFOW::default();
                 sei.cbSize =
@@ -65,7 +65,9 @@ impl ShareService {
                     result = ShellExecuteExW(&mut sei);
                 }
 
-                CoUninitialize();
+                if com_hr.is_ok() {
+                    CoUninitialize();
+                }
 
                 if let Err(e) = result {
                     tracing::debug!("Share UI not available for {}: {}", path_str, e);
@@ -89,13 +91,11 @@ impl ShareService {
     }
 
     /// Share a single file using the Windows Share charm
-    #[cfg(windows)]
     pub async fn share_file(&self, window_handle: isize, path: &FilesPath) -> Result<()> {
-        self.show_share_ui(window_handle, &[path.clone()]).await
+        self.show_share_ui(window_handle, std::slice::from_ref(path)).await
     }
 
     /// Share multiple files using the Windows Share charm
-    #[cfg(windows)]
     pub async fn share_files(&self, window_handle: isize, paths: &[FilesPath]) -> Result<()> {
         self.show_share_ui(window_handle, paths).await
     }
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn test_share_service_creation() {
-        let service = ShareService::new();
+        let _service = ShareService::new();
         assert!(!ShareService::is_share_available() || cfg!(windows));
     }
 
@@ -154,7 +154,7 @@ mod platform_tests {
 
     #[test]
     fn test_share_service_default() {
-        let _service = ShareService::default();
+        let _service = ShareService;
     }
 
     #[test]
@@ -167,6 +167,7 @@ mod platform_tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "opens interactive Windows Share UI")]
     async fn test_share_file_accepts_valid_path() {
         let temp_dir = TempDir::new().unwrap();
         let file_path = temp_dir.path().join("test.txt");
@@ -175,8 +176,7 @@ mod platform_tests {
         let path = FilesPath::new(file_path.to_str().unwrap());
         let service = ShareService::new();
 
-        // On non-Windows, we use show_share_ui directly since share_file has #[cfg(windows)]
-        let result = service.show_share_ui(0, &[path]).await;
+        let result = service.share_file(0, &path).await;
         #[cfg(windows)]
         assert!(result.is_ok());
         #[cfg(not(windows))]
@@ -184,6 +184,7 @@ mod platform_tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "opens interactive Windows Share UI")]
     async fn test_share_files_accepts_multiple_paths() {
         let temp_dir = TempDir::new().unwrap();
         let file1 = temp_dir.path().join("test1.txt");
@@ -195,7 +196,7 @@ mod platform_tests {
         let path2 = FilesPath::new(file2.to_str().unwrap());
         let service = ShareService::new();
 
-        let result = service.show_share_ui(0, &[path1, path2]).await;
+        let result = service.share_files(0, &[path1, path2]).await;
         #[cfg(windows)]
         assert!(result.is_ok());
         #[cfg(not(windows))]
@@ -218,6 +219,7 @@ mod platform_tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "opens interactive Windows Share UI")]
     async fn test_show_share_ui_with_single_file() {
         let temp_dir = TempDir::new().unwrap();
         let file_path = temp_dir.path().join("share_me.txt");

@@ -6,7 +6,6 @@
 //! Run with: `cargo test --lib visual_tests`
 
 use crate::ui::testing::*;
-use std::path::PathBuf;
 
 // ============================================================================
 // BreadcrumbBarPage Visual Tests
@@ -31,9 +30,9 @@ pub mod breadcrumb_bar_page {
     pub fn render_test_cases() -> Vec<VisualRegressionTest> {
         let mut cases = Vec::new();
 
-        let path_labels = vec!["root", "home", "user", "documents", "windows_path"];
+        let path_labels = ["root", "home", "user", "documents", "windows_path"];
 
-        for (i, path) in test_paths().iter().enumerate() {
+        for (i, _path) in test_paths().iter().enumerate() {
             let label = path_labels.get(i).unwrap_or(&"path");
 
             cases.push(
@@ -427,6 +426,7 @@ pub mod toolbar_page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn test_all_visual_test_cases_generated() {

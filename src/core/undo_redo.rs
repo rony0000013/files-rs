@@ -36,7 +36,7 @@ impl UndoRedoManager {
     }
 
     pub fn undo(&mut self) -> Result<()> {
-        if let Some(mut action) = self.history.pop() {
+        if let Some(action) = self.history.pop() {
             match action.undo() {
                 Ok(()) => {
                     self.redo_stack.push(action);
@@ -54,7 +54,7 @@ impl UndoRedoManager {
     }
 
     pub fn redo(&mut self) -> Result<()> {
-        if let Some(mut action) = self.redo_stack.pop() {
+        if let Some(action) = self.redo_stack.pop() {
             match action.execute() {
                 Ok(()) => {
                     self.history.push(action);
@@ -107,6 +107,12 @@ impl UndoRedoManager {
     }
 }
 
+impl Default for UndoRedoManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // --- Concrete Actions ---
 
 pub struct RenameAction {
@@ -114,12 +120,25 @@ pub struct RenameAction {
     pub new_path: FilesPath,
 }
 
+fn check_rename_dest_free(from: &Path, to: &Path) -> Result<()> {
+    if to.symlink_metadata().is_ok() {
+        let same_case_fold = cfg!(any(windows, target_os = "macos"))
+            && from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy());
+        if !same_case_fold {
+            return Err(anyhow!("Destination already exists: {}", to.display()));
+        }
+    }
+    Ok(())
+}
+
 impl UndoableAction for RenameAction {
     fn execute(&self) -> Result<()> {
+        check_rename_dest_free(self.old_path.as_path(), self.new_path.as_path())?;
         std::fs::rename(self.old_path.as_path(), self.new_path.as_path())?;
         Ok(())
     }
     fn undo(&self) -> Result<()> {
+        check_rename_dest_free(self.new_path.as_path(), self.old_path.as_path())?;
         std::fs::rename(self.new_path.as_path(), self.old_path.as_path())?;
         Ok(())
     }
@@ -138,7 +157,7 @@ impl UndoableAction for CreateFolderAction {
         Ok(())
     }
     fn undo(&self) -> Result<()> {
-        std::fs::remove_dir_all(self.path.as_path())?;
+        std::fs::remove_dir(self.path.as_path())?;
         Ok(())
     }
     fn name(&self) -> &str {
@@ -171,10 +190,19 @@ impl UndoableAction for CreateItemAction {
 
     fn undo(&self) -> Result<()> {
         let p = self.path.as_path();
-        if p.is_dir() {
-            std::fs::remove_dir_all(p)?;
-        } else if p.symlink_metadata().is_ok() {
-            std::fs::remove_file(p)?;
+        let Ok(meta) = p.symlink_metadata() else {
+            return Ok(());
+        };
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            std::fs::remove_dir(p)?;
+        } else {
+            std::fs::remove_file(p).or_else(|e| {
+                if cfg!(windows) {
+                    std::fs::remove_dir(p)
+                } else {
+                    Err(e)
+                }
+            })?;
         }
         Ok(())
     }
@@ -196,14 +224,24 @@ pub struct CopyFilesAction {
 
 impl UndoableAction for CopyFilesAction {
     fn execute(&self) -> Result<()> {
+        let mut created: Vec<&Path> = Vec::new();
         for (src, dst) in &self.pairs {
             if dst.symlink_metadata().is_ok() {
+                for p in created.into_iter().rev() {
+                    let _ = remove_path_sync(p);
+                }
                 return Err(anyhow!(
                     "Destination already exists when redoing copy: {}",
                     dst.display()
                 ));
             }
-            copy_path_recursive(src, dst)?;
+            if let Err(e) = copy_path_recursive(src, dst) {
+                for p in created.into_iter().rev() {
+                    let _ = remove_path_sync(p);
+                }
+                return Err(e);
+            }
+            created.push(dst.as_path());
         }
         Ok(())
     }
@@ -228,15 +266,29 @@ pub struct MoveFilesAction {
 
 impl UndoableAction for MoveFilesAction {
     fn execute(&self) -> Result<()> {
+        let mut moved: Vec<(&Path, &Path)> = Vec::new();
         for (src, dst) in &self.pairs {
-            move_path_sync(src, dst)?;
+            if let Err(e) = move_path_sync(src, dst) {
+                for (prev_src, prev_dst) in moved.into_iter().rev() {
+                    let _ = move_path_sync(prev_dst, prev_src);
+                }
+                return Err(e);
+            }
+            moved.push((src.as_path(), dst.as_path()));
         }
         Ok(())
     }
 
     fn undo(&self) -> Result<()> {
+        let mut restored: Vec<(&Path, &Path)> = Vec::new();
         for (src, dst) in self.pairs.iter().rev() {
-            move_path_sync(dst, src)?;
+            if let Err(e) = move_path_sync(dst, src) {
+                for (prev_src, prev_dst) in restored.into_iter().rev() {
+                    let _ = move_path_sync(prev_src, prev_dst);
+                }
+                return Err(e);
+            }
+            restored.push((src.as_path(), dst.as_path()));
         }
         Ok(())
     }
@@ -262,12 +314,21 @@ impl UndoableAction for DeleteToTrashAction {
     }
 
     fn undo(&self) -> Result<()> {
-        for p in self.paths.iter().rev() {
-            crate::platform::windows::recycle_bin_service::RecycleBinService::restore_item_sync(
-                p,
-            )?;
+        #[cfg(windows)]
+        {
+            for p in self.paths.iter().rev() {
+                crate::platform::windows::recycle_bin_service::RecycleBinService::restore_item_sync(
+                    p,
+                )?;
+            }
+            Ok(())
         }
-        Ok(())
+        #[cfg(not(windows))]
+        {
+            Err(anyhow!(
+                "Restoring trashed items programmatically is only supported on Windows"
+            ))
+        }
     }
 
     fn name(&self) -> &str {
@@ -279,7 +340,15 @@ fn remove_path_sync(path: &Path) -> Result<()> {
     let Ok(meta) = path.symlink_metadata() else {
         return Ok(());
     };
-    if meta.is_dir() {
+    if meta.file_type().is_symlink() {
+        std::fs::remove_file(path).or_else(|e| {
+            if cfg!(windows) {
+                std::fs::remove_dir(path)
+            } else {
+                Err(e)
+            }
+        })?;
+    } else if meta.is_dir() {
         std::fs::remove_dir_all(path)?;
     } else {
         std::fs::remove_file(path)?;
@@ -288,8 +357,25 @@ fn remove_path_sync(path: &Path) -> Result<()> {
 }
 
 fn copy_path_recursive(src: &Path, dst: &Path) -> Result<()> {
-    let meta = std::fs::metadata(src)?;
-    if meta.is_dir() {
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(src)?;
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        #[cfg(windows)]
+        {
+            if std::fs::metadata(src).map(|m| m.is_dir()).unwrap_or(false) {
+                std::os::windows::fs::symlink_dir(&target, dst)?;
+            } else {
+                std::os::windows::fs::symlink_file(&target, dst)?;
+            }
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, dst)?;
+        }
+    } else if meta.is_dir() {
         std::fs::create_dir_all(dst)?;
         for entry in std::fs::read_dir(src)? {
             let entry = entry?;
@@ -318,7 +404,10 @@ fn move_path_sync(from: &Path, to: &Path) -> Result<()> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            copy_path_recursive(from, to)?;
+            if let Err(copy_err) = copy_path_recursive(from, to) {
+                let _ = remove_path_sync(to);
+                return Err(copy_err);
+            }
             remove_path_sync(from)?;
             Ok(())
         }

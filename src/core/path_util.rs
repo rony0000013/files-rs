@@ -19,14 +19,12 @@ impl Default for FilesPath {
 // GUIDs for known folders (Windows API)
 #[cfg(windows)]
 pub mod known_folders {
-    use super::*;
-    pub const FOLDERID_DOCUMENTS: GUID = GUID::from_u128(0x4BED8C30_C1B7_4B89_9173_F9260C476B70);
-    pub const FOLDERID_PICTURES: GUID = GUID::from_u128(0x33E28130_C1B7_4B89_9173_F9260C476B70);
-    pub const FOLDERID_MUSIC: GUID = GUID::from_u128(0x18DE5000_C1B7_4B89_9173_F9260C476B70);
-    pub const FOLDERID_VIDEOS: GUID = GUID::from_u128(0x8863A180_C1B7_4B89_9173_F9260C476B70);
-    pub const FOLDERID_RECYCLE_BIN: GUID = GUID::from_u128(0xBF797060_1F7D_47F2_A63F_8E9A765A4455);
-    pub const FOLDERID_NETWORK_HOOD: GUID = GUID::from_u128(0x590329B8_8283_4439_B7EF_FB5FC3F26D1);
-    pub const FOLDERID_BUILDS: GUID = GUID::from_u128(0x0AC0837C_BBF8_452A_850D_79D08E667CA7);
+    pub use windows::Win32::UI::Shell::{
+        FOLDERID_ComputerFolder as FOLDERID_BUILDS, FOLDERID_Documents as FOLDERID_DOCUMENTS,
+        FOLDERID_Music as FOLDERID_MUSIC, FOLDERID_NetworkFolder as FOLDERID_NETWORK_HOOD,
+        FOLDERID_Pictures as FOLDERID_PICTURES, FOLDERID_RecycleBinFolder as FOLDERID_RECYCLE_BIN,
+        FOLDERID_Videos as FOLDERID_VIDEOS,
+    };
 }
 
 impl FilesPath {
@@ -48,10 +46,9 @@ impl FilesPath {
     pub fn resolve_known_folder(folder_id: &GUID) -> anyhow::Result<Self> {
         unsafe {
             let path_ptr = SHGetKnownFolderPath(folder_id, KNOWN_FOLDER_FLAG(0), None)?;
-            let path_str = path_ptr.to_string()?;
-            let path = PathBuf::from(path_str);
+            let path_str = path_ptr.to_string();
             windows::Win32::System::Com::CoTaskMemFree(Some(path_ptr.as_ptr() as *const _));
-            Ok(Self::new(path))
+            Ok(Self::new(PathBuf::from(path_str?)))
         }
     }
 
@@ -89,16 +86,16 @@ impl FilesPath {
 
     pub fn is_namespace_path(&self) -> bool {
         let s = self.to_string_lossy();
-        if let Some(colon_pos) = s.find(':') {
-            // If colon is at position 1 and the first byte is an ASCII letter,
-            // this is a drive letter path (e.g., "C:"), not a namespace path.
-            if colon_pos == 1 && s.as_bytes().first().map_or(false, |b| b.is_ascii_alphabetic()) {
-                return false;
-            }
-            s.contains(':') && !s.contains(r":\")
-        } else {
-            false
-        }
+        let lower = s.to_ascii_lowercase();
+        lower.starts_with("shell:")
+            || lower.starts_with("::{")
+            || lower.starts_with("ftp://")
+            || lower.starts_with("sftp://")
+            || lower.starts_with("smb://")
+            || lower.starts_with("mtp://")
+            || lower.starts_with("wsl://")
+            || lower.starts_with("tag://")
+            || lower.starts_with("home") && lower == "home"
     }
 
     pub fn resolve_shell_path(&self) -> anyhow::Result<Self> {
@@ -120,7 +117,7 @@ impl FilesPath {
                 "Videos" => &known_folders::FOLDERID_VIDEOS,
                 _ => return Err(anyhow::anyhow!("Unsupported shell folder: {}", folder_name)),
             };
-            return Self::resolve_known_folder(folder_id);
+            Self::resolve_known_folder(folder_id)
         }
         #[cfg(not(windows))]
         {

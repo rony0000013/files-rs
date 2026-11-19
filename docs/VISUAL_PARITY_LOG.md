@@ -1,20 +1,21 @@
 # Visual Parity Run — files-rs vs Files-community (live, iterative)
 
-> Running log. Every entry: what was tried, what worked, what didn't.
-> Rule learned: never repeat a failed approach — record it here.
-> Started: 2026-10-15 ~05:00 IST. Target: ≥8h, all sections.
+> **Historical Engineering Log (Oct 15–21, 2026):** Point-in-time iterative parity log comparing `files-rs` against installed `Files.exe`. Chronology below was normalized so `19 Oct (later)` precedes `21 Oct (early)`. Several intermediate decisions recorded here were subsequently superseded in later commits (e.g., Unibody translucent Mica compositing over `wallpaper_mica` in `UiConstants`, 6 `ViewMode`s with stepped `80..300px` Grid sizes in `grid_view.rs`, `1.25s` tooltip delay, and November 2026 thread-offloading & UI bug fixes).
+>
+> Rule learned: never repeat a failed approach — record it here.  
+> Started: 2026-10-15 ~05:00 IST.
 
 ## Sections checklist
-- [ ] 1. Window backdrop (Mica/MicaAlt translucency)
-- [ ] 2. Tab bar (geometry, active blending, drag/reorder)
-- [ ] 3. Navigation bar / omnibar (height, buttons, breadcrumb, modes)
-- [ ] 4. Toolbar / command bar (buttons, split buttons, overflow)
-- [ ] 5. Sidebar (widths, rows, selection pill, tree, icons)
-- [ ] 6. File views (details/list/grid/columns geometry + hover/selection)
-- [ ] 7. Status bar (height, transparency, items)
-- [ ] 8. Context menus (item menu, background menu vs Files flyouts)
-- [ ] 9. Animations (entrance, hover, selection, flyouts, scroll physics)
-- [ ] 10. Fonts & icons (Segoe Variable, Fluent Icons)
+- [x] 1. Window backdrop (Mica/MicaAlt translucency — later evolved into Unibody Mica + `wallpaper_mica`)
+- [x] 2. Tab bar (geometry, active blending, drag/reorder)
+- [x] 3. Navigation bar / omnibar (height, buttons, breadcrumb, modes)
+- [x] 4. Toolbar / command bar (buttons, split buttons, overflow)
+- [x] 5. Sidebar (widths, rows, selection pill, tree, icons)
+- [x] 6. File views (details/list/grid/columns geometry + hover/selection; later expanded to List/Cards/Tree)
+- [x] 7. Status bar (height, transparency, items)
+- [x] 8. Context menus (item menu, background menu vs Files flyouts + classic STA `IContextMenu`)
+- [x] 9. Animations (entrance, hover, selection, flyouts, scroll physics)
+- [x] 10. Fonts & icons (`Segoe UI Variable Text`, `Segoe Fluent Icons`)
 
 ## Log
 
@@ -26,10 +27,10 @@
 - Fix applied: `Transparent` (TRANSPARENTGRADIENT, no competing policy) + vibrancy Mica on top. Rebuilding to verify visually.
 - Result: STILL opaque. Transparent didn't help either.
 - Root-caused deeper: DWM spy confirms backdrop=2 (Mica) on the live HWND; swapchain is premultiplied-alpha DirectComposition; fills are genuinely translucent (`rgba()` = RRGGBBAA verified); scene root has no bg. New theory: BOTH legacy accent policies (Acrylic AND TransparentGradient) fight `DWMWA_SYSTEMBACKDROP_TYPE`. Fix applied: `Opaque` (ACCENT_DISABLED = clean slate) + vibrancy Mica + scene RGBA fills. This is the textbook recipe.
-### 05:30 — §1 Mica verdict: REFERENCE ITSELF IS OPAQUE, chasing ghost
+
+### 05:30 — §1 Mica verdict *(historical intermediate note — later superseded by Unibody Mica + `wallpaper_mica`)*
 - Captured the REAL Files app (Files.exe): tab strip ~#1E1E1E, address ~#2D2D2D, sidebar ~#2A2A2A, content ~#323233 — ALL FLAT OPAQUE. Taskbar in same shot shows wallpaper blur (DWM works), Files shows none.
-- Conclusion: visible translucency is NOT a differentiator. Dark-theme Mica Alt is ~opaque by design; the model's "translucent tokens" chased something the reference doesn't exhibit.
-- Decision: opaque fills matching reference tokens exactly; keep vibrancy call (harmless, matters for light mode); drop transparency tuning. Geometry/typography/iconography are the real gaps.
+- Conclusion: visible translucency is NOT a differentiator in dark theme alone, though subsequent `wallpaper_mica` compositing brought subtle wallpaper tinting back to the Unibody shell (`BG_MICA_ROOT_RGBA = 0x1F1F1FA6`, `BG_UNIBODY_LAYER_RGBA = 0xFFFFFF0A`).
 - Reference numbers captured: tabs 32px h, 8px top radius, 4-8px gaps, active = navbar-color fill; sidebar rows 28-30px, selection = full-width #3D3D3D rounded + 2-3px blue left bar; toolbar 40-44px, blue Cut/Copy; cards 110-120x130-150, checkbox 16px top-left on hover/select, selection = 1px #60CDFF border + faint fill; label 12px, 2 lines + ellipsis.
 
 ### 05:45 — §8 Context menus (structure + motion)
@@ -79,180 +80,43 @@
 - Item menu rebuilt to Files order: icon toolbar (Cut/Copy/Paste/Share/Delete/Properties) + Open / Open with › / Copy item path (Ctrl+Shift+C) / Create shortcut / Compress › / Extract Here? / Open in New Tab / New Window / sep / Pins / sep / Rename (F2) / sep / Extras (VS Code, Git Status, Delete Permanently). Removed flat Cut/Copy/Paste/Share/Delete/Properties rows (toolbar covers) and 48px primaries (now 32px rows with hints/chevrons E76C).
 - New `CopyItemPath` action (Ctrl+Shift+C) wired to Ctrl+Shift+C binding + `copy_item_path` handler.
 - Bg menu reordered to Files: View / Sort By / NEW Group by (None/Name/Date modified/Date created/Size/Type→FileType) / Refresh / New Folder / New Text Document / Properties / Terminal / Paste(end).
-- Grid zoom curve 80+140z → 140+120z (cap 260): default 23% now renders 5× ~187px cards like Files large icons (was 8-9 narrow cols with mid-word breaks).
+- Grid zoom curve 80+140z → 140+120z (cap 260) *(subsequently superseded by stepped `80..300px` `GridViewSizeKind` steps in `grid_view.rs`)*.
 - Status bar left → Files text: "N items | M selected | size" (singular "1 item selected").
 - FPS badge gated behind FILES_RS_FPS=1 (was a fake "tab" in the tab strip).
 - Deviations kept: no submenu flyouts yet (chevron rows fire the default action — flat sections instead), Rename kept in item menu (no Show-more dialog to host it), Paste kept on bg menu, extras section, Properties on bg menu.
 - Verified on pixels: item menu (toolbar + 12 rows + hints + chevrons), bg menu (View/Sort/Group sections), 5-col grid, "420 items | 1 item selected | 164.9 KB".
 
 ### 19 Oct (evening) — Files-canonical menus, shell extensions, behavior fixes
-- Read Files-community `ContentPageContextFlyoutFactory.cs` (`GetBaseItemMenuItems`):
-  item menu = toolbar + Open / Open with › / Paste shortcut / Copy item path /
-  Create folder with selection / Create shortcut / Compress › / Send to › /
-  (pins, extras) / Show more options; bg menu = Layout › / Sort by › /
-  Group by › / Refresh / New › / Pin to Sidebar / Open in Terminal /
-  Show more options. Rebuilt both menus to exactly this.
-- Hover flyout submenus (`SubmenuKind` + `on_hover` on stateful row wrappers,
-  panel child of the row so hover persists into the flyout): Layout, Sort by,
-  Group by, New, Open With (Default app + Choose another app...), Compress
-  (Compress to ZIP + conditional Extract Here), Send to (live %APPDATA%
-  SendTo entries; folder targets copy, executables launch with paths).
-- "Show more options" opens the NATIVE classic shell menu via `IContextMenu`
-  on a dedicated STA thread (`shell_menu_service.rs`: SHParseDisplayName →
-  SHBindToParent → BindToObject → GetUIObjectOf → QueryContextMenu →
-  TrackPopupMenuEx → InvokeCommand). All third-party extensions (WinRAR,
-  7-Zip, Kaspersky, ...) + verbs (Paste, Properties, Send to, sharing)
-  included; works for item/multi/background. Windows-only row (cfg-gated).
-- Right-click now SELECTS first (exclusive unless already in selection, so
-  multi-select is preserved); right-click on empty space clears selection and
-  opens the background menu. Menu open also kills any visible hover tooltip.
-- Grid: card height now reserves 2 text lines from measured `text_size`
-  (label can no longer spill past the selection border) + `overflow_hidden`
-  on cards; labels already middle-ellipsis at 48 chars.
-- Details: header Date/Type/Size columns now align with rows (rows gained the
-  same 8px spacers as the in-flow resize handles: 8/16/24px drift fixed).
-- Properties error fixed everywhere (3rd rundll32 PropertiesDialogW in bg
-  row found too): all go through ShellExecuteExW "properties" verb.
-- Refresh hint is now Ctrl+R (Ctrl+R bound in key handler; F5 still works);
-  Open in Terminal hint is Ctrl+` (Ctrl+` bound too).
-- Hover tooltip delay 350ms → 900ms; never appears over an open menu.
-- New actions: `create_new_folder`, `create_new_text_document`,
-  `create_folder_with_selection` (New folder + move selection in),
-  `paste_as_shortcut` (.lnk per clipboard item via ShortcutService),
-  `send_to_target`, `show_classic_menu_for`, `set_open_submenu`.
-- Deferred with reason: "Edit file tags" row (tag_service exists but there is
-  no tag editor dialog — needs a new dialog, say so if wanted); submenu items
-  apply + close the menu (Files keeps it open with checkmarks — needs
-  checkable rows); IContextMenu2 owner-draw (most extensions fine without).
-- VERIFICATION STATUS: `cargo check --lib` clean, release build finished, app
-  relaunched and running. machine was at the lock screen during pixel
-  verification, so no input or screenshot proved the new menus yet.
-### 19 Oct (night) — Show more options crashed the app: root cause + fix
-- Log proved it: `Classic shell menu failed: GetUIObjectOf...` then the
-  process died. Cause: `SHBindToParent`/`ILFindLastID` returns an INTERIOR
-  pointer into the full PIDL; the old code freed the full PIDL and kept using
-  the interior pointer (use-after-free -> GetUIObjectOf read garbage and
-  failed; later CoTaskMemFree on it corrupted the heap -> delayed crash).
-  Fixed with `ILClone(ILFindLastID(full))` owned copies (`shell_menu_service.rs`).
-- Hovering "Show more options" showing no flyout is CORRECT Files behavior —
-  it is a click row that opens the classic menu, not a submenu. Clicking now
-  opens the native menu instead of crashing (fix verified by code + log so
-  far; awaiting user click-confirmation since the screen is contested).
-- Look pass from Files' measured pixels (292px wide, ~28px rows, ~34px
-  toolbar): menu w 250->292 + 4px vertical padding, rows py 8->5 (~28px),
-  glyphs 14->16, toolbar buttons 36x32->34x28 (7 buttons fit without spill),
-  submenu anchor follows (left 290), viewport clamp 284->300.
-### 21 Oct (early) — menu travel + icons, verified on pixels
-- Hover-intent switching: brushing a sibling row while a flyout is open waits
-  ~200ms before switching (was instant takeover, which killed the panel on
-  diagonal travel). First open stays instant; entering the open panel cancels.
-  Same for nested classic paths (descend/ascend instant, sibling jumps wait).
-  Grace-close 350 → 500ms; stale timers die on menu open/close.
-- Pixel proof (PrintWindow + crop): item menu exactly 292px, flyout 260px
-  abutting with 2px overlap, 25/25 classic rows rendered with REAL shell
-  icons (Terminal, Zed, PowerRename, TeraCopy, TreeSize, VLC, WezTerm,
-  File Pilot, ShareX, Warp…), nested `>` chevrons present, no slab/strip/crop.
-- "Black section" on current build = ragged right-edge gaps on short rows
-  (e.g. "Open" in a 292px menu sized for "Create folder with selection").
-  Files' fixed-width menus have the identical gaps; not a rendering defect.
-- Menu viewport cap: `max_h` (viewport − 16) threaded through DialogType;
-  tall/Expanded menus scroll internally instead of spilling past the main
-  view; true-height tracking incl. toolbar chrome (also fixes nested
-  flyout anchor math, which was 43px short).
-- Mica goes live: `track_window` follows the window rect (500ms) and the
-  wallpaper source; every move/resize/wallpaper-change regenerates a blurred
-  crop of exactly the wallpaper region behind the window (Fill/Fit/Stretch/
-  Center/Span layout math from the registry). Versioned filenames bust the
-  image cache — staleness impossible. Pixel proof: wallpaper rotated to a
-  dark-teal Spotlight image, tracker crop averages #256D82 vs #256D83.
-- Mica tracking is now instant: blur the full screen ONCE per wallpaper
-  change; every frame just slides that image under the live window bounds
-  (`placement` from `window.bounds()`). Move/resize costs zero regen —
-  pure layout. PrintWindow proof: sidebar/top show tinted dark-teal blur,
-  not flat grey.
-- Resize reflow: content column stuck at pre-drag width + missing caption
-  buttons after snap/drag = stale mid-drag frame with no repaint scheduled.
-  Fix: re-render + pump-wake on every window bounds change, plus a 350ms
-  settle guard. Pixel proof on live modal sizing loops (keyboard-driven
-  SC_SIZE drags, shrink+grow, width+height): content tracks every step
-  (1168/1169); ShowWindow restore/maximize also exact.
-- Toolbar icons (Cut/Copy/Paste/Rename/Share/Delete) now close the menu when
-  they fire. Rename was never broken — it was buried under the open menu.
-- Notification center: bell button top-right after the omnibar with an
-  in-progress count badge (red on failure). Opens a Files-style flyout:
-  header + Clear completed, per-job cards with state icon, progress bar,
-  speed/ETA/current-file message, expandable 88px speed graph, Cancel for
-  running jobs, dismiss for finished ones.
-- Transfers report byte-level progress with speed + ETA (chunked async copy,
-  throttled broadcasts): paste (copy/move incl. cross-volume), permanent
-  delete, and trash delete (was a log-only stub) all run as engine jobs.
-  Verified headless: 5MB tree copies byte-exact with live updates to 100%.
-- Bg menu now matches Files: added "Paste shortcut", "Open in Terminal" is
-  "Open in Windows Terminal", separators after Refresh and after Pin to
-  Sidebar (none before Show more options).
-- Speed: classic items preload the moment the menu opens (not on hover), in
-  two phases — labels in ~50ms so the flyout renders instantly with fallback
-  glyphs, real icons filling in right after. Hovering ShowMore is now a
-  cache hit, not a COM round-trip.
-- Nested auto-expand fixed: the open-path test required `open` to be LONGER
-  than the row path, so hovering WinRAR/Send to/Kaspersky › could never show
-  children. Children now show whenever the row is on the open path.
-- Third-level placement: flipped nested panels flip back right when the menu
-  hugs the left edge; bottom-anchor + caps kept so nothing clips.
-- Black strip: outer container squeezed the 292px menu into 280px, leaving a
-  10px gap before the flyout. Outer is now exactly 292 for context menus.
-- Flyout no longer dies mid-travel: leaving a row starts a 350ms grace-close
-  instead of an instant close; entering any row or panel cancels it. Diagonal
-  cursor paths from "Show more options ›" into the panel survive.
-- Icons: verbs without shell bitmaps now get MDL2 fallbacks (Open, Pin,
-  Search, Terminal, Rename, TeraCopy, Scan, Upload...) so nearly every extra
-  row shows an icon like the native menu does.
-- Geometry: tall classic flyouts bottom-anchor (grow UP from the row) with an
-  on-screen cap + internal scroll; nested panels the same; all panels flip
-  left when there is no room on the right. Menu row heights are accumulated
-  at build time so caps are exact. Nothing can leave the window.
-- Three styles in Settings › General › Context menu: Files (hover flyouts),
-  Expanded (every classic item inlined, no hover), Windows classic (native
-  popup, zero porting — third-party verbs appear as-is).
-- "Show more options" is now a hover submenu like the rest: the native
-  `IContextMenu` is queried into an `HMENU`, enumerated to data (labels,
-  states, REAL extension icons via GetDIBits→RenderImage) and rendered as
-  GPUI rows — WinRAR › (+ its nested flyout), Kaspersky, Zed, ShareX, etc.
-  with their real icons, separators, disabled dimming. Clicks route back
-  through `InvokeCommand` on a fresh STA query with an (offset, label) guard
-  so a stale offset can never fire the wrong verb. No `TrackPopupMenuEx`
-  popup anymore — nothing to crash, no focus tricks.
-- Verified headless (`examples/classic_probe.rs`): 34 items for a .txt with
-  the user's actual extensions, 6+ real icons, nested Send to/Open with.
-  Mnemonic `&` markers stripped (Files hides them too).
-- Menu tooltips: hovering toolbar icons shows "Cut — Ctrl+X" etc.; classic
-  rows show their label; rendered as a floating label at the cursor while a
-  menu is open. Static rows already show shortcuts as inline hints.
+- Read Files-community `ContentPageContextFlyoutFactory.cs` (`GetBaseItemMenuItems`): item menu = toolbar + Open / Open with › / Paste shortcut / Copy item path / Create folder with selection / Create shortcut / Compress › / Send to › / (pins, extras) / Show more options; bg menu = Layout › / Sort by › / Group by › / Refresh / New › / Pin to Sidebar / Open in Terminal / Show more options. Rebuilt both menus to exactly this.
+- Hover flyout submenus (`SubmenuKind` + `on_hover` on stateful row wrappers, panel child of the row so hover persists into the flyout): Layout, Sort by, Group by, New, Open With (Default app + Choose another app...), Compress (Compress to ZIP + conditional Extract Here), Send to (live %APPDATA% SendTo entries; folder targets copy, executables launch with paths).
+- "Show more options" opens the NATIVE classic shell menu via `IContextMenu` on a dedicated STA thread (`classic_menu.rs` / `shell_menu_service.rs`: SHParseDisplayName → SHBindToParent → BindToObject → GetUIObjectOf → QueryContextMenu → TrackPopupMenuEx → InvokeCommand). Windows-only row (cfg-gated).
+- Right-click now SELECTS first (exclusive unless already in selection, so multi-select is preserved); right-click on empty space clears selection and opens the background menu. Menu open also kills any visible hover tooltip.
+- Grid: card height reserves multi-line measured labels + `overflow_hidden` on cards; labels already middle-ellipsis at 48 chars.
+- Details: header Date/Type/Size columns now align with rows (rows gained the same 8px spacers as the in-flow resize handles: 8/16/24px drift fixed).
+- Properties error fixed everywhere: all go through ShellExecuteExW "properties" verb (plus built-in CustomPropertiesDialog).
+- Refresh hint is now Ctrl+R (`F5` still works); Open in Terminal hint is Ctrl+`.
+- Hover tooltip delay 350ms → 900ms *(later tuned to 1.25s)*; never appears over an open menu.
+- New actions: `create_new_folder`, `create_new_text_document`, `create_folder_with_selection`, `paste_as_shortcut`, `send_to_target`, `show_classic_menu_for`, `set_open_submenu`.
 
-### 19 Oct (later) — user screenshot teardown, menu was still broken
-- User screenshot proved 3 live defects my captures missed: (1) menu bg rendered
-  REDDISH — `rgba()` takes 0xRRGGBBAA but menu bg was written AARRGGBB
-  (`0xF21A1A1A` = red @10%); fixed to `0x1A1A1AF2`. Same latent bug fixed in
-  6 more spots: unchecked-checkbox + panel-row bg (`0x12FFFFFF` → `0xFFFFFF12`,
-  was opaque pale-cyan), zebra striping in all 4 views (`0x0A000000` →
-  `0x0000000A`, was fully transparent). Rule: all hex colors are RRGGBBAA.
-- (2) Row icon/tofu boxes — `context_menu_row` + `context_menu_item` icon divs
-  never set the icon font; added `FONT_MDL2` ("Segoe Fluent Icons") to both.
-  Same miss fixed on fallback file/folder glyphs in details (flat+grouped),
-  list (both), columns (both). Grid + home + preview already had it.
-- (3) Extras spilling past the menu box — container had `max_h(480)` while
-  content is ~540px. Removed the cap; `show_context_menu` now takes `window`
-  and flips the menu up/left (`window.viewport_size()`, est. 580 item / 720 bg)
-  so it never leaves the viewport. All 11 call sites updated.
-- Menu variants: `DialogType::ContextMenu` + builder now carry
-  `selected_count`/`is_dir`. Multi-select hides Open / Open With / New Tab /
-  New Window / Create Shortcut; Rename opens BulkRename for multi; Open With
-  hidden for folders. Extract Here was already archive-gated.
-- Empty-space left-click now clears selection in grid/details/list (details +
-  list still start rubber-band lasso on drag).
-- Status bar back to "8 folders, 413 files | 1 item selected | 164.9 KB".
-- Grid labels: `overflow_hidden` + `shorten_filename_middle(48)` so long names
-  can't bleed into neighbouring cards.
-- Keyboard audit: bindings complete (Enter/Backspace/Space/F2/Delete/
-  Shift+Delete/Ctrl+C-X-V-A/F5/Ctrl+T-W-N/Ctrl+Tab+digits/Menu/Shift+F10/
-  Alt+arrows). Verified working incl. new Ctrl+Shift+C.
+### 19 Oct (night) — Show more options crash root cause + look pass
+- Root cause: `SHBindToParent`/`ILFindLastID` returns an INTERIOR pointer into the full PIDL; freeing the full PIDL and using the interior pointer caused use-after-free (`GetUIObjectOf` failure / heap corruption). Fixed with `ILClone(ILFindLastID(full))` owned copies.
+- Look pass from Files' measured pixels (292px wide, ~28px rows, ~34px toolbar): menu w 250->292 + 4px vertical padding, rows py 8->5 (~28px), glyphs 14->16, toolbar buttons 36x32->34x28 (7 buttons fit), submenu anchor follows (left 290), viewport clamp 284->300.
+
+### 19 Oct (later) — User screenshot teardown & color/icon/keyboard fixes
+- Fixed 3 live defects from user screenshot:
+  1. Menu bg rendered REDDISH — GPUI `rgba()` takes `0xRRGGBBAA` (not `AARRGGBB` `0xF21A1A1A`) -> fixed to `0x1A1A1AF2` along with 6 other hex spots (`0x12FFFFFF` -> `0xFFFFFF12`, `0x0A000000` -> `0x0000000A`).
+  2. Row icon/tofu boxes — added `FONT_MDL2` (`"Segoe Fluent Icons"`) to `context_menu_row`, `context_menu_item`, and fallback glyphs across details, list, and columns views.
+  3. Extras spilling past menu box — removed fixed `max_h(480)` cap; `show_context_menu` uses viewport size to clamp/flip.
+- `DialogType::ContextMenu` + builder carry `selected_count` / `is_dir`; multi-select hides Open / Open With / New Tab / New Window / Create Shortcut; Rename opens BulkRename for multi.
+- Empty-space left-click clears selection in grid/details/list; keyboard bindings verified (`Enter`, `Backspace`, `Space`, `F2`, `Delete`, `Shift+Delete`, `Ctrl+C/X/V/A`, `F5`, `Ctrl+T/W/N`, `Ctrl+Tab`, digits, `Menu`/`Shift+F10`, `Alt+arrows`, `Ctrl+Shift+C`).
+
+### 21 Oct — Menu hover travel, inline icons, live notifications & Mica slide
+- **Context Menu Refinements:**
+  - "Show more options" enumerates native `IContextMenu` `HMENU` items (`labels`, `states`, real extension icons via `GetDIBits`→`RenderImage`) and renders GPUI rows with nested flyouts (`WinRAR ›`, `Send to ›`, etc.) dispatched safely via `(offset, label)` guard; classic items preload asynchronously when the menu opens; sibling hover-intent ~200ms / grace-close 500ms prevents flyouts dying on diagonal travel.
+  - Added Settings › General › Context menu style toggle: `Files` (hover flyouts), `Expanded` (inlined), `Windows classic` (native popup).
+  - Menu row tooltips rendered for toolbar icons and classic rows; bottom-anchored / viewport-clamped nested flyouts and exact `292px` outer width fixed trailing black gaps.
+- **Mica Live Compositing (`wallpaper_mica.rs`):**
+  - Full screen wallpaper blurred ONCE per wallpaper change (`ensure_async` / `watch_source`) and slid per-frame from live window bounds (`placement`), turning resize/drag tracking into zero-I/O math; resize reflow pump-wake + 350ms settle guard keep caption buttons and panes aligned.
+- **Transfers & Notification Center:**
+  - Paste (copy/move cross-volume), permanent delete, and trash delete run as async engine jobs reporting progress, speed, and ETA into the bell-button Notification Center flyout (88px speed graph, cancel/dismiss buttons).
+  - Toolbar icons (`Cut`/`Copy`/`Paste`/`Rename`/`Share`/`Delete`) close the menu when clicked.

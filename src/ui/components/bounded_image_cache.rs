@@ -39,16 +39,17 @@ impl BoundedImageCache {
     pub fn set_max_entries(&mut self, max_entries: usize, mut window: Option<&mut Window>, cx: &mut App) {
         let clamped = max_entries.max(1);
         self.max_entries = clamped;
-        self.map.resize(NonZeroUsize::new(clamped).unwrap());
         while self.map.len() > clamped {
             match self.map.pop_lru() {
-                Some((_, ImageCacheItem::Loaded(Ok(image)))) => {
-                    cx.drop_image(image, window.as_deref_mut());
+                Some((_, mut item)) => {
+                    if let Some(Ok(image)) = item.get() {
+                        cx.drop_image(image, window.as_deref_mut());
+                    }
                 }
-                Some(_) => {}
                 None => break,
             }
         }
+        self.map.resize(NonZeroUsize::new(clamped).unwrap());
     }
 
     pub fn max_entries(&self) -> usize {
@@ -84,10 +85,11 @@ impl ImageCache for BoundedImageCache {
         // future is held alive by its waiter; a re-request re-inserts it.
         while self.map.len() >= self.max_entries {
             match self.map.pop_lru() {
-                Some((_, ImageCacheItem::Loaded(Ok(image)))) => {
-                    cx.drop_image(image, Some(window));
+                Some((_, mut item)) => {
+                    if let Some(Ok(image)) = item.get() {
+                        cx.drop_image(image, Some(window));
+                    }
                 }
-                Some(_) => {}
                 None => break,
             }
         }

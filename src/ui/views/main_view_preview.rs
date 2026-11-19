@@ -590,6 +590,7 @@ impl MainView {
             .into_any_element()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn render_info_content(item: &FileItem) -> impl IntoElement {
         let type_label = if matches!(item.file_type, FileType::Directory) {
             "File folder"
@@ -629,11 +630,10 @@ impl MainView {
                     ("Subject", info.subject.as_ref()),
                     ("Creator", info.creator.as_ref()),
                 ] {
-                    if let Some(v) = val {
-                        if !v.trim().is_empty() {
+                    if let Some(v) = val
+                        && !v.trim().is_empty() {
                             rows.push(info_row(label, v).into_any_element());
                         }
-                    }
                 }
                 rows.push(
                     info_row(
@@ -697,11 +697,10 @@ impl MainView {
             }
             PreviewContent::Document { doc_type, title, sections, .. } => {
                 rows.push(info_row("Type", doc_type).into_any_element());
-                if let Some(t) = title {
-                    if !t.trim().is_empty() {
+                if let Some(t) = title
+                    && !t.trim().is_empty() {
                         rows.push(info_row("Title", t).into_any_element());
                     }
-                }
                 if !sections.is_empty() {
                     rows.push(
                         info_row("Sections", &format!("{}", sections.len())).into_any_element(),
@@ -723,7 +722,7 @@ impl MainView {
                     rows.push(info_row("Unpacked size", &format_size(u)).into_any_element());
                 }
                 if let Some(r) = info.compression_ratio {
-                    rows.push(info_row("Ratio", &format!("{:.0}%", r * 100.0)).into_any_element());
+                    rows.push(info_row("Ratio", &format!("{:.1}%", r)).into_any_element());
                 }
                 "Archive Properties"
             }
@@ -1252,6 +1251,7 @@ impl MainView {
 
     /// Convert the latest MF-decoded frame into a GPUI image element.
     /// Rendered via `ImageSource::Render` (never cached, never a file).
+    #[allow(dead_code)]
     fn current_scroll_y(state: &MainViewState, peek_open: bool) -> f32 {
         if peek_open {
             state.peek_scroll_handle.offset().y.into()
@@ -1263,6 +1263,7 @@ impl MainView {
     /// Native Office preview: places the bounds-tracking host element and
     /// syncs the child HWND over the scrolled content rect. Peek modal wins
     /// while open (same shared host).
+    #[allow(dead_code)]
     fn render_office_host(state: &MainViewState, _view: Entity<crate::app::AppWindow>) -> AnyElement {
         use crate::platform::windows::office_preview_host::OfficeHostElement;
         let peek_open = state.show_peek_modal;
@@ -1839,7 +1840,7 @@ impl MainView {
     ) -> impl IntoElement {
         const MAX_COLS: usize = 24;
         const CELL_MIN_W: f32 = 96.0;
-        let col_count = headers.len().max(1).min(MAX_COLS);
+        let col_count = headers.len().clamp(1, MAX_COLS);
         let badge_label = if kind.is_empty() {
             if delimiter == '\t' {
                 "TSV"
@@ -1980,11 +1981,13 @@ impl MainView {
                             return;
                         }
                         cx.stop_propagation();
-                        v_scroll.update(cx, |this, _cx| {
+                        v_scroll.update(cx, |this, cx| {
                             let h = &this.state.main_view.preview_table_scroll;
                             let cur: f32 = h.offset().x.into();
+                            let min_x = -(f32::from(h.max_offset().width).max(0.0));
                             let y = h.offset().y;
-                            h.set_offset(gpui::point(px((cur + amt).max(0.0)), y));
+                            h.set_offset(gpui::point(px((cur + amt).clamp(min_x, 0.0)), y));
+                            cx.notify();
                         });
                     })
                     .child(header_row)
@@ -2316,7 +2319,7 @@ impl MainView {
                         div()
                             .font_family("ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace")
                             .text_size(px(11.0))
-                            .text_color(rgba(0x00FFD700u32))
+                            .text_color(rgba(0xFFD700FFu32))
                             .bg(rgba(0xFFFFFF10u32))
                             .p(px(6.0))
                             .rounded(px(4.0))
@@ -2435,53 +2438,53 @@ impl MainView {
         let mut remaining = text;
 
         while !remaining.is_empty() {
-            if let Some(start) = remaining.find("**") {
-                if start > 0 {
-                    children.push(
-                        div()
-                            .child(remaining[..start].to_string())
-                            .into_any_element(),
-                    );
-                }
+            let bold_match = remaining.find("**").and_then(|start| {
                 let after = &remaining[start + 2..];
-                if let Some(end) = after.find("**") {
-                    children.push(
-                        div()
-                            .font_weight(FontWeight(700.0))
-                            .child(after[..end].to_string())
-                            .into_any_element(),
-                    );
-                    remaining = &after[end + 2..];
-                    continue;
-                }
-            }
-
-            if let Some(start) = remaining.find('`') {
-                if start > 0 {
-                    children.push(
-                        div()
-                            .child(remaining[..start].to_string())
-                            .into_any_element(),
-                    );
-                }
+                after.find("**").map(|end| (start, end, true))
+            });
+            let code_match = remaining.find('`').and_then(|start| {
                 let after = &remaining[start + 1..];
-                if let Some(end) = after.find('`') {
-                    children.push(
-                        div()
-                            .font_family("ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace")
-                            .bg(rgba(0xFFFFFF15u32))
-                            .px(px(3.0))
-                            .rounded(px(2.0))
-                            .child(after[..end].to_string())
-                            .into_any_element(),
-                    );
-                    remaining = &after[end + 1..];
-                    continue;
-                }
+                after.find('`').map(|end| (start, end, false))
+            });
+            let earliest = match (bold_match, code_match) {
+                (Some(b), Some(c)) => Some(if b.0 <= c.0 { b } else { c }),
+                (Some(b), None) => Some(b),
+                (None, Some(c)) => Some(c),
+                (None, None) => None,
+            };
+            let Some((start, end, is_bold)) = earliest else {
+                children.push(div().child(remaining.to_string()).into_any_element());
+                break;
+            };
+            if start > 0 {
+                children.push(
+                    div()
+                        .child(remaining[..start].to_string())
+                        .into_any_element(),
+                );
             }
-
-            children.push(div().child(remaining.to_string()).into_any_element());
-            break;
+            if is_bold {
+                let after = &remaining[start + 2..];
+                children.push(
+                    div()
+                        .font_weight(FontWeight(700.0))
+                        .child(after[..end].to_string())
+                        .into_any_element(),
+                );
+                remaining = &after[end + 2..];
+            } else {
+                let after = &remaining[start + 1..];
+                children.push(
+                    div()
+                        .font_family("ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace")
+                        .bg(rgba(0xFFFFFF15u32))
+                        .px(px(3.0))
+                        .rounded(px(2.0))
+                        .child(after[..end].to_string())
+                        .into_any_element(),
+                );
+                remaining = &after[end + 1..];
+            }
         }
 
         div().flex_row().flex_wrap().children(children)
@@ -2695,12 +2698,11 @@ impl MainView {
             };
             let mut coalesced: Vec<(String, Option<gpui::Rgba>)> = Vec::with_capacity(8);
             let mut push_span = |s: &str, col: Option<gpui::Rgba>| {
-                if let Some(last) = coalesced.last_mut() {
-                    if last.1 == col {
+                if let Some(last) = coalesced.last_mut()
+                    && last.1 == col {
                         last.0.push_str(s);
                         return;
                     }
-                }
                 coalesced.push((s.to_string(), col));
             };
 
@@ -2749,7 +2751,7 @@ impl MainView {
 
                 let end = remaining
                     .find(|c: char| !c.is_alphanumeric() && c != '_')
-                    .unwrap_or(1);
+                    .unwrap_or(remaining.len());
                 if end > 0 {
                     push_span(&remaining[..end], None);
                     remaining = &remaining[end..];

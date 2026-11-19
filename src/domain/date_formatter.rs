@@ -27,14 +27,14 @@ impl RelativeDateFormatter {
         match now.duration_since(time) {
             Ok(duration) => self.format_duration(duration),
             Err(_) => {
-                // Time is in the future - show standard date
-                self.format_standard_date(time)
+                // Time is in the future
+                "Earlier".to_string()
             }
         }
     }
 
     /// Format a duration since now as a relative string.
-    /// Duration is assumed to be in the past (no error handling needed).
+    /// Duration is assumed to be in the past.
     pub fn format_duration(&self, duration: Duration) -> String {
         let total_seconds = duration.as_secs();
 
@@ -56,14 +56,21 @@ impl RelativeDateFormatter {
         }
 
         // < 7 days: "X days ago"
-        if total_seconds < 604800 {
+        if total_seconds < 604_800 {
             let days = total_seconds / 86400;
             return Self::days_ago(days);
         }
 
-        // >= 7 days: show standard date
-        // Reconstruct the SystemTime from the duration
-        let time = SystemTime::now() - duration;
+        // <= 4 weeks: "X weeks ago"
+        if total_seconds <= 2_592_000 {
+            let weeks = (total_seconds / 604_800).max(1);
+            return Self::weeks_ago(weeks);
+        }
+
+        // > 30 days: show standard date safely without underflow panic
+        let time = SystemTime::now()
+            .checked_sub(duration)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
         self.format_standard_date(time)
     }
 
@@ -108,7 +115,7 @@ impl RelativeDateFormatter {
         let total_secs = duration.as_secs();
 
         // Calculate date components
-        let mut remaining = total_secs;
+        let remaining = total_secs;
         let seconds_in_day = 86400u64;
 
         // Days since epoch (Jan 1, 1970)
@@ -160,7 +167,7 @@ impl RelativeDateFormatter {
     }
 
     fn is_leap_year(year: u64) -> bool {
-        (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+        (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
     }
 }
 
@@ -176,15 +183,12 @@ mod tests {
 
     #[test]
     fn test_formatter_new() {
-        let formatter = RelativeDateFormatter::new();
-        // Should not panic
-        drop(formatter);
+        let _formatter = RelativeDateFormatter::new();
     }
 
     #[test]
     fn test_formatter_default() {
-        let formatter = RelativeDateFormatter::default();
-        drop(formatter);
+        let _formatter = RelativeDateFormatter::default();
     }
 
     #[test]

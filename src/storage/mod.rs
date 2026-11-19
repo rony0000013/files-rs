@@ -4,6 +4,7 @@ pub mod desktop_ini;
 pub mod folder_size;
 pub mod preview_service;
 pub mod security_service;
+#[allow(clippy::module_inception)]
 pub mod storage;
 
 // Explicit re-exports for types used via `crate::storage::TypeName`

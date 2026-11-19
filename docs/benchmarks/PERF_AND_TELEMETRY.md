@@ -32,11 +32,11 @@ if let Some(prev) = self.fps_prev_frame {
 }
 self.fps_prev_frame = Some(now);
 ```
-When more than 5 frames are rendered in a 500 ms window (active scrolling or animation), `files-rs` logs:
+When more than 5 frames are rendered in a 500 ms window (active scrolling or animation), `files-rs` logs (when telemetry is active):
 ```text
 INFO frame stats: 144 fps avg, worst frame 6.8 ms
 ```
-And renders a live color-coded HUD badge in the top-left corner:
+And when enabled (`FILES_RS_FPS=1` env var or `appearance.show_fps` config — hidden by default in standard chrome), renders a color-coded HUD badge in the top-left corner:
 - **Green (`>= 110 FPS`):** Meeting 120+ FPS target
 - **Yellow (`60–109 FPS`):** Frame budget warning
 - **Red (`< 60 FPS`):** Main-thread stall detected
@@ -50,9 +50,10 @@ Run this cross-platform Rust test or shell generator to create a deterministic 5
 ### 3.1 Cross-Platform Python Fixture Generator
 ```python
 #!/usr/bin/env python3
-import os, pathlib, time
+import os, pathlib, tempfile, time
 
-root = pathlib.Path(os.environ.get("BENCH_DIR", "/tmp/files-rs-bench-50k"))
+default_dir = pathlib.Path(tempfile.gettempdir()) / "files-rs-bench-50k"
+root = pathlib.Path(os.environ.get("BENCH_DIR", str(default_dir)))
 root.mkdir(parents=True, exist_ok=True)
 
 t0 = time.perf_counter()
@@ -81,12 +82,12 @@ cargo test --release --lib ui::components::bouncy_scroll::tests
 | :--- | :--- | :--- | :--- |
 | **Phase 2 Metadata Enrichment (50k files)** | `batch_size = 100`, linear `.find(\|i\| i.path == path)` ($1.25 \times 10^9$ comparisons) + 500 full vector clones | `batch_size = 2048`, $O(1)$ slice indexing `items.get_mut(idx)` + 25 batch updates | **~40x faster UI completion**, zero main-thread freeze |
 | **Phase 2.5 Git Status Scan (5k repo files)** | 5,000 calls to `Repository::discover` + `repo.status_file` | 1 call to `GitService::get_directory_statuses` (`repo.statuses`) | **~25x faster Git badge population** |
-| **Grouped Details View (10k files)** | Unvirtualized `.overflow_y_scroll()` creating 10,000 GPUI elements per frame | Virtualized `uniform_list` over `Vec<GroupedDetailsRow>` (~30 elements per frame) | **~300x fewer layout nodes per frame** |
+| **Grouped Details View (10k files)** | Unvirtualized `.overflow_y_scroll()` creating 10,000 GPUI elements per frame | Custom binary-searched windowed `render_virtualized_grouped_list` over `GroupedItemType` (`main_view_grouped.rs`) | **~300x fewer layout nodes per frame** |
 | **Raw Bitmap Cache Ceiling (`ThumbnailService`)** | `2,000` raw 256×256 RGBA bitmaps (**524 MB** max RAM) | `128` raw 256×256 RGBA bitmaps (**32 MB** max RAM) | **492 MB peak RAM reduction** |
-| **Path Cache Ceiling (`ThumbnailCache`)** | `1,000,000` LRU entries + un-evicted `HashMap` leak | `4,096` LRU entries, zero duplicate `HashMap` | **Bounded $O(1)$ memory across multi-hour sessions** |
+| **Path & Session Icon Caches (`ThumbnailCache` / `AppState`)** | `1,000,000` LRU entries + un-evicted `HashMap` leak | `4,096` `ThumbnailCache` + `8,192` `AppState::icon_cache` + `256` `tab_thumbnail_cache` LRUs | **Bounded $O(1)$ memory across multi-hour sessions** |
 | **Scroll Physics Clock (`bouncy_scroll.rs`)** | Competing `8ms` background timer loop + `render()` `tick_bouncy_scrolls()` | Single-clock VSync `tick_bouncy_scrolls()` in `render()` | **Eliminated dual-clock 144 Hz micro-stutters** |
 | **`Date Modified` Formatting (`helpers.rs`)** | Hardcoded `"—"` in `details_view.rs`; 50-line year-2000 loop in `app_render.rs` | $O(1)$ civil-from-days `format_system_time` everywhere | **Constant-time $O(1)$ date formatting** |
-| **`Filename Sort (`helpers.rs`)** | `a.name.to_lowercase().cmp(&b.name.to_lowercase())` (2 heap allocations per compare, ASCII order) | Zero-allocation `natural_cmp` (`file2.txt < file10.txt`) | **Zero heap allocations during sort** |
+| **Filename Sort (`helpers.rs`)** | `a.name.to_lowercase().cmp(&b.name.to_lowercase())` (2 heap allocations per compare, ASCII order) | Zero-allocation `natural_cmp` (`file2.txt < file10.txt`) | **Zero heap allocations during sort** |
 
 ---
 
@@ -120,5 +121,7 @@ cargo test --release --lib ui::components::bouncy_scroll::tests
 | **Working set, 50k load steady state** | `~120 MB` flat | `812 MB` climbing | ✅ **at budget, stable instead of spiking** |
 | **Working set during sweeps** | `~138 MB` | `~191 MB` | ✅ near budget (120 MB), variance now small |
 | **Scroll frames (8 × 0.5 s windows)** | median `18 fps`, all `< 60 fps` | median `16 fps` | ⚠️ barely moved — extraction no longer the mask; see hitch |
-| **Worst frame** | p50 `129 ms`, one **`25.2 s` hitch** | p95 `1.4 s` | ❌ a single synchronous stall dominates; needs root-causing (suspect: foreground icon batch or UI-thread COM/sync scan, not scroll physics) |
+| **Worst frame** | p50 `129 ms`, one **`25.2 s` hitch** | p95 `1.4 s` | ❌ historical baseline — see note below |
 | **Config restored** | User `settings.json` (6 tabs) restored after run | — | ✅ |
+
+> **Baseline Note (`2026-11`):** The `2026-10-15` numbers above predate subsequent optimizations (`StaThumbnailPool`, memory-cached `wallpaper_mica`, `FilterType::Triangle` thumbnail resize, off-UI-thread Columns/Settings/COM loading, and smooth target scroll interpolation) and should be re-measured on the current `release` binary with `FILES_RS_FPS=1`.

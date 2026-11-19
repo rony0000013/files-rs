@@ -3,14 +3,28 @@
 use std::path::Path;
 
 fn system_font(name: &str) -> Option<Vec<u8>> {
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let candidates = [
-        format!("{}\\Fonts\\{}.ttf", windir, name),
-        format!("{}\\Fonts\\{}.ttc", windir, name),
-    ];
-    for c in candidates {
-        if let Ok(b) = std::fs::read(&c) {
-            return Some(b);
+    let mut dirs: Vec<String> = Vec::new();
+    #[cfg(windows)]
+    {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+        dirs.push(format!("{}\\Fonts", windir));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push("/System/Library/Fonts".to_string());
+        dirs.push("/Library/Fonts".to_string());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        dirs.push("/usr/share/fonts".to_string());
+        dirs.push("/usr/local/share/fonts".to_string());
+    }
+    for dir in dirs {
+        for ext in ["ttf", "ttc"] {
+            let candidate = format!("{}/{}.{}", dir, name, ext);
+            if let Ok(b) = std::fs::read(&candidate) {
+                return Some(b);
+            }
         }
     }
     None
@@ -19,22 +33,39 @@ fn system_font(name: &str) -> Option<Vec<u8>> {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let path = args.get(1).expect("usage: office_spike <file> <out_dir>");
-    let out = Path::new(args.get(2).map(|s| s.as_str()).unwrap_or("D:/hermes-work/office-spike"));
-    std::fs::create_dir_all(out).unwrap();
+    let default_out = std::env::temp_dir().join("files-rs-office-spike");
+    let out = args
+        .get(2)
+        .map(Path::new)
+        .unwrap_or(default_out.as_path());
+    std::fs::create_dir_all(out)?;
     let bytes = std::fs::read(path)?;
     let ext = Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
 
-    // Register a handful of common families from the OS font directory.
-    let mut fonts: Vec<(&str, Vec<u8>)> = Vec::new();
-    for fam in ["calibri", "calibrib", "calibrii", "calibriz", "arial", "arialbd", "times", "segoeui"] {
-        if let Some(b) = system_font(fam) {
-            fonts.push((fam, b));
+    // Register common families with explicit (file_stem, family_name, bold, italic).
+    const FONT_TABLE: &[(&str, &str, bool, bool)] = &[
+        ("calibri", "Calibri", false, false),
+        ("calibrib", "Calibri", true, false),
+        ("calibrii", "Calibri", false, true),
+        ("calibriz", "Calibri", true, true),
+        ("arial", "Arial", false, false),
+        ("arialbd", "Arial", true, false),
+        ("times", "Times New Roman", false, false),
+        ("segoeui", "Segoe UI", false, false),
+    ];
+    let mut fonts: Vec<(&str, &str, bool, bool, Vec<u8>)> = Vec::new();
+    for &(file_stem, family, bold, italic) in FONT_TABLE {
+        if let Some(b) = system_font(file_stem) {
+            fonts.push((file_stem, family, bold, italic, b));
         }
     }
-    println!("fonts loaded: {:?}", fonts.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+    println!(
+        "fonts loaded: {:?}",
+        fonts.iter().map(|(n, ..)| *n).collect::<Vec<_>>()
+    );
 
     match ext.as_str() {
         "xlsx" => {
@@ -47,11 +78,8 @@ fn main() -> anyhow::Result<()> {
         }
         "pptx" => {
             let mut pres = betteroffice_pptx::Presentation::open(&bytes)?;
-            for (fam, bytes) in &fonts {
-                let base = fam.trim_end_matches(['b', 'i']);
-                let bold = fam.contains('b');
-                let italic = fam.contains('i');
-                let _ = pres.register_font(base, bold, italic, bytes);
+            for &(_, family, bold, italic, ref bytes) in &fonts {
+                let _ = pres.register_font(family, bold, italic, bytes);
             }
             println!("slides: {}", pres.slides().len());
             for i in 0..pres.slides().len().min(3) {

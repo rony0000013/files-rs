@@ -6,17 +6,14 @@ use std::path::PathBuf;
 
 /// Window style for shortcuts
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum ShortcutWindowStyle {
+    #[default]
     Normal,
     Minimized,
     Maximized,
 }
 
-impl Default for ShortcutWindowStyle {
-    fn default() -> Self {
-        Self::Normal
-    }
-}
 
 impl ShortcutWindowStyle {
     /// Get the display name

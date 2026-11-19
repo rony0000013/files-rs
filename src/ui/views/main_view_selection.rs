@@ -305,11 +305,10 @@ impl MainViewState {
             }
         }
 
-        if let Some(&first) = next_selected.iter().next() {
-            if self.last_clicked_index.is_none() {
+        if let Some(&first) = next_selected.iter().next()
+            && self.last_clicked_index.is_none() {
                 self.last_clicked_index = Some(first);
             }
-        }
         let changed = self.selected_indices != next_selected;
         if changed {
             self.selected_indices = next_selected;
@@ -547,12 +546,11 @@ impl MainViewState {
     pub fn check_empty_space_double_click(&mut self) -> bool {
         const DOUBLE_CLICK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
         let now = std::time::Instant::now();
-        if let Some(prev) = self.last_empty_click {
-            if now.duration_since(prev) < DOUBLE_CLICK_INTERVAL {
+        if let Some(prev) = self.last_empty_click
+            && now.duration_since(prev) < DOUBLE_CLICK_INTERVAL {
                 self.last_empty_click = None;
                 return true;
             }
-        }
         self.last_empty_click = Some(now);
         false
     }
@@ -642,13 +640,11 @@ impl MainViewState {
             return None;
         }
         // First check if a folder row/tile/card explicitly registered itself as hovered
-        if let Some(ref target_path) = self.drag_state.hovered_target_folder {
-            if let Some(idx) = self.items.iter().position(|it| &it.path == target_path) {
-                if !self.drag_state.indices.contains(&idx) {
+        if let Some(ref target_path) = self.drag_state.hovered_target_folder
+            && let Some(idx) = self.items.iter().position(|it| &it.path == target_path)
+                && !self.drag_state.indices.contains(&idx) {
                     return Some(idx);
                 }
-            }
-        }
 
         let items_per_row = 6;
         let item_width = 180.0;

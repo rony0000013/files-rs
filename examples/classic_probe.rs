@@ -2,8 +2,6 @@
 //! Usage: cargo run --release --example classic_probe
 //! Prints item count + labels (+ whether icons were extracted).
 
-use std::path::PathBuf;
-
 fn main() {
     let dir = std::env::temp_dir();
     let file = dir.join("files_rs_classic_probe.txt");
@@ -41,5 +39,4 @@ fn main() {
         }
     }
     let _ = std::fs::remove_file(&file);
-    let _ = PathBuf::from("x");
 }

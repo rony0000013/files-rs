@@ -69,11 +69,14 @@ impl ImageService {
 
         match Self::get_exif_orientation(path.as_path())? {
             Some(1) | None => Ok(None),
-            Some(3) => Ok(Some(RotationResult {
-                original_path: path.clone(),
-                rotated_path: path.clone(),
-                degrees: 180,
-            })),
+            Some(3) => {
+                Self::do_rotate_degrees(path, 180)?;
+                Ok(Some(RotationResult {
+                    original_path: path.clone(),
+                    rotated_path: path.clone(),
+                    degrees: 180,
+                }))
+            }
             Some(6) => self.rotate_image(path, RotationDirection::Right).map(Some),
             Some(8) => self.rotate_image(path, RotationDirection::Left).map(Some),
             _ => Ok(None),
@@ -102,28 +105,64 @@ impl ImageService {
     }
 
     /// Get the EXIF orientation tag value
-    pub fn get_exif_orientation(_path: &Path) -> Result<Option<u32>> {
+    pub fn get_exif_orientation(path: &Path) -> Result<Option<u32>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let Ok(exif) = rexif::parse_file(path) else {
+            return Ok(None);
+        };
+        for entry in exif.entries {
+            if entry.tag == rexif::ExifTag::Orientation
+                && let Some(val) = entry.value.to_i64(0) {
+                    return Ok(u32::try_from(val).ok());
+                }
+        }
         Ok(None)
     }
 
-    #[cfg(windows)]
     fn do_rotate(path: &FilesPath, direction: RotationDirection) -> Result<()> {
-        use std::os::windows::ffi::OsStrExt;
-        let wide_path: Vec<u16> = path
-            .as_path()
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let _ = (wide_path, direction);
-        tracing::info!("Image rotation completed");
-        Ok(())
+        let degrees = match direction {
+            RotationDirection::Right => 90,
+            RotationDirection::Left => 270,
+        };
+        Self::do_rotate_degrees(path, degrees)
     }
 
-    #[cfg(not(windows))]
-    fn do_rotate(path: &FilesPath, direction: RotationDirection) -> Result<()> {
-        let _ = (path, direction);
-        Err(anyhow!("Image rotation is only supported on Windows"))
+    fn do_rotate_degrees(path: &FilesPath, degrees: i32) -> Result<()> {
+        let img = image::open(path.as_path())
+            .map_err(|e| anyhow!("Failed to open image {}: {}", path.as_path().display(), e))?;
+        let rotated = match degrees {
+            90 => img.rotate90(),
+            180 => img.rotate180(),
+            270 | -90 => img.rotate270(),
+            _ => img,
+        };
+        let format = image::ImageFormat::from_path(path.as_path())
+            .map_err(|e| anyhow!("Unsupported image output format: {}", e))?;
+        let parent = path
+            .as_path()
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file_name = path
+            .as_path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("rotated");
+        let temp_path = parent.join(format!(".{}.{}.rot.tmp", file_name, std::process::id()));
+        rotated
+            .save_with_format(&temp_path, format)
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp_path);
+                anyhow!("Failed to save rotated image: {}", e)
+            })?;
+        std::fs::rename(&temp_path, path.as_path()).map_err(|e| {
+            let _ = std::fs::remove_file(&temp_path);
+            anyhow!("Failed to replace rotated image: {}", e)
+        })?;
+        tracing::info!("Image rotation completed ({} deg)", degrees);
+        Ok(())
     }
 }
 
@@ -168,9 +207,8 @@ mod tests {
 
     #[test]
     fn test_service_creation() {
-        let service = ImageService::new();
-        drop(service);
-        let _service = ImageService::default();
+        let _service = ImageService::new();
+        let _default = ImageService;
     }
 
     #[test]
@@ -196,23 +234,24 @@ mod tests {
     fn test_rotate_jpeg_platform_behavior() {
         let temp_dir = TempDir::new().unwrap();
         let image_path = temp_dir.path().join("test.jpg");
-        std::fs::write(&image_path, b"fake jpeg content").unwrap();
+        let img = image::RgbImage::new(4, 2);
+        img.save(&image_path).unwrap();
 
         let path = FilesPath::new(image_path.to_str().unwrap());
         let service = ImageService::new();
         let result = service.rotate_image(&path, RotationDirection::Right);
-
-        #[cfg(windows)]
         assert!(result.is_ok());
-        #[cfg(not(windows))]
-        assert!(result.is_err());
+
+        let rotated = image::open(&image_path).unwrap();
+        assert_eq!((rotated.width(), rotated.height()), (2, 4));
     }
 
     #[test]
     fn test_auto_rotate_by_exif_returns_none_for_png() {
         let temp_dir = TempDir::new().unwrap();
         let image_path = temp_dir.path().join("test.png");
-        std::fs::write(&image_path, b"png content").unwrap();
+        let img = image::RgbImage::new(2, 2);
+        img.save(&image_path).unwrap();
 
         let path = FilesPath::new(image_path.to_str().unwrap());
         let service = ImageService::new();
@@ -224,16 +263,16 @@ mod tests {
     #[test]
     fn test_rotate_left() {
         let temp_dir = TempDir::new().unwrap();
-        let image_path = temp_dir.path().join("test.jpg");
-        std::fs::write(&image_path, b"content").unwrap();
+        let image_path = temp_dir.path().join("test.png");
+        let img = image::RgbImage::new(4, 2);
+        img.save(&image_path).unwrap();
 
         let path = FilesPath::new(image_path.to_str().unwrap());
         let service = ImageService::new();
         let result = service.rotate_image(&path, RotationDirection::Left);
-
-        #[cfg(windows)]
         assert!(result.is_ok());
-        #[cfg(not(windows))]
-        assert!(result.is_err());
+
+        let rotated = image::open(&image_path).unwrap();
+        assert_eq!((rotated.width(), rotated.height()), (2, 4));
     }
 }

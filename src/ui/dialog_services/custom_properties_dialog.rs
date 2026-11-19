@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 /// Tab pages in the custom properties dialog
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum PropertiesTab {
+    #[default]
     General,
     Security,
     Customization,
@@ -20,11 +22,6 @@ pub enum PropertiesTab {
     Shortcut,
 }
 
-impl Default for PropertiesTab {
-    fn default() -> Self {
-        Self::General
-    }
-}
 
 impl PropertiesTab {
     /// Get core 6 tabs (kept for unit test compatibility)
@@ -192,6 +189,7 @@ impl Default for CustomizationInfo {
 
 /// Hash information for a file
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct HashInfo {
     pub md5: Option<String>,
     pub sha1: Option<String>,
@@ -201,18 +199,6 @@ pub struct HashInfo {
     pub crc32: Option<String>,
 }
 
-impl Default for HashInfo {
-    fn default() -> Self {
-        Self {
-            md5: None,
-            sha1: None,
-            sha256: None,
-            sha384: None,
-            sha512: None,
-            crc32: None,
-        }
-    }
-}
 
 impl HashInfo {
     /// Check if any hash has been computed
@@ -241,11 +227,10 @@ impl HashInfo {
             ("SHA-512", self.sha512.as_deref()),
         ];
         for (alg, val_opt) in pairs {
-            if let Some(val) = val_opt {
-                if val.eq_ignore_ascii_case(trimmed) {
+            if let Some(val) = val_opt
+                && val.eq_ignore_ascii_case(trimmed) {
                     return Some(alg);
                 }
-            }
         }
         None
     }
@@ -253,6 +238,7 @@ impl HashInfo {
 
 /// Compatibility settings for an executable or shortcut
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct CompatibilityInfo {
     pub run_as_admin: bool,
     pub color_mode: Option<String>, // "8-bit (256) color", "16-bit (65536) color"
@@ -266,25 +252,10 @@ pub struct CompatibilityInfo {
     pub dpi_settings: Option<String>,   // "Application", "System", "System (Enhanced)"
 }
 
-impl Default for CompatibilityInfo {
-    fn default() -> Self {
-        Self {
-            run_as_admin: false,
-            color_mode: None,
-            disable_theming: false,
-            disable_visual_features: false,
-            disable_fullscreen_optimizations: false,
-            run_640x480: false,
-            register_for_restart: false,
-            run_in_sandbox: false,
-            emulation_mode: None,
-            dpi_settings: None,
-        }
-    }
-}
 
 /// Authenticode / signature information
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct SignatureInfo {
     pub is_signed: bool,
     pub is_valid: bool,
@@ -297,21 +268,6 @@ pub struct SignatureInfo {
     pub version: Option<String>,
 }
 
-impl Default for SignatureInfo {
-    fn default() -> Self {
-        Self {
-            is_signed: false,
-            is_valid: false,
-            signer_name: None,
-            issuer_name: None,
-            valid_from: None,
-            valid_to: None,
-            serial_number: None,
-            thumbprint: None,
-            version: None,
-        }
-    }
-}
 
 /// Shortcut (`.lnk` / `.url`) properties for the Shortcut tab
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -928,21 +884,19 @@ impl CustomPropertiesState {
     /// Navigate to next tab
     pub fn next_tab(&mut self) {
         let tabs = PropertiesTab::all();
-        if let Some(pos) = tabs.iter().position(|&t| t == self.active_tab) {
-            if pos + 1 < tabs.len() {
+        if let Some(pos) = tabs.iter().position(|&t| t == self.active_tab)
+            && pos + 1 < tabs.len() {
                 self.active_tab = tabs[pos + 1];
             }
-        }
     }
 
     /// Navigate to previous tab
     pub fn prev_tab(&mut self) {
         let tabs = PropertiesTab::all();
-        if let Some(pos) = tabs.iter().position(|&t| t == self.active_tab) {
-            if pos > 0 {
+        if let Some(pos) = tabs.iter().position(|&t| t == self.active_tab)
+            && pos > 0 {
                 self.active_tab = tabs[pos - 1];
             }
-        }
     }
 
     /// Cycle or toggle a tri-state attribute checkbox
@@ -1063,8 +1017,19 @@ impl CustomPropertiesState {
         let active_primary_path = if target_paths.len() == 1 && !self.is_drive {
             let trimmed = self.edited_name.trim();
             if !trimmed.is_empty() && trimmed != self.name {
+                if trimmed == "."
+                    || trimmed == ".."
+                    || trimmed.contains(['/', '\\', '\0'])
+                    || (cfg!(windows) && trimmed.contains([':', '*', '?', '"', '<', '>', '|']))
+                {
+                    return Err(format!("Invalid filename '{}'", trimmed));
+                }
                 if let Some(parent) = self.path.parent() {
                     let new_path = parent.join(trimmed);
+                    let same_ci = cfg!(windows) && trimmed.eq_ignore_ascii_case(&self.name);
+                    if !same_ci && std::fs::symlink_metadata(&new_path).is_ok() {
+                        return Err(format!("An item named '{}' already exists", trimmed));
+                    }
                     std::fs::rename(&self.path, &new_path)
                         .map_err(|e| format!("Failed to rename '{}': {}", trimmed, e))?;
                     renamed_to = Some(new_path.clone());
@@ -1474,14 +1439,14 @@ pub fn compute_file_size_on_disk(path: &Path, logical_size: u64) -> u64 {
         if low != u32::MAX {
             let raw = ((high as u64) << 32) | (low as u64);
             // Round up to standard 4 KiB NTFS cluster allocation if uncompressed
-            return ((raw + 4095) / 4096) * 4096;
+            return raw.div_ceil(4096) * 4096;
         }
     }
     #[cfg(not(windows))]
     {
         let _ = path;
     }
-    ((logical_size + 4095) / 4096) * 4096
+    logical_size.div_ceil(4096) * 4096
 }
 
 /// Recursively compute total size, size on disk, file count, and folder count for a list of paths.
@@ -1520,7 +1485,7 @@ pub fn compute_selection_sizes(paths: &[PathBuf]) -> (u64, u64, usize, usize) {
                         files_count += 1;
                         let len = m.len();
                         total_size += len;
-                        total_disk += ((len + 4095) / 4096) * 4096;
+                        total_disk += len.div_ceil(4096) * 4096;
                     }
                 }
             }
@@ -1611,22 +1576,17 @@ pub fn resolve_opens_with_app(path: &Path) -> Option<String> {
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\{}\\UserChoice",
                 dot_ext
             ),
-        ) {
-            if let Ok(prog_id) = hkcu.get_value::<String, _>("ProgId") {
-                if !prog_id.is_empty() {
+        )
+            && let Ok(prog_id) = hkcu.get_value::<String, _>("ProgId")
+                && !prog_id.is_empty() {
                     return Some(humanize_prog_id(&prog_id));
                 }
-            }
-        }
         if let Ok(hkcr) =
             winreg::RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT).open_subkey(&dot_ext)
-        {
-            if let Ok(prog_id) = hkcr.get_value::<String, _>("") {
-                if !prog_id.is_empty() {
+            && let Ok(prog_id) = hkcr.get_value::<String, _>("")
+                && !prog_id.is_empty() {
                     return Some(humanize_prog_id(&prog_id));
                 }
-            }
-        }
     }
     Some("Default system application".to_string())
 }
@@ -1635,16 +1595,14 @@ pub fn resolve_opens_with_app(path: &Path) -> Option<String> {
 fn humanize_prog_id(prog_id: &str) -> String {
     if let Ok(hkcr) = winreg::RegKey::predef(winreg::enums::HKEY_CLASSES_ROOT).open_subkey(prog_id)
     {
-        if let Ok(friendly) = hkcr.get_value::<String, _>("FriendlyTypeName") {
-            if !friendly.starts_with('@') && !friendly.is_empty() {
+        if let Ok(friendly) = hkcr.get_value::<String, _>("FriendlyTypeName")
+            && !friendly.starts_with('@') && !friendly.is_empty() {
                 return friendly;
             }
-        }
-        if let Ok(desc) = hkcr.get_value::<String, _>("") {
-            if !desc.is_empty() {
+        if let Ok(desc) = hkcr.get_value::<String, _>("")
+            && !desc.is_empty() {
                 return desc;
             }
-        }
     }
     let lower = prog_id.to_ascii_lowercase();
     if lower.contains("msedge") {
@@ -1858,12 +1816,11 @@ pub fn save_customization_info(path: &Path, info: &CustomizationInfo) {
     }
 
     let mut content = String::from("[.ShellClassInfo]\r\n");
-    if let Some(ref icon_path) = info.folder_icon_path {
-        if !icon_path.trim().is_empty() {
+    if let Some(ref icon_path) = info.folder_icon_path
+        && !icon_path.trim().is_empty() {
             let idx = info.folder_icon_index.unwrap_or(0);
             content.push_str(&format!("IconResource={},{}\r\n", icon_path.trim(), idx));
         }
-    }
     if let Some(ref ftype) = info.folder_type {
         content.push_str(&format!("[ViewState]\r\nFolderType={}\r\n", ftype));
     }
@@ -1876,8 +1833,7 @@ pub fn read_compatibility_info(path: &Path) -> CompatibilityInfo {
     {
         if let Ok(key) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
             .open_subkey("Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers")
-        {
-            if let Ok(flags) = key.get_value::<String, _>(path.to_string_lossy().as_ref()) {
+            && let Ok(flags) = key.get_value::<String, _>(path.to_string_lossy().as_ref()) {
                 let upper = flags.to_ascii_uppercase();
                 info.run_as_admin = upper.contains("RUNASADMIN");
                 info.run_640x480 = upper.contains("640X480");
@@ -1898,13 +1854,12 @@ pub fn read_compatibility_info(path: &Path) -> CompatibilityInfo {
                 }
                 if upper.contains("HIGHDPIAWARE") {
                     info.dpi_settings = Some("Application".to_string());
-                } else if upper.contains("DPIUNAWARE") {
-                    info.dpi_settings = Some("System".to_string());
                 } else if upper.contains("GDIDPISCALING") {
                     info.dpi_settings = Some("System (Enhanced)".to_string());
+                } else if upper.contains("DPIUNAWARE") {
+                    info.dpi_settings = Some("System".to_string());
                 }
             }
-        }
     }
     #[cfg(not(windows))]
     {
@@ -1975,8 +1930,8 @@ pub fn read_signature_info(path: &Path) -> SignatureInfo {
     // Fast PE / Authenticode security directory inspection
     if let Ok(mut file) = std::fs::File::open(path) {
         let mut header = [0u8; 1024];
-        if let Ok(n) = file.read(&mut header) {
-            if n >= 256 && &header[0..2] == b"MZ" {
+        if let Ok(n) = file.read(&mut header)
+            && n >= 256 && &header[0..2] == b"MZ" {
                 let pe_offset =
                     u32::from_le_bytes([header[60], header[61], header[62], header[63]]) as usize;
                 if pe_offset + 168 <= n && &header[pe_offset..pe_offset + 4] == b"PE\0\0" {
@@ -2021,7 +1976,6 @@ pub fn read_signature_info(path: &Path) -> SignatureInfo {
                     }
                 }
             }
-        }
     }
     SignatureInfo::default()
 }
@@ -2097,21 +2051,18 @@ pub fn build_details_sections_single(state: &CustomPropertiesState) -> Vec<Detai
             if let Some(pages) = ext_meta.page_count {
                 media_rows.push(("Pages".to_string(), pages.to_string()));
             }
-            if let Some(ref title) = ext_meta.title {
-                if !title.is_empty() {
+            if let Some(ref title) = ext_meta.title
+                && !title.is_empty() {
                     media_rows.push(("Title".to_string(), title.clone()));
                 }
-            }
-            if let Some(ref author) = ext_meta.author {
-                if !author.is_empty() {
+            if let Some(ref author) = ext_meta.author
+                && !author.is_empty() {
                     media_rows.push(("Authors / Artist".to_string(), author.clone()));
                 }
-            }
-            if let Some(ref album) = ext_meta.album {
-                if !album.is_empty() {
+            if let Some(ref album) = ext_meta.album
+                && !album.is_empty() {
                     media_rows.push(("Album".to_string(), album.clone()));
                 }
-            }
             if let Some(dur) = ext_meta.duration {
                 let secs = dur.as_secs();
                 media_rows.push((
@@ -2119,46 +2070,38 @@ pub fn build_details_sections_single(state: &CustomPropertiesState) -> Vec<Detai
                     format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60),
                 ));
             }
-            if let Some(ref cam) = ext_meta.camera_model {
-                if !cam.is_empty() {
+            if let Some(ref cam) = ext_meta.camera_model
+                && !cam.is_empty() {
                     media_rows.push(("Camera model".to_string(), cam.clone()));
                 }
-            }
-            if let Some(ref lens) = ext_meta.lens_model {
-                if !lens.is_empty() {
+            if let Some(ref lens) = ext_meta.lens_model
+                && !lens.is_empty() {
                     media_rows.push(("Lens model".to_string(), lens.clone()));
                 }
-            }
-            if let Some(ref iso) = ext_meta.iso {
-                if !iso.is_empty() {
+            if let Some(ref iso) = ext_meta.iso
+                && !iso.is_empty() {
                     media_rows.push(("ISO speed".to_string(), iso.clone()));
                 }
-            }
-            if let Some(ref ap) = ext_meta.aperture {
-                if !ap.is_empty() {
+            if let Some(ref ap) = ext_meta.aperture
+                && !ap.is_empty() {
                     media_rows.push(("F-stop".to_string(), ap.clone()));
                 }
-            }
-            if let Some(ref exp) = ext_meta.exposure_time {
-                if !exp.is_empty() {
+            if let Some(ref exp) = ext_meta.exposure_time
+                && !exp.is_empty() {
                     media_rows.push(("Exposure time".to_string(), exp.clone()));
                 }
-            }
-            if let Some(ref fl) = ext_meta.focal_length {
-                if !fl.is_empty() {
+            if let Some(ref fl) = ext_meta.focal_length
+                && !fl.is_empty() {
                     media_rows.push(("Focal length".to_string(), fl.clone()));
                 }
-            }
-            if let Some(ref dt) = ext_meta.exif_date {
-                if !dt.is_empty() {
+            if let Some(ref dt) = ext_meta.exif_date
+                && !dt.is_empty() {
                     media_rows.push(("Date taken".to_string(), dt.clone()));
                 }
-            }
-            if let Some(ref comment) = ext_meta.comment {
-                if !comment.is_empty() {
+            if let Some(ref comment) = ext_meta.comment
+                && !comment.is_empty() {
                     media_rows.push(("Comments / Codec".to_string(), comment.clone()));
                 }
-            }
 
             if !media_rows.is_empty() {
                 sections.push(DetailsSection {
@@ -2441,7 +2384,7 @@ impl Sha1Hasher {
         }
         let (mut a, mut b, mut c, mut d, mut e) =
             (state[0], state[1], state[2], state[3], state[4]);
-        for i in 0..80 {
+        for (i, &word) in w.iter().enumerate() {
             let (f, k) = match i {
                 0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
                 20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
@@ -2453,7 +2396,7 @@ impl Sha1Hasher {
                 .wrapping_add(f)
                 .wrapping_add(e)
                 .wrapping_add(k)
-                .wrapping_add(w[i]);
+                .wrapping_add(word);
             e = d;
             d = c;
             c = b.rotate_left(30);

@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 /// View mode types for the adaptive system
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum AdaptiveViewMode {
+    #[default]
     Details,
     Grid,
     Columns,
@@ -14,14 +16,10 @@ pub enum AdaptiveViewMode {
     Compact,
 }
 
-impl Default for AdaptiveViewMode {
-    fn default() -> Self {
-        Self::Details
-    }
-}
 
 /// Content analysis result
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct ContentAnalysis {
     /// Number of items in the folder
     pub item_count: usize,
@@ -47,23 +45,6 @@ pub struct ContentAnalysis {
     pub is_git_repo: bool,
 }
 
-impl Default for ContentAnalysis {
-    fn default() -> Self {
-        Self {
-            item_count: 0,
-            folder_count: 0,
-            image_count: 0,
-            video_count: 0,
-            audio_count: 0,
-            document_count: 0,
-            code_count: 0,
-            archive_count: 0,
-            avg_file_size: 0,
-            has_hidden_items: false,
-            is_git_repo: false,
-        }
-    }
-}
 
 impl ContentAnalysis {
     /// Create an analysis from a list of file extensions
@@ -77,7 +58,7 @@ impl ContentAnalysis {
             match ext_lower.as_str() {
                 // Images
                 "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tiff"
-                | "tif" | "webp" => {
+                | "tif" => {
                     analysis.image_count += 1;
                 }
                 // Videos

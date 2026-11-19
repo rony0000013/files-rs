@@ -265,7 +265,7 @@ impl QuickJumpDialog {
     /// Get the most recently used entries.
     pub fn recent_entries(&self, count: usize) -> Vec<&QuickJumpHistoryEntry> {
         let mut entries: Vec<&QuickJumpHistoryEntry> = self.history.iter().collect();
-        entries.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp));
         entries.truncate(count);
         entries
     }
@@ -273,7 +273,7 @@ impl QuickJumpDialog {
     /// Get the most frequently used entries.
     pub fn frequent_entries(&self, count: usize) -> Vec<&QuickJumpHistoryEntry> {
         let mut entries: Vec<&QuickJumpHistoryEntry> = self.history.iter().collect();
-        entries.sort_by(|a, b| b.use_count.cmp(&a.use_count));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.use_count));
         entries.truncate(count);
         entries
     }
@@ -285,7 +285,7 @@ impl QuickJumpDialog {
 
     /// Remove a specific entry from history.
     pub fn remove_from_history(&mut self, path: &Path) {
-        self.history.retain(|e| &e.path != path);
+        self.history.retain(|e| e.path != path);
     }
 
     /// Navigate up one directory level.
@@ -331,6 +331,18 @@ impl QuickJumpDialog {
 impl Default for QuickJumpDialog {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// Helper trait for QuickJumpState
+#[allow(dead_code)]
+trait QuickJumpStateExt {
+    fn is_closed(&self) -> bool;
+}
+
+impl QuickJumpStateExt for QuickJumpState {
+    fn is_closed(&self) -> bool {
+        matches!(self, QuickJumpState::Closed)
     }
 }
 
@@ -481,7 +493,7 @@ mod tests {
         assert!(!dialog
             .history()
             .iter()
-            .any(|e| e.path == PathBuf::from("C:\\test1")));
+            .any(|e| e.path == *"C:\\test1"));
     }
 
     #[test]
@@ -534,7 +546,7 @@ mod tests {
         assert!(!dialog
             .history()
             .iter()
-            .any(|e| e.path == PathBuf::from("C:\\test1")));
+            .any(|e| e.path == *"C:\\test1"));
     }
 
     #[test]
@@ -585,16 +597,5 @@ mod tests {
 
         // Empty input should not be valid
         assert!(!dialog.is_valid().unwrap());
-    }
-}
-
-// Helper trait for QuickJumpState
-trait QuickJumpStateExt {
-    fn is_closed(&self) -> bool;
-}
-
-impl QuickJumpStateExt for QuickJumpState {
-    fn is_closed(&self) -> bool {
-        matches!(self, QuickJumpState::Closed)
     }
 }

@@ -1,5 +1,5 @@
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 use std::process::Command;
@@ -140,17 +140,19 @@ impl FileActionService {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            Command::new("powershell")
-                .arg("-NoProfile")
-                .arg("-Command")
-                .arg(format!(
-                    "Start-Process '{}' -Verb runAs",
-                    path.as_path().to_string_lossy()
-                ))
-                .creation_flags(0x08000000)
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let escaped = path.as_path().to_string_lossy().replace('\'', "''");
+            let _child = std::process::Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!("Start-Process -LiteralPath '{}' -Verb RunAs", escaped),
+                ])
                 .spawn()?;
         }
         #[cfg(not(windows))]

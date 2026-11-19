@@ -35,8 +35,10 @@ impl MmapPreviewReader {
 
     /// Read a slice of the file at the given offset.
     pub fn read_at(&self, offset: usize, length: usize) -> &[u8] {
-        let end = (offset + length).min(self.mmap.len());
-        &self.mmap[offset..end]
+        let len = self.mmap.len();
+        let start = offset.min(len);
+        let end = start.saturating_add(length).min(len);
+        &self.mmap[start..end]
     }
 
     /// Get the entire mmap'd content.
@@ -69,22 +71,16 @@ impl MmapPreviewReader {
 /// Read a file for preview, choosing between standard IO and mmap
 /// based on file size.
 pub fn read_for_preview(path: &Path, max_size: usize) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("Failed to stat: {}", e))?;
-
-    if MmapPreviewReader::is_suitable_for(meta.len()) {
-        // Use mmap for large files
-        let reader = MmapPreviewReader::open(path)?;
-        let len = reader.len().min(max_size);
-        Ok(reader.read_at(0, len).to_vec())
-    } else {
-        // Use standard read for smaller files
-        let mut file = File::open(path).map_err(|e| format!("Failed to open: {}", e))?;
-        let buf_size = meta.len().min(max_size as u64) as usize;
-        let mut buf = vec![0u8; buf_size];
-        file.read_exact(&mut buf)
-            .map_err(|e| format!("Failed to read: {}", e))?;
-        Ok(buf)
-    }
+    let file = File::open(path).map_err(|e| format!("Failed to open: {}", e))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat: {}", e))?;
+    let capacity = (meta.len().min(max_size as u64) as usize).min(4 * 1024 * 1024);
+    let mut buf = Vec::with_capacity(capacity);
+    file.take(max_size as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed to read: {}", e))?;
+    Ok(buf)
 }
 
 #[cfg(test)]

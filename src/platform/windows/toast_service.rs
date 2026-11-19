@@ -1,7 +1,7 @@
 //! Windows Toast Notification Service
 //! Provides system notification bubbles for background task completion.
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Toast notification severity level
@@ -29,10 +29,10 @@ impl ToastService {
     /// Show a toast notification
     #[cfg(windows)]
     pub async fn show(&self, title: &str, message: &str, level: ToastLevel) -> Result<u32> {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-        use windows::Win32::UI::Shell::{SHAddToRecentDocs, SHARD_APPIDINFO};
+        
+        
+        
+        
 
         let id = self.notification_id.fetch_add(1, Ordering::SeqCst);
 
@@ -52,31 +52,32 @@ impl ToastService {
 
     #[cfg(windows)]
     fn show_windows_notification(&self, title: &str, message: &str) -> Result<()> {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        // Use PowerShell to show toast notification if BurntToast is available,
-        // otherwise fall back to a simple console notification
-        let ps_script = format!(
-            r#"
-            $title = '{}'
-            $msg = '{}'
-            try {{
-                # Try BurntToast if available
-                New-BurntToastNotification -Text $title,$msg
-            }} catch {{
-                # Fallback: use Windows Forms message in background
-                Add-Type -AssemblyName System.Windows.Forms
-                [System.Windows.Forms.MessageBox]::Show($msg, $title, 'OK', 'Information')
-            }}
-            "#,
-            title.replace("'", "''"),
-            message.replace("'", "''")
-        );
+        // Pass title & message via environment variables to avoid PowerShell injection,
+        // and use WinRT ToastNotificationManager without blocking MessageBox popups.
+        let ps_script = r#"
+try {
+    if (Get-Command New-BurntToastNotification -ErrorAction SilentlyContinue) {
+        New-BurntToastNotification -Text $env:FILES_TOAST_TITLE, $env:FILES_TOAST_MSG
+    } else {
+        $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $tpl = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+        $nodes = $tpl.GetElementsByTagName('text')
+        $nodes.Item(0).InnerText = $env:FILES_TOAST_TITLE
+        $nodes.Item(1).InnerText = $env:FILES_TOAST_MSG
+        $toast = [Windows.UI.Notifications.ToastNotification]::new($tpl)
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Files-Rust').Show($toast)
+    }
+} catch {}
+"#;
 
-        // Run PowerShell in background (non-blocking, detached stdio, no window)
-        use std::os::windows::process::CommandExt;
         let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script]);
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script]);
+        cmd.env("FILES_TOAST_TITLE", title);
+        cmd.env("FILES_TOAST_MSG", message);
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

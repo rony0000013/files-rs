@@ -334,20 +334,17 @@ impl Default for TabHoverState {
 
 /// Scroll behavior for tab switching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum TabScrollBehavior {
     /// No scroll switching.
     Disabled,
     /// Switch on horizontal scroll.
+    #[default]
     HorizontalOnly,
     /// Switch on any scroll.
     AllDirections,
 }
 
-impl Default for TabScrollBehavior {
-    fn default() -> Self {
-        Self::HorizontalOnly
-    }
-}
 
 /// Tab interaction configuration.
 #[derive(Debug, Clone, PartialEq)]
@@ -605,11 +602,9 @@ mod tests {
 
     #[test]
     fn test_tab_scroll_behavior_variants() {
-        let behaviors = vec![
-            TabScrollBehavior::Disabled,
+        let behaviors = [TabScrollBehavior::Disabled,
             TabScrollBehavior::HorizontalOnly,
-            TabScrollBehavior::AllDirections,
-        ];
+            TabScrollBehavior::AllDirections];
         assert_eq!(behaviors.len(), 3);
     }
 

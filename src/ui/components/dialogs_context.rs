@@ -73,6 +73,7 @@ pub(crate) fn flyout_card_shell(
 }
 
 impl crate::ui::components::dialogs::DialogsView {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_context_menu_dialog(
         item_index: Option<usize>,
         position: Point<Pixels>,
@@ -88,7 +89,7 @@ impl crate::ui::components::dialogs::DialogsView {
         classic_open: Vec<usize>,
         flip: bool,
         expanded: bool,
-        max_h: f32,
+        _max_h: f32,
         win_w: f32,
         win_h: f32,
         scroll_offset: f32,
@@ -98,7 +99,7 @@ impl crate::ui::components::dialogs::DialogsView {
         available_tags: Vec<crate::config::config::TagDefinition>,
         item_tags: Vec<String>,
         view: Entity<crate::app::AppWindow>,
-        cx: &mut Context<crate::app::AppWindow>,
+        _cx: &mut Context<crate::app::AppWindow>,
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
     ) -> impl IntoElement {
         // Files shows different menus for file / folder / multi-select.
@@ -115,8 +116,6 @@ impl crate::ui::components::dialogs::DialogsView {
         let v_props = view.clone();
         let v_copypath = view.clone();
 
-        #[allow(unused_mut)]
-        let mut showmore_off = 0.0f32;
         let mut active_child_panel: Option<gpui::Stateful<Div>> = None;
         let menu_top: f32 = position.y.into();
         let menu_left: f32 = position.x.into();
@@ -426,7 +425,7 @@ impl crate::ui::components::dialogs::DialogsView {
             #[cfg(target_os = "windows")]
             {
                 let row_y = items_acc_h;
-                showmore_off = row_y;
+                let showmore_off = row_y;
                 if !expanded {
                     submenu_offsets.insert(SubmenuKind::ShowMore, row_y);
                     let v_click = v_sub.clone();
@@ -675,7 +674,7 @@ impl crate::ui::components::dialogs::DialogsView {
             #[cfg(target_os = "windows")]
             {
                 let row_y = items_acc_h;
-                showmore_off = row_y;
+                let showmore_off = row_y;
                 if !expanded {
                     submenu_offsets.insert(SubmenuKind::ShowMore, row_y);
                     let v_click = v_sub.clone();
@@ -765,9 +764,9 @@ impl crate::ui::components::dialogs::DialogsView {
 
         // Build active submenu if open (attached to card shell, unclipped)
         let mut active_submenu_card: Option<gpui::Stateful<Div>> = active_child_panel;
-        if active_submenu_card.is_none() {
-            if let Some(kind) = open_submenu {
-                if let Some(&row_y) = submenu_offsets.get(&kind) {
+        if active_submenu_card.is_none()
+            && let Some(kind) = open_submenu
+                && let Some(&row_y) = submenu_offsets.get(&kind) {
                     let header_or_pad_h = if has_selection { fixed_header_h } else { 4.0 };
                     let row_card_y = header_or_pad_h + row_y - current_scroll;
                     active_submenu_card = match kind {
@@ -927,8 +926,6 @@ impl crate::ui::components::dialogs::DialogsView {
                         }
                     };
                 }
-            }
-        }
 
         let mut card = flyout_card_shell(menu_left, menu_top, 284.0, card_h, mica_geo.as_ref())
             .id("ctx-menu-card");
@@ -1152,6 +1149,7 @@ impl crate::ui::components::dialogs::DialogsView {
 
     /// 48px tall context menu item (for primary items like Open, New Folder, etc.)
     /// Per DESIGN_SPEC.md: primary items are 48px tall
+    #[allow(dead_code)]
     pub(crate) fn context_menu_item_48px(
         glyph: &str,
         label: &str,
@@ -1246,6 +1244,7 @@ impl crate::ui::components::dialogs::DialogsView {
 
     /// Icon-only toolbar row at the top of the item menu (Files parity:
     /// Cut / Copy / Paste / Share / Delete / Properties, no labels).
+    #[allow(clippy::type_complexity)]
     pub(crate) fn context_menu_toolbar(
         buttons: Vec<(
             &'static str,
@@ -1310,6 +1309,7 @@ impl crate::ui::components::dialogs::DialogsView {
     }
 
     /// Section header label for grouped context menu sections (e.g. "Sort By", "View")
+    #[allow(dead_code)]
     pub(crate) fn context_menu_section_header(label: &str) -> Div {
         div().flex().items_center().px(px(12.0)).py(px(6.0)).child(
             div()
@@ -1428,9 +1428,9 @@ impl crate::ui::components::dialogs::DialogsView {
         reorder_mode: bool,
         hidden_sections: Vec<crate::ui::components::sidebar_state::SectionId>,
         view: Entity<crate::app::AppWindow>,
-        cx: &mut Context<crate::app::AppWindow>,
+        _cx: &mut Context<crate::app::AppWindow>,
     ) -> impl IntoElement {
-        let v_close = view.clone();
+        let _v_close = view.clone();
         let v_open = view.clone();
         let v_new_tab = view.clone();
         let v_new_window = view.clone();
@@ -1442,7 +1442,7 @@ impl crate::ui::components::dialogs::DialogsView {
 
         match target {
             SidebarMenuTarget::Item {
-                label,
+                label: _,
                 path,
                 is_pinned,
             } => {
@@ -2424,6 +2424,7 @@ impl crate::ui::components::dialogs::DialogsView {
 
     /// "Show more options" flyout: the real classic shell items with their
     /// real extension icons, expanded inline on hover (Files parity).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn classic_submenu(
         classic: Option<Vec<ClassicMenuEntry>>,
         loading: bool,
@@ -2604,7 +2605,7 @@ impl crate::ui::components::dialogs::DialogsView {
         } else if has("new folder") || has("new ") {
             Some("\u{E8B7}")
         } else if has("compress") || has("zip") || has("rar") || has("7-zip") {
-            Some("\u{E8B7}")
+            Some("\u{F012}")
         } else if has("extract") {
             Some("\u{E896}")
         } else if has("scan") || has("kaspersky") || has("antivirus") {
@@ -2948,7 +2949,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 label,
                 move |_, _, cx| {
                     v.update(cx, |this, cx| {
-                        this.set_view_mode(mode.clone(), cx);
+                        this.set_view_mode(mode, cx);
                         this.close_dialog(cx);
                     });
                 },
@@ -3053,7 +3054,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 label,
                 move |_, _, cx| {
                     v.update(cx, |this, cx| {
-                        this.state.main_view.group_by = col.clone();
+                        this.state.main_view.group_by = col;
                         this.state.main_view.collapsed_groups.clear();
                         cx.notify();
                         this.close_dialog(cx);
@@ -3126,6 +3127,7 @@ impl crate::ui::components::dialogs::DialogsView {
     }
 
     /// Open With › flyout
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn openwith_submenu(
         openwith_children: Option<&[ClassicMenuEntry]>,
         selected_path: Option<crate::core::path_util::FilesPath>,
@@ -3267,8 +3269,8 @@ impl crate::ui::components::dialogs::DialogsView {
                 });
             },
         )];
-        if is_archive {
-            if let Some(path) = archive_path {
+        if is_archive
+            && let Some(path) = archive_path {
                 let v2 = view.clone();
                 rows.push(Self::context_menu_item(
                     "\u{F012}",
@@ -3283,7 +3285,6 @@ impl crate::ui::components::dialogs::DialogsView {
                     },
                 ));
             }
-        }
         Self::submenu_panel(
             rows,
             SubmenuKind::Compress,
@@ -3300,6 +3301,7 @@ impl crate::ui::components::dialogs::DialogsView {
 
     /// Send to › flyout, populated from shell classic entry if available,
     /// or from the Windows SendTo folder with authentic icons.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sendto_submenu(
         sendto_children: Option<&[ClassicMenuEntry]>,
         sel_paths: Vec<std::path::PathBuf>,

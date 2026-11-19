@@ -6,16 +6,13 @@ use std::path::PathBuf;
 
 /// FileTooLargeDialog options
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum FileTooLargeAction {
     OpenAnyway,
+    #[default]
     Cancel,
 }
 
-impl Default for FileTooLargeAction {
-    fn default() -> Self {
-        Self::Cancel
-    }
-}
 
 /// State for FileTooLargeDialog
 #[derive(Debug, Clone, Serialize, Deserialize)]

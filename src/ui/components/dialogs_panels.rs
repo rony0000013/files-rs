@@ -271,13 +271,11 @@ impl crate::ui::components::dialogs::DialogsView {
                         if let Some(crate::ui::components::dialogs::DialogType::CustomProperties {
                             ref mut state,
                         }) = this.state.active_dialog
-                        {
-                            if state.focused_input.is_some() || state.show_hash_filter_menu {
+                            && (state.focused_input.is_some() || state.show_hash_filter_menu) {
                                 state.focused_input = None;
                                 state.show_hash_filter_menu = false;
                                 cx.notify();
                             }
-                        }
                     });
                 }
             })
@@ -542,8 +540,8 @@ impl crate::ui::components::dialogs::DialogsView {
         if let Some(ref fs_name) = state.drive_file_system {
             overview_card =
                 overview_card.child(Self::properties_kv_row("File system:", fs_name, true));
-        } else if !is_multi && !is_dir {
-            if let Some(ref app_name) = state.opens_with {
+        } else if !is_multi && !is_dir
+            && let Some(ref app_name) = state.opens_with {
                 let path_for_openwith = state.path.clone();
                 let v_ow = view.clone();
                 overview_card = overview_card.child(
@@ -608,7 +606,6 @@ impl crate::ui::components::dialogs::DialogsView {
                         ),
                 );
             }
-        }
 
         // ── Card 2: "More details" Expander (`GeneralPage.xaml` lines 199-392) ──
         let size_display = if state.calculating_size {
@@ -1677,12 +1674,10 @@ impl crate::ui::components::dialogs::DialogsView {
                                 ref mut state,
                             },
                         ) = this.state.active_dialog
-                        {
-                            if let Some(sec) = state.details_sections.get_mut(sec_idx) {
+                            && let Some(sec) = state.details_sections.get_mut(sec_idx) {
                                 sec.expanded = !sec.expanded;
                                 cx.notify();
                             }
-                        }
                     });
                 },
                 rows_body,
@@ -1969,7 +1964,7 @@ impl crate::ui::components::dialogs::DialogsView {
             "Videos",
         ];
         let cur_folder_type = cust.folder_type.as_deref().unwrap_or("General items");
-        let icon_path_str = cust
+        let _icon_path_str = cust
             .folder_icon_path
             .as_deref()
             .unwrap_or("C:\\Windows\\System32\\imageres.dll");

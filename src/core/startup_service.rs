@@ -95,8 +95,8 @@ impl StartupService {
     /// Get the path to the system startup folder.
     #[cfg(windows)]
     fn startup_folder_path() -> Result<PathBuf, String> {
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt;
+        
+        
 
         // Use SHGetFolderPathW with CSIDL_STARTUP (0x0007)
         // or get it from environment variable APPDATA
@@ -229,7 +229,7 @@ impl StartupService {
             }
         };
 
-        let mut command = exe_path.to_string_lossy().to_string();
+        let mut command = format!("\"{}\"", exe_path.to_string_lossy());
         if let Some(ref args) = config.arguments {
             command.push(' ');
             command.push_str(args);
@@ -516,6 +516,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "mutates live Windows Startup folder/registry")]
     fn test_disable_non_windows() {
         #[cfg(not(windows))]
         {
@@ -558,6 +559,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "mutates live Windows Startup folder/registry")]
     fn test_enable_non_windows() {
         #[cfg(not(windows))]
         {

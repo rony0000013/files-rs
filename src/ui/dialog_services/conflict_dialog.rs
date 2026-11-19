@@ -43,6 +43,7 @@ impl ConflictResolution {
 
 /// State for the conflict resolution dialog
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct ConflictDialogState {
     /// Source file path
     pub source_path: String,
@@ -66,22 +67,6 @@ pub struct ConflictDialogState {
     pub chosen_resolution: Option<ConflictResolution>,
 }
 
-impl Default for ConflictDialogState {
-    fn default() -> Self {
-        Self {
-            source_path: String::new(),
-            dest_path: String::new(),
-            source_size: 0,
-            dest_size: 0,
-            source_modified: String::new(),
-            dest_modified: String::new(),
-            source_created: None,
-            dest_created: None,
-            apply_to_all: false,
-            chosen_resolution: None,
-        }
-    }
-}
 
 impl ConflictDialogState {
     /// Create a new conflict dialog state for a source/dest pair

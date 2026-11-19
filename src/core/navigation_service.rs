@@ -1,7 +1,6 @@
 use crate::core::navigation_manager::{NavigationState, PaneFocus};
 use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
-use std::path::PathBuf;
 
 pub struct NavigationService;
 
@@ -10,8 +9,9 @@ impl NavigationService {
         let parent = path
             .as_path()
             .parent()
+            .filter(|p| !p.as_os_str().is_empty())
             .ok_or_else(|| anyhow!("Path has no parent"))?;
-        Ok(FilesPath::new(parent.to_path_buf()))
+        Ok(FilesPath::new(parent))
     }
 
     pub fn get_home_path() -> Result<FilesPath> {
@@ -24,9 +24,17 @@ impl NavigationService {
     }
 
     pub fn navigate_up(state: &mut NavigationState) -> Option<FilesPath> {
-        let current = state.tabs.active_tab().path.clone();
+        let current = match state.active_pane {
+            PaneFocus::Primary => state.tabs.active_tab().path.clone(),
+            PaneFocus::Secondary => state
+                .tabs
+                .active_tab()
+                .secondary_pane_path
+                .clone()
+                .unwrap_or_else(|| state.tabs.active_tab().path.clone()),
+        };
         if let Ok(parent) = Self::get_parent_path(&current) {
-            state.tabs.active_tab_mut().navigate(parent.clone());
+            Self::navigate_to_path(state, parent.clone());
             Some(parent)
         } else {
             None
@@ -35,7 +43,7 @@ impl NavigationService {
 
     pub fn navigate_home(state: &mut NavigationState) -> Option<FilesPath> {
         if let Ok(home) = Self::get_home_path() {
-            state.tabs.active_tab_mut().navigate(home.clone());
+            Self::navigate_to_path(state, home.clone());
             Some(home)
         } else {
             None
@@ -44,40 +52,50 @@ impl NavigationService {
 
     pub fn navigate_back(state: &mut NavigationState) -> Option<FilesPath> {
         let tab = state.tabs.active_tab_mut();
-        tab.navigate_back()
+        match state.active_pane {
+            PaneFocus::Primary => tab.navigate_back(),
+            PaneFocus::Secondary => tab.navigate_back_secondary(),
+        }
     }
 
     pub fn navigate_forward(state: &mut NavigationState) -> Option<FilesPath> {
         let tab = state.tabs.active_tab_mut();
-        tab.navigate_forward()
+        match state.active_pane {
+            PaneFocus::Primary => tab.navigate_forward(),
+            PaneFocus::Secondary => tab.navigate_forward_secondary(),
+        }
     }
 
     pub fn can_go_back(state: &NavigationState) -> bool {
-        state.tabs.active_tab().can_go_back()
+        let tab = state.tabs.active_tab();
+        match state.active_pane {
+            PaneFocus::Primary => tab.can_go_back(),
+            PaneFocus::Secondary => tab.can_go_back_secondary(),
+        }
     }
 
     pub fn can_go_forward(state: &NavigationState) -> bool {
-        state.tabs.active_tab().can_go_forward()
+        let tab = state.tabs.active_tab();
+        match state.active_pane {
+            PaneFocus::Primary => tab.can_go_forward(),
+            PaneFocus::Secondary => tab.can_go_forward_secondary(),
+        }
     }
 
     pub fn back_history(state: &NavigationState) -> Vec<FilesPath> {
-        state
-            .tabs
-            .active_tab()
-            .back_history()
-            .iter()
-            .cloned()
-            .collect()
+        let tab = state.tabs.active_tab();
+        match state.active_pane {
+            PaneFocus::Primary => tab.back_history().iter().cloned().collect(),
+            PaneFocus::Secondary => tab.secondary_history_back.iter().cloned().collect(),
+        }
     }
 
     pub fn forward_history(state: &NavigationState) -> Vec<FilesPath> {
-        state
-            .tabs
-            .active_tab()
-            .forward_history()
-            .iter()
-            .cloned()
-            .collect()
+        let tab = state.tabs.active_tab();
+        match state.active_pane {
+            PaneFocus::Primary => tab.forward_history().iter().cloned().collect(),
+            PaneFocus::Secondary => tab.secondary_history_forward.iter().cloned().collect(),
+        }
     }
 
     pub fn navigate_to_path(state: &mut NavigationState, path: FilesPath) {
@@ -87,10 +105,7 @@ impl NavigationService {
                 state.tabs.active_tab_mut().navigate(path);
             }
             PaneFocus::Secondary => {
-                let index = state.tabs.active_tab_index;
-                if let Some(tab) = state.tabs.tabs.get_mut(index) {
-                    tab.secondary_pane_path = Some(path);
-                }
+                state.tabs.active_tab_mut().navigate_secondary(path);
             }
         }
     }
@@ -99,6 +114,7 @@ impl NavigationService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn make_path(s: &str) -> FilesPath {
         FilesPath::new(s)
@@ -153,6 +169,7 @@ mod tests {
         assert!(result.is_none());
     }
 
+    #[cfg(windows)]
     #[test]
     fn test_navigate_up_clears_forward_history() {
         let mut state = make_state("C:\\0");

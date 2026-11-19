@@ -126,11 +126,10 @@ impl DriveInfo {
 
     pub fn cached_display_label(path: &std::path::Path) -> Option<String> {
         let key = Self::normalize_drive_key(path)?;
-        if let Ok(map) = Self::label_cache().lock() {
-            if let Some(label) = map.get(&key) {
+        if let Ok(map) = Self::label_cache().lock()
+            && let Some(label) = map.get(&key) {
                 return Some(label.clone());
             }
-        }
         Some(key)
     }
     pub fn icon(&self) -> &'static str {
@@ -146,8 +145,8 @@ impl DriveInfo {
 
 #[cfg(windows)]
 pub fn enumerate_drives() -> Vec<DriveInfo> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    
+    
 
     let mut drives = Vec::new();
     let mut buffer: [u16; 256] = [0; 256];
@@ -183,8 +182,8 @@ pub fn enumerate_drives() -> Vec<DriveInfo> {
 
 #[cfg(windows)]
 fn get_drive_info_impl(root: &FilesPath) -> Option<DriveInfo> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    
+    
 
     let root_str = root.as_path().to_string_lossy();
     if !root_str.ends_with('\\') {

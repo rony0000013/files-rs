@@ -2585,7 +2585,6 @@ dependencies = [
  "mime_guess",
  "notify",
  "nucleo",
- "open",
  "pdfium-render",
  "quick-xml",
  "raw-window-handle",
@@ -2595,13 +2594,10 @@ dependencies = [
  "rodio",
  "rusqlite",
  "sentry",
- "sentry-tracing",
  "serde",
  "serde_json",
  "sevenz-rust",
  "smallvec",
- "suppaftp",
- "sys-locale",
  "tempfile",
  "tokio",
  "tracing",
@@ -4317,29 +4313,6 @@ name = "language-tags"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
-
-[[package]]
-name = "lazy-regex"
-version = "3.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0a2cce8a22920a29fdcc8c9170aa5d29edd9fbcf8bea856e24c2cb1c2419f67"
-dependencies = [
- "lazy-regex-proc_macros",
- "once_cell",
- "regex",
-]
-
-[[package]]
-name = "lazy-regex-proc_macros"
-version = "3.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f1e4b1f1d8c71edb4ff2b2150ec4606445fd2ddf67ddc097655daf59286baa6"
-dependencies = [
- "proc-macro2",
- "quote",
- "regex",
- "syn 3.0.9",
-]
 
 [[package]]
 name = "lazy_static"
@@ -7561,21 +7534,6 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
-
-[[package]]
-name = "suppaftp"
-version = "12.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b58fcf921745cca6f0127c9f822069947da8c6dbeff52e9004750bcc448171f"
-dependencies = [
- "async-trait",
- "chrono",
- "lazy-regex",
- "log",
- "pin-project",
- "thiserror 2.0.21",
- "tokio",
-]
 
 [[package]]
 name = "sval"

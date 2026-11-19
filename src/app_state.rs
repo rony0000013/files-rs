@@ -1,16 +1,12 @@
-use crate::config::config::{SortBy, ViewMode};
 use crate::config::settings_model::SettingsModel;
-use crate::core::navigation_manager::{NavigationState, PaneLayout};
 use crate::core::path_util::FilesPath;
 use crate::domain::git_service::GitService;
-use crate::domain::metadata::FileItem;
 use crate::ui::components::dialogs::{DialogType, SettingsTab};
 use crate::ui::components::navigation_bar::NavigationBarState;
 use crate::ui::components::sidebar_state::{SidebarItemId, SidebarState};
 use crate::ui::components::splash_screen::SplashState;
 use crate::ui::components::status_bar::StatusBarState;
-use crate::ui::constants::UiConstants;
-use crate::ui::views::main_view::{ColumnResizeState, ColumnWidths, FileItems, MainViewState};
+use crate::ui::views::main_view::{ColumnResizeState, FileItems, MainViewState};
 use gpui::*;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -18,8 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::core::undo_redo::UndoRedoManager;
 use crate::platform::windows::media_player::MfPlayer;
-use crate::platform::windows::thumbnail_service::{ThumbnailService, ThumbnailSize};
-use crate::ui::components::clipboard_manager::{ClipboardItem, ClipboardOperation, ClipboardState};
+use crate::platform::windows::thumbnail_service::ThumbnailService;
+use crate::ui::components::clipboard_manager::ClipboardState;
 
 /// Directory for cached icon PNG files
 pub fn icons_cache_dir() -> std::path::PathBuf {
@@ -72,12 +68,11 @@ pub fn cached_icon_disk_stats() -> (usize, u64) {
     let mut total_bytes = 0u64;
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for entry in rd.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file() {
                     count += 1;
                     total_bytes = total_bytes.saturating_add(meta.len());
                 }
-            }
         }
     }
     (count, total_bytes)
@@ -95,14 +90,13 @@ pub fn prune_disk_thumbnail_cache(max_files: usize) {
         if p.extension().and_then(|e| e.to_str()) != Some("png") {
             continue;
         }
-        if let Ok(meta) = entry.metadata() {
-            if meta.is_file() {
+        if let Ok(meta) = entry.metadata()
+            && meta.is_file() {
                 let mtime = meta
                     .modified()
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                 entries.push((p, mtime));
             }
-        }
     }
     if entries.len() <= max_files {
         return;
@@ -164,8 +158,11 @@ pub struct AppState {
     pub status_center: crate::ui::components::status_center::StatusCenterState,
     pub compact_overlay: crate::ui::components::compact_overlay::CompactOverlayState,
     pub progress_engine: Arc<crate::core::progress::ProgressEngine>,
+    pub db: Arc<crate::core::database::Database>,
     pub tag_service: Arc<crate::core::tag_service::TagService>,
     pub git_service: Arc<GitService>,
+    /// Cached `(loading, loaded_at, tag_counts)` so Settings/Home render never runs SQLite per frame.
+    pub cached_tag_counts: Arc<Mutex<(bool, Option<std::time::Instant>, HashMap<String, i64>)>>,
     pub clipboard: ClipboardState,
     pub active_dialog: Option<DialogType>,
     pub active_settings_tab: SettingsTab,
@@ -195,8 +192,12 @@ pub struct AppState {
     pub tab_drag: TabDragState,
     /// Focus handle for the main content area (for keyboard events)
     pub main_focus: Option<gpui::FocusHandle>,
+    /// Persistent focus handle for the breadcrumb sibling dropdown
+    pub breadcrumb_focus: Option<gpui::FocusHandle>,
     /// Deferred request to focus `main_focus` on the next render frame (e.g. starting rename from menu)
     pub pending_focus_main: bool,
+    /// Deferred request to toggle OS window fullscreen on next render frame
+    pub pending_toggle_fullscreen: bool,
     /// Whether the window is currently maximized
     pub is_maximized: bool,
     /// Ultra-fast thumbnail cache with hash-based invalidation
@@ -236,12 +237,12 @@ impl AppState {
     ) -> Self {
         let config = settings.read(cx);
         let thumb_limit = (config.config().experimental.thumbnail_cache_size_limit as usize)
-            .clamp(512, 50_000);
-        let default_view_mode = config.config().view.default_view_mode.clone();
+            .clamp(512, 4_096);
+        let default_view_mode = config.config().view.default_view_mode;
         let sort_prio = config.config().view.sort_priority.as_str();
         let folders_first = sort_prio == "folders_first";
         let files_first = sort_prio == "files_first";
-        let mut main_view = MainViewState::new(root.clone(), default_view_mode.clone());
+        let mut main_view = MainViewState::new(root.clone(), default_view_mode);
         main_view.sort.folders_first = folders_first;
         main_view.sort.files_first = files_first;
         let mut secondary_view = MainViewState::new(root.clone(), default_view_mode);
@@ -265,8 +266,10 @@ impl AppState {
             status_center: crate::ui::components::status_center::StatusCenterState::new(),
             compact_overlay: crate::ui::components::compact_overlay::CompactOverlayState::new(),
             progress_engine,
-            tag_service: Arc::new(crate::core::tag_service::TagService::new(db)),
+            tag_service: Arc::new(crate::core::tag_service::TagService::new(db.clone())),
+            db,
             git_service: Arc::new(GitService),
+            cached_tag_counts: Arc::new(Mutex::new((false, None, HashMap::new()))),
             clipboard: ClipboardState::default(),
             active_dialog: None,
             active_settings_tab: SettingsTab::General,
@@ -276,7 +279,7 @@ impl AppState {
                 .config()
                 .action_bindings
                 .clone()
-                .unwrap_or_else(crate::core::action_registry::ActionRegistry::new),
+                .unwrap_or_default(),
             show_shortcut_overlay: false,
             splash_state: SplashState::new(),
             session_service: {
@@ -295,7 +298,9 @@ impl AppState {
             undo_redo: UndoRedoManager::new(),
             tab_drag: TabDragState::default(),
             main_focus: None,
+            breadcrumb_focus: None,
             pending_focus_main: false,
+            pending_toggle_fullscreen: false,
             is_maximized: false,
             thumbnail_cache: crate::domain::thumbnail_cache::ThumbnailCache::with_capacity(
                 thumb_limit,

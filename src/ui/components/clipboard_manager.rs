@@ -34,8 +34,10 @@ impl ClipboardItem {
 
 /// Represents the state of the clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub enum ClipboardState {
     /// Clipboard is empty.
+    #[default]
     Empty,
     /// Clipboard contains items from a cut operation.
     Cut(Vec<ClipboardItem>),
@@ -43,11 +45,6 @@ pub enum ClipboardState {
     Copy(Vec<ClipboardItem>),
 }
 
-impl Default for ClipboardState {
-    fn default() -> Self {
-        Self::Empty
-    }
-}
 
 /// Configuration for the clipboard manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,7 +387,7 @@ mod tests {
 
         // Age should be at least 0 (may be slightly more due to time)
         let age = manager.age().unwrap();
-        assert!(age.as_secs() == 0 || age.as_millis() >= 0);
+        assert_eq!(age.as_secs(), 0);
     }
 
     #[test]

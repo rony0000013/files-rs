@@ -36,10 +36,15 @@ impl MainView {
                 })
                 .collect();
 
+        let filtered_orig_indices: Vec<usize> =
+            filtered_items.iter().map(|(idx, _)| *idx).collect();
         let total_count = state.recycle_bin_items.len();
         let total_bytes: u64 = state.recycle_bin_items.iter().map(|i| i.size).sum();
         let selected_count = state.selected_indices.len();
-        let all_selected = total_count > 0 && selected_count == total_count;
+        let all_selected = !filtered_orig_indices.is_empty()
+            && filtered_orig_indices
+                .iter()
+                .all(|idx| state.selected_indices.contains(idx));
 
         let v_empty = view.clone();
         let v_restore_all = view.clone();
@@ -370,12 +375,21 @@ impl MainView {
                     .justify_center()
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let visible_indices = filtered_orig_indices.clone();
                         v_toggle_all.update(cx, |this, cx| {
-                            let len = this.state.main_view.recycle_bin_items.len();
-                            if this.state.main_view.selected_indices.len() == len {
-                                this.state.main_view.selected_indices.clear();
+                            let all_vis_selected = !visible_indices.is_empty()
+                                && visible_indices
+                                    .iter()
+                                    .all(|idx| this.state.main_view.selected_indices.contains(idx));
+                            if all_vis_selected {
+                                for idx in visible_indices {
+                                    this.state.main_view.selected_indices.remove(&idx);
+                                }
                             } else {
-                                this.state.main_view.selected_indices = (0..len).collect();
+                                this.state
+                                    .main_view
+                                    .selected_indices
+                                    .extend(visible_indices);
                             }
                             cx.notify();
                         });

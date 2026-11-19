@@ -91,11 +91,9 @@ impl KeyCombination {
     /// Returns `true` if the trigger is a mouse button, click gesture, or scroll wheel action.
     pub fn is_mouse(&self) -> bool {
         matches!(
-            self.key.to_ascii_lowercase().as_str(),
+            Self::canonical_key_name(&self.key).as_str(),
             "mouse4"
                 | "mouse5"
-                | "xbutton1"
-                | "xbutton2"
                 | "middleclick"
                 | "middleclicktab"
                 | "doubleclick"
@@ -131,7 +129,7 @@ impl KeyCombination {
             "slash" | "/" | "oem2" => "/".to_string(),
             "xbutton1" | "mouse4" | "browserback" | "goback" => "mouse4".to_string(),
             "xbutton2" | "mouse5" | "browserforward" | "goforward" => "mouse5".to_string(),
-            "middleclick" | "mousemiddle" | " mouse3" | "mouse3" => "middleclick".to_string(),
+            "middleclick" | "mousemiddle" | "mouse3" => "middleclick".to_string(),
             "middleclicktab" => "middleclicktab".to_string(),
             "doubleclick" | "dblclick" => "doubleclick".to_string(),
             "doubleclickblank" | "doubleclickempty" => "doubleclickblank".to_string(),
@@ -242,6 +240,7 @@ impl KeyCombination {
                     let canon = Self::canonical_key_name(p);
                     // Preserve uppercase F-keys like "F2", "F5", "Escape", "Delete" for backward compatibility
                     let normalized = if canon.starts_with('f')
+                        && canon.len() > 1
                         && canon.len() <= 3
                         && canon[1..].chars().all(|c| c.is_ascii_digit())
                     {
@@ -907,7 +906,7 @@ impl ActionKind {
         Self::CloseActivePane => "\u{E8BB}",
         Self::CompressToZip | Self::CompressTo7z | Self::CompressToTar => "\u{E8F4}",
         Self::CreateShortcut => "\u{E8C8}",
-        Self::DuplicateItem | Self::Copy => "\u{E8C8}",
+        Self::DuplicateItem => "\u{E8C8}",
         Self::ExtractHere | Self::ExtractToFolder => "\u{E8F4}",
         Self::FilterItems => "\u{E71C}",
         Self::FindInPage => "\u{E721}",
@@ -936,7 +935,7 @@ impl ActionKind {
             | Self::SplitHorizontal
             | Self::SwitchPaneFocus
             | Self::DualHorizontal
-            | Self::DualVertical => "😀",
+            | Self::DualVertical => "\u{F57C}",
             Self::Copy | Self::CopyItemPath | Self::CopyItemPathWithQuotes => "\u{E8C8}",
             Self::Cut => "\u{E8C6}",
             Self::Paste | Self::PasteAsShortcut => "\u{E77F}",
@@ -1252,11 +1251,10 @@ impl ActionRegistry {
             self.reverse.remove(old_key);
         }
         let conflict = self.find_conflict(&key, Some(action));
-        if let Some(old_action) = conflict {
-            if let Some(prev_k) = self.bindings.remove(&old_action) {
+        if let Some(old_action) = conflict
+            && let Some(prev_k) = self.bindings.remove(&old_action) {
                 self.reverse.remove(&prev_k);
             }
-        }
         if let Some(old_action) = self.reverse.remove(&key) {
             self.bindings.remove(&old_action);
         }
@@ -1271,6 +1269,9 @@ impl ActionRegistry {
         if let Some(old_key) = self.bindings.remove(&action) {
             self.reverse.remove(&old_key);
         }
+        // Keep an explicit empty binding marker so rebuild_cache does not
+        // resurrect defaults that the user intentionally unbound.
+        self.bindings.insert(action, KeyCombination::new(""));
     }
 
     /// Reset a single action back to its factory-default binding.
@@ -1336,10 +1337,17 @@ impl ActionRegistry {
     /// Rebuild the reverse cache (call after deserialization) and backfill any newly added default actions.
     pub fn rebuild_cache(&mut self) {
         let defaults = default_bindings();
+        let mut reverse = Self::build_reverse(&self.bindings);
         for (act, def_key) in defaults {
-            self.bindings.entry(act).or_insert(def_key);
+            if !self.bindings.contains_key(&act)
+                && !def_key.is_empty()
+                && !reverse.contains_key(&def_key)
+            {
+                reverse.insert(def_key.clone(), act);
+                self.bindings.insert(act, def_key);
+            }
         }
-        self.reverse = Self::build_reverse(&self.bindings);
+        self.reverse = reverse;
     }
 }
 
@@ -1665,9 +1673,14 @@ pub fn default_bindings() -> HashMap<ActionKind, KeyCombination> {
 /// Parse a GPUI `Keystroke` into our `KeyCombination`.
 pub fn from_gpui_keystroke(keystroke: &gpui::Keystroke) -> KeyCombination {
     let key = keystroke.key.as_str().to_lowercase();
+    let ctrl = if cfg!(target_os = "macos") {
+        keystroke.modifiers.control || keystroke.modifiers.platform
+    } else {
+        keystroke.modifiers.control
+    };
     KeyCombination {
         key,
-        ctrl: keystroke.modifiers.control,
+        ctrl,
         alt: keystroke.modifiers.alt,
         shift: keystroke.modifiers.shift,
     }

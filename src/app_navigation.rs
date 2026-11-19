@@ -4,15 +4,189 @@ use crate::core::navigation_manager::PaneFocus;
 use crate::core::navigation_service::NavigationService;
 use crate::core::path_util::FilesPath;
 use crate::domain::git_service::GitService;
-use crate::storage::storage::{FileType, StorageService};
+use crate::storage::storage::FileType;
 use crate::ui::components::dialogs::DialogType;
 use gpui::*;
-use std::sync::Arc;
 
-#[cfg(windows)]
 use crate::platform::windows::recycle_bin_service::RecycleBinService;
 
+type EnrichedMetadataRow = (
+    usize,
+    FilesPath,
+    u64,
+    Option<std::time::SystemTime>,
+    Option<std::time::SystemTime>,
+    bool,
+    bool,
+);
+
+fn apply_enriched_batch_to_view(
+    view: &mut crate::ui::views::main_view::MainViewState,
+    file_items: &Entity<crate::ui::views::main_view::FileItems>,
+    target_dir: &FilesPath,
+    enriched: Vec<EnrichedMetadataRow>,
+    cx: &mut Context<AppWindow>,
+) {
+    if view.primary_path != *target_dir {
+        return;
+    }
+    let is_tree = matches!(view.view_mode, ViewMode::Tree);
+    let mut fallback_pos: Option<std::collections::HashMap<FilesPath, usize>> = None;
+
+    for (idx, p_match, size, modified, created, is_hidden, is_system) in enriched {
+        if let Some(top_it) = view.tree_top_items.get_mut(idx)
+            && top_it.path == p_match {
+                top_it.size = size;
+                top_it.modified = modified;
+                top_it.created = created;
+                top_it.is_hidden = is_hidden;
+                top_it.is_system = is_system;
+            }
+        if is_tree {
+            continue;
+        }
+        if let Some(item) = view.items.get_mut(idx)
+            && item.path == p_match {
+                item.size = size;
+                item.modified = modified;
+                item.created = created;
+                item.is_hidden = is_hidden;
+                item.is_system = is_system;
+                continue;
+            }
+        let pos_map = fallback_pos.get_or_insert_with(|| {
+            view.items
+                .iter()
+                .enumerate()
+                .map(|(i, it)| (it.path.clone(), i))
+                .collect()
+        });
+        if let Some(&mapped_idx) = pos_map.get(&p_match)
+            && let Some(item) = view.items.get_mut(mapped_idx) {
+                item.size = size;
+                item.modified = modified;
+                item.created = created;
+                item.is_hidden = is_hidden;
+                item.is_system = is_system;
+            }
+    }
+
+    if is_tree {
+        view.rebuild_tree_items();
+    } else {
+        view.bump_items_revision();
+    }
+    let updated_items = view.items.clone();
+    file_items.update(cx, |m, _| {
+        m.items = updated_items;
+    });
+}
+
 impl AppWindow {
+    /// Asynchronously populate Miller-column caches (Column 1 & Column 3) off the UI thread.
+    pub fn schedule_columns_caches_refresh(&mut self, cx: &mut Context<Self>) {
+        self.schedule_columns_caches_for_pane(false, cx);
+        if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+            self.schedule_columns_caches_for_pane(true, cx);
+        }
+    }
+
+    fn schedule_columns_caches_for_pane(&mut self, is_secondary: bool, cx: &mut Context<Self>) {
+        let (
+            primary_path,
+            parent,
+            sel_folder,
+            need_col1,
+            need_col3,
+            show_dot,
+            show_hidden,
+        ) = {
+            let view = if is_secondary {
+                &mut self.state.secondary_view
+            } else {
+                &mut self.state.main_view
+            };
+            if !matches!(view.view_mode, ViewMode::Columns) {
+                return;
+            }
+            let parent = view.primary_path.parent();
+            let sel_folder = view.selected_columns_folder();
+            let need_col1 = view.col1_siblings_for != parent;
+            let need_col3 = view.col3_children_for != sel_folder;
+            if !need_col1 && !need_col3 {
+                return;
+            }
+            // Mark keys as claimed immediately so subsequent render frames do not re-spawn.
+            view.col1_siblings_for = parent.clone();
+            view.col3_children_for = sel_folder.clone();
+            (
+                view.primary_path.clone(),
+                parent,
+                sel_folder,
+                need_col1,
+                need_col3,
+                view.show_dot_files,
+                view.show_hidden_files,
+            )
+        };
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let snap_primary = primary_path.clone();
+        let snap_sel = sel_folder.clone();
+        cx.foreground_executor()
+            .spawn(async move {
+                let (col1, col3) = async_cx
+                    .background_executor()
+                    .spawn(async move {
+                        let c1 = if need_col1 {
+                            Some(
+                                crate::ui::views::main_view::MainViewState::compute_col1_siblings(
+                                    &primary_path,
+                                    parent.as_ref(),
+                                    show_dot,
+                                    show_hidden,
+                                ),
+                            )
+                        } else {
+                            None
+                        };
+                        let c3 = if need_col3 {
+                            Some(
+                                crate::ui::views::main_view::MainViewState::compute_col3_children(
+                                    sel_folder.as_ref(),
+                                    show_dot,
+                                    show_hidden,
+                                ),
+                            )
+                        } else {
+                            None
+                        };
+                        (c1, c3)
+                    })
+                    .await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    let view = if is_secondary {
+                        &mut this.state.secondary_view
+                    } else {
+                        &mut this.state.main_view
+                    };
+                    if let Some(c1) = col1
+                        && view.primary_path == snap_primary {
+                            view.col1_siblings = c1;
+                        }
+                    if let Some(c3) = col3
+                        && view.primary_path == snap_primary
+                            && view.selected_columns_folder() == snap_sel
+                        {
+                            view.col3_children = c3;
+                        }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
     /// Navigate the currently active pane (Primary or Secondary in Dual-Pane mode).
     pub fn navigate(&mut self, path: FilesPath, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
@@ -38,12 +212,8 @@ impl AppWindow {
 
         let same_path_refresh = path == current_pane_path;
 
-        // Same-path refresh (file-watcher events): keep in-flight pipelines alive.
-        // Directory change: reset the cancellation guard for that pane and reset scroll/selection.
         let cancel_token = if is_secondary {
-            if same_path_refresh {
-                self.state.nav_cancel_guard_secondary.token()
-            } else {
+            if !same_path_refresh {
                 self.state.secondary_view.selected_indices.clear();
                 self.state.secondary_view.selection_anchor_index = None;
                 self.state.secondary_view.last_clicked_index = None;
@@ -56,32 +226,33 @@ impl AppWindow {
                     .borrow()
                     .base_handle
                     .set_offset(point(px(0.0), px(0.0)));
-                self.state.nav_cancel_guard_secondary.reset()
             }
-        } else if same_path_refresh {
-            self.state.nav_cancel_guard.token()
+            self.state.nav_cancel_guard_secondary.reset()
         } else {
-            self.state.main_view.selected_indices.clear();
-            self.state.main_view.selection_anchor_index = None;
-            self.state.main_view.last_clicked_index = None;
-            self.state.main_view.renaming_index = None;
-            self.state.main_view.bouncy_scroll.set_immediate_offset(0.0);
-            self.state.main_view.side_pane_bouncy_scroll.set_immediate_offset(0.0);
-            self.state.main_view.side_pane_scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-            self.state
-                .main_view
-                .uniform_list_scroll_handle
-                .0
-                .borrow()
-                .base_handle
-                .set_offset(point(px(0.0), px(0.0)));
+            if !same_path_refresh {
+                self.state.main_view.selected_indices.clear();
+                self.state.main_view.selection_anchor_index = None;
+                self.state.main_view.last_clicked_index = None;
+                self.state.main_view.renaming_index = None;
+                self.state.main_view.bouncy_scroll.set_immediate_offset(0.0);
+                self.state.main_view.side_pane_bouncy_scroll.set_immediate_offset(0.0);
+                self.state.main_view.side_pane_scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                self.state
+                    .main_view
+                    .uniform_list_scroll_handle
+                    .0
+                    .borrow()
+                    .base_handle
+                    .set_offset(point(px(0.0), px(0.0)));
+            }
             self.state.nav_cancel_guard.reset()
         };
 
         let path_str = path.to_string_lossy().into_owned();
         let is_home = path_str.is_empty() || path_str == "Home";
-        let is_recycle_bin =
-            path_str == "shell:RecycleBinFolder" || path_str.contains("RecycleBin");
+        let is_recycle_bin = path_str == "shell:RecycleBinFolder"
+            || path_str.eq_ignore_ascii_case("RecycleBin")
+            || path_str.eq_ignore_ascii_case("Recycle Bin");
         let resolved_target = if is_home {
             crate::ui::views::main_view::ViewTarget::Home
         } else if is_recycle_bin {
@@ -152,7 +323,6 @@ impl AppWindow {
         let prefs = settings_model.config().get_folder_preferences(&path);
         let app_prefs = settings_model.config().preferences.clone();
         let calc_folder_sizes = settings_model.config().view.calculate_folder_sizes;
-        drop(settings_model);
 
         {
             let target_view = if is_secondary {
@@ -163,12 +333,12 @@ impl AppWindow {
 
             target_view.view_lock_enabled = has_custom_prefs;
             if has_custom_prefs {
-                target_view.view_mode = prefs.view_mode.clone();
+                target_view.view_mode = prefs.view_mode;
                 target_view.zoom_level = prefs.zoom_level;
             } else {
-                target_view.view_mode = active_tab.view_mode.clone();
+                target_view.view_mode = active_tab.view_mode;
                 target_view.zoom_level =
-                    active_tab.get_zoom_for_view(active_tab.view_mode.clone());
+                    active_tab.get_zoom_for_view(active_tab.view_mode);
             }
 
             if !same_path_refresh {
@@ -203,6 +373,7 @@ impl AppWindow {
                     self.state.main_view.selected_indices.clear();
                     let rb_weak = cx.weak_entity();
                     let mut rb_cx = cx.to_async();
+                    let rb_token = cancel_token.clone();
                     let bg = cx.background_executor().spawn(async move {
                         let service = RecycleBinService::new();
                         service.list_contents_sync().unwrap_or_default()
@@ -210,10 +381,18 @@ impl AppWindow {
                     cx.foreground_executor()
                         .spawn(async move {
                             let items = bg.await;
+                            if rb_token.is_cancelled() {
+                                return;
+                            }
                             rb_weak
                                 .update(&mut rb_cx, |this, cx| {
-                                    this.state.main_view.recycle_bin_items = items;
-                                    cx.notify();
+                                    if matches!(
+                                        this.state.main_view.target,
+                                        crate::ui::views::main_view::ViewTarget::RecycleBin
+                                    ) {
+                                        this.state.main_view.recycle_bin_items = items;
+                                        cx.notify();
+                                    }
                                 })
                                 .ok();
                         })
@@ -228,6 +407,36 @@ impl AppWindow {
             self.refresh_home_tags_cache(cx);
             self.state.secondary_view.home_tags_cache =
                 self.state.main_view.home_tags_cache.clone();
+        } else if is_recycle_bin {
+            self.state.secondary_view.target =
+                crate::ui::views::main_view::ViewTarget::RecycleBin;
+            self.state.secondary_view.selected_indices.clear();
+            let rb_weak = cx.weak_entity();
+            let mut rb_cx = cx.to_async();
+            let rb_token = cancel_token.clone();
+            let bg = cx.background_executor().spawn(async move {
+                let service = RecycleBinService::new();
+                service.list_contents_sync().unwrap_or_default()
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    let items = bg.await;
+                    if rb_token.is_cancelled() {
+                        return;
+                    }
+                    rb_weak
+                        .update(&mut rb_cx, |this, cx| {
+                            if matches!(
+                                this.state.secondary_view.target,
+                                crate::ui::views::main_view::ViewTarget::RecycleBin
+                            ) {
+                                this.state.secondary_view.recycle_bin_items = items;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                })
+                .detach();
         } else {
             self.state.secondary_view.target =
                 crate::ui::views::main_view::ViewTarget::Directory(path.clone());
@@ -276,9 +485,10 @@ impl AppWindow {
                 // PHASE 1: Fast initial listing (uses entry.file_type() — no stat)
                 // =================================================================
                 let token_p1 = cancel_token.clone();
-                let (fast_items, desktop_ini_opt): (
+                let (fast_items, desktop_ini_opt, read_err): (
                     Vec<crate::domain::metadata::FileItem>,
                     Option<crate::storage::desktop_ini::DesktopIni>,
+                    Option<String>,
                 ) = async_cx
                     .background_executor()
                     .spawn({
@@ -286,56 +496,81 @@ impl AppWindow {
                         let v_arch = virtual_archive_target.clone();
                         async move {
                             if let Some((arch_path, inner_dir)) = v_arch {
-                                let v_items = crate::storage::archive_service::ArchiveService::list_virtual_directory(
+                                match crate::storage::archive_service::ArchiveService::list_virtual_directory(
                                     &arch_path,
                                     &inner_dir,
-                                )
-                                .unwrap_or_default();
-                                return (v_items, None);
+                                ) {
+                                    Ok(v_items) => return (v_items, None, None),
+                                    Err(e) => return (Vec::new(), None, Some(e.to_string())),
+                                }
                             }
                             let mut items = Vec::new();
-                            if let Ok(rd) = std::fs::read_dir(p.as_path()) {
-                                for entry in rd.filter_map(|e| e.ok()) {
-                                    if token_p1.is_cancelled() {
-                                        break;
+                            let mut read_err = None;
+                            match std::fs::read_dir(p.as_path()) {
+                                Ok(rd) => {
+                                    for entry in rd.filter_map(|e| e.ok()) {
+                                        if token_p1.is_cancelled() {
+                                            break;
+                                        }
+                                        let path = FilesPath::new(entry.path());
+                                        let name = entry.file_name().to_string_lossy().into_owned();
+                                        let file_type = entry
+                                            .file_type()
+                                            .map(|t| {
+                                                if t.is_symlink() {
+                                                    FileType::Symlink
+                                                } else if t.is_dir() {
+                                                    FileType::Directory
+                                                } else {
+                                                    FileType::File
+                                                }
+                                            })
+                                            .unwrap_or(FileType::File);
+                                        let size = if matches!(file_type, FileType::Directory) {
+                                            crate::storage::folder_size::peek_cached_size(path.as_path())
+                                                .unwrap_or(0)
+                                        } else {
+                                            0
+                                        };
+                                        let is_hidden = name.starts_with('.');
+                                        items.push(crate::domain::metadata::FileItem {
+                                            name,
+                                            path,
+                                            file_type,
+                                            size,
+                                            is_hidden,
+                                            is_system: false,
+                                            modified: None,
+                                            created: None,
+                                            tags: Vec::new(),
+                                        });
                                     }
-                                    let path = FilesPath::new(entry.path());
-                                    let name = entry.file_name().to_string_lossy().into_owned();
-                                    let file_type = entry
-                                        .file_type()
-                                        .map(|t| {
-                                            if t.is_dir() {
-                                                FileType::Directory
-                                            } else {
-                                                FileType::File
-                                            }
-                                        })
-                                        .unwrap_or(FileType::File);
-                                    let size = if matches!(file_type, FileType::Directory) {
-                                        crate::storage::folder_size::peek_cached_size(path.as_path())
-                                            .unwrap_or(0)
-                                    } else {
-                                        0
-                                    };
-                                    let is_hidden = name.starts_with('.');
-                                    items.push(crate::domain::metadata::FileItem {
-                                        name,
-                                        path,
-                                        file_type,
-                                        size,
-                                        is_hidden,
-                                        is_system: false,
-                                        modified: None,
-                                        created: None,
-                                        tags: Vec::new(),
-                                    });
+                                }
+                                Err(e) => {
+                                    read_err = Some(format!(
+                                        "Could not read {}: {}",
+                                        p.as_path().display(),
+                                        e
+                                    ));
                                 }
                             }
                             let ini = crate::storage::desktop_ini::DesktopIni::load(p.as_path());
-                            (items, ini)
+                            (items, ini, read_err)
                         }
                     })
                     .await;
+
+                if let Some(err) = read_err {
+                    tracing::warn!("{}", err);
+                    let mut err_cx = async_cx.clone();
+                    let _ = this_weak.update(&mut err_cx, |this, cx| {
+                        this.push_toast(
+                            err,
+                            crate::ui::components::status_center::ToastSeverity::Warning,
+                            cx,
+                        );
+                    });
+                }
 
                 if cancel_token.is_cancelled() {
                     return;
@@ -439,14 +674,8 @@ impl AppWindow {
                         let enriched = async_cx
                             .background_executor()
                             .spawn(async move {
-                                let mut results: Vec<(
-                                    usize,
-                                    u64,
-                                    Option<std::time::SystemTime>,
-                                    Option<std::time::SystemTime>,
-                                    bool,
-                                    bool,
-                                )> = Vec::with_capacity(chunk.len());
+                                let mut results: Vec<EnrichedMetadataRow> =
+                                    Vec::with_capacity(chunk.len());
                                 for (idx, path) in &chunk {
                                     if token_p2.is_cancelled() {
                                         break;
@@ -464,21 +693,23 @@ impl AppWindow {
                                             .file_name()
                                             .map(|n| n.to_string_lossy().starts_with('.'))
                                             .unwrap_or(false);
-                                        let mut is_system = false;
                                         #[cfg(windows)]
-                                        {
+                                        let is_system = {
                                             use std::os::windows::fs::MetadataExt;
                                             let attrs = meta.file_attributes();
                                             is_hidden = is_hidden
                                                 || (attrs
                                                     & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0)
                                                     != 0;
-                                            is_system = (attrs
+                                            (attrs
                                                 & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
-                                                != 0;
-                                        }
+                                                != 0
+                                        };
+                                        #[cfg(not(windows))]
+                                        let is_system = false;
                                         results.push((
                                             *idx,
+                                            path.clone(),
                                             size,
                                             modified,
                                             created,
@@ -500,71 +731,23 @@ impl AppWindow {
                             this_weak
                                 .update(&mut async_cx, |this, cx| {
                                     if is_secondary {
-                                        if this.state.secondary_view.primary_path != target_dir {
-                                            return;
-                                        }
-                                        for (idx, size, modified, created, is_hidden, is_system) in
-                                            enriched
-                                        {
-                                            let path_match = this.state.secondary_view.tree_top_items.get_mut(idx).map(|top_it| {
-                                                top_it.size = size;
-                                                top_it.modified = modified;
-                                                top_it.created = created;
-                                                top_it.is_hidden = is_hidden;
-                                                top_it.is_system = is_system;
-                                                top_it.path.clone()
-                                            });
-                                            if let Some(p_match) = path_match {
-                                                if let Some(item) = this.state.secondary_view.items.iter_mut().find(|it| it.path == p_match) {
-                                                    item.size = size;
-                                                    item.modified = modified;
-                                                    item.created = created;
-                                                    item.is_hidden = is_hidden;
-                                                    item.is_system = is_system;
-                                                }
-                                            }
-                                        }
-                                        if matches!(this.state.secondary_view.view_mode, crate::config::config::ViewMode::Tree) {
-                                            this.state.secondary_view.rebuild_tree_items();
-                                        } else {
-                                            this.state.secondary_view.bump_items_revision();
-                                        }
-                                        this.state.secondary_file_items.update(cx, |m, _| {
-                                            m.items = this.state.secondary_view.items.clone();
-                                        });
+                                        let fi = this.state.secondary_file_items.clone();
+                                        apply_enriched_batch_to_view(
+                                            &mut this.state.secondary_view,
+                                            &fi,
+                                            &target_dir,
+                                            enriched,
+                                            cx,
+                                        );
                                     } else {
-                                        if this.state.main_view.primary_path != target_dir {
-                                            return;
-                                        }
-                                        for (idx, size, modified, created, is_hidden, is_system) in
-                                            enriched
-                                        {
-                                            let path_match = this.state.main_view.tree_top_items.get_mut(idx).map(|top_it| {
-                                                top_it.size = size;
-                                                top_it.modified = modified;
-                                                top_it.created = created;
-                                                top_it.is_hidden = is_hidden;
-                                                top_it.is_system = is_system;
-                                                top_it.path.clone()
-                                            });
-                                            if let Some(p_match) = path_match {
-                                                if let Some(item) = this.state.main_view.items.iter_mut().find(|it| it.path == p_match) {
-                                                    item.size = size;
-                                                    item.modified = modified;
-                                                    item.created = created;
-                                                    item.is_hidden = is_hidden;
-                                                    item.is_system = is_system;
-                                                }
-                                            }
-                                        }
-                                        if matches!(this.state.main_view.view_mode, crate::config::config::ViewMode::Tree) {
-                                            this.state.main_view.rebuild_tree_items();
-                                        } else {
-                                            this.state.main_view.bump_items_revision();
-                                        }
-                                        this.state.file_items.update(cx, |m, _| {
-                                            m.items = this.state.main_view.items.clone();
-                                        });
+                                        let fi = this.state.file_items.clone();
+                                        apply_enriched_batch_to_view(
+                                            &mut this.state.main_view,
+                                            &fi,
+                                            &target_dir,
+                                            enriched,
+                                            cx,
+                                        );
                                     }
                                     cx.notify();
                                 })
@@ -584,6 +767,7 @@ impl AppWindow {
                     let token_outer = cancel_token.clone();
                     let fg = git_cx.foreground_executor().clone();
                     let bg = git_cx.background_executor().clone();
+                    let git_path_apply = path_clone.clone();
                     fg.spawn(async move {
                         let (branch, git_statuses) = bg
                             .spawn(async move {
@@ -608,15 +792,20 @@ impl AppWindow {
                                     this.state.status_bar.show_git_actions = branch.is_some();
                                     this.state.status_bar.git_branch = branch;
                                 }
-                                if !git_statuses.is_empty() {
-                                    this.state
-                                        .main_view
-                                        .git_status_cache
-                                        .extend(git_statuses.clone());
-                                    this.state
-                                        .secondary_view
-                                        .git_status_cache
-                                        .extend(git_statuses);
+                                let dir_prefix = git_path_apply.as_path();
+                                for cache in [
+                                    &mut this.state.main_view.git_status_cache,
+                                    &mut this.state.secondary_view.git_status_cache,
+                                ] {
+                                    cache.retain(|k, _| !k.as_path().starts_with(dir_prefix));
+                                    if cache.len() > 8192 {
+                                        cache.clear();
+                                    }
+                                    if !git_statuses.is_empty() {
+                                        cache.extend(
+                                            git_statuses.iter().map(|(k, v)| (k.clone(), *v)),
+                                        );
+                                    }
                                 }
                                 cx.notify();
                             })
@@ -690,11 +879,10 @@ impl AppWindow {
                                         return;
                                     }
                                     for (idx, fp, sz) in computed {
-                                        if let Some(it) = view.items.get_mut(idx) {
-                                            if it.path == fp {
+                                        if let Some(it) = view.items.get_mut(idx)
+                                            && it.path == fp {
                                                 it.size = sz;
                                             }
-                                        }
                                     }
                                     view.bump_items_revision();
                                     cx.notify();
@@ -742,8 +930,9 @@ impl AppWindow {
 
     pub fn navigate_back(&mut self, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
+        let is_dual = self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual;
         let maybe_path = self.state.navigation.update(cx, |nav, _cx| {
-            if pane_focus == PaneFocus::Secondary {
+            if is_dual && pane_focus == PaneFocus::Secondary {
                 nav.tabs.active_tab_mut().navigate_back_secondary()
             } else {
                 nav.tabs.active_tab_mut().navigate_back()
@@ -756,8 +945,9 @@ impl AppWindow {
 
     pub fn navigate_forward(&mut self, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
+        let is_dual = self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual;
         let maybe_path = self.state.navigation.update(cx, |nav, _cx| {
-            if pane_focus == PaneFocus::Secondary {
+            if is_dual && pane_focus == PaneFocus::Secondary {
                 nav.tabs.active_tab_mut().navigate_forward_secondary()
             } else {
                 nav.tabs.active_tab_mut().navigate_forward()
@@ -833,8 +1023,7 @@ impl AppWindow {
                         crate::storage::archive_service::ArchiveService::split_archive_path(
                             item.path.as_path(),
                         )
-                    {
-                        if !inner_rel.is_empty() {
+                        && !inner_rel.is_empty() {
                             let weak = cx.weak_entity();
                             let mut async_cx = cx.to_async();
                             let name = item.name.clone();
@@ -868,7 +1057,6 @@ impl AppWindow {
                                 .detach();
                             return;
                         }
-                    }
 
                     Self::open_os_path(item.path.as_path());
                 }
@@ -876,7 +1064,7 @@ impl AppWindow {
                     if item.path.as_path().is_dir() {
                         self.navigate_pane(item.path.clone(), pane_focus, cx);
                     } else {
-                        tracing::debug!("Opening symlink: {}", item.name);
+                        Self::open_os_path(item.path.as_path());
                     }
                 }
             }
@@ -896,7 +1084,7 @@ impl AppWindow {
                 .chain(std::iter::once(0))
                 .collect();
 
-            unsafe {
+            let res = unsafe {
                 ShellExecuteW(
                     None,
                     windows::core::PCWSTR::null(),
@@ -904,7 +1092,10 @@ impl AppWindow {
                     windows::core::PCWSTR::null(),
                     None,
                     SW_SHOW,
-                );
+                )
+            };
+            if (res.0 as isize) <= 32 {
+                tracing::warn!("ShellExecuteW failed for {:?} (code {})", path, res.0 as isize);
             }
         }
         #[cfg(target_os = "macos")]
@@ -951,7 +1142,7 @@ impl AppWindow {
     }
 
     pub fn open_in_new_tab(&mut self, path: FilesPath, cx: &mut Context<Self>) {
-        let mode = self.state.active_view().view_mode.clone();
+        let mode = self.state.active_view().view_mode;
         let zoom = self.state.active_view().zoom_level;
         let new_idx = self.state.navigation.update(cx, |nav, _cx| {
             nav.tabs.add_tab_with_zoom(path, mode, zoom);
@@ -965,7 +1156,7 @@ impl AppWindow {
     }
 
     pub fn open_in_new_window(&mut self, path: FilesPath, cx: &mut Context<Self>) {
-        let mode = self.state.active_view().view_mode.clone();
+        let mode = self.state.active_view().view_mode;
         let zoom = self.state.active_view().zoom_level;
         let tab = crate::core::navigation_manager::TabState::new_with_zoom(path, mode, zoom);
         self.open_tab_state_in_new_window(tab, None, cx);
@@ -980,22 +1171,13 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         let progress_engine = self.state.progress_engine.clone();
-        let db_path = dirs::data_local_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("Files-Rust")
-            .join("files-rs.db");
-        let db = Arc::new(
-            crate::core::database::Database::new(db_path).unwrap_or_else(|_| {
-                crate::core::database::Database::new(std::path::PathBuf::from(":memory:"))
-                    .expect("Failed to create in-memory database")
-            }),
-        );
+        let db = self.state.db.clone();
         let fi_res = cx.reserve_entity();
         let file_items = cx.insert_entity(fi_res, |_| {
             crate::ui::views::main_view::FileItems::default()
         });
         let primary_path = tab.path.clone();
-        let view_mode = tab.view_mode.clone();
+        let view_mode = tab.view_mode;
         let has_secondary = tab.secondary_pane_path.is_some();
         let primary_path_for_nav = primary_path.clone();
 
@@ -1010,10 +1192,11 @@ impl AppWindow {
             nav
         });
 
-        let (mica_enabled, mica_alt, transparent_window) = {
+        let (mica_enabled, mica_alt, transparent_window, dark_mode) = {
             let s = self.state.settings.read(cx);
             let app = &s.config().appearance;
-            (app.mica_enabled, app.mica_alt, app.transparent_window)
+            let is_dark = !app.theme.eq_ignore_ascii_case("light");
+            (app.mica_enabled, app.mica_alt, app.transparent_window, is_dark)
         };
 
         let app_state = AppState::new(
@@ -1034,7 +1217,7 @@ impl AppWindow {
             gpui::point(cur.x + gpui::px(36.0), cur.y + gpui::px(36.0))
         };
 
-        let window_background = if transparent_window {
+        let window_background = if mica_enabled || transparent_window {
             gpui::WindowBackgroundAppearance::Transparent
         } else {
             gpui::WindowBackgroundAppearance::Opaque
@@ -1051,18 +1234,19 @@ impl AppWindow {
             ..gpui::WindowOptions::default()
         };
 
-        cx.open_window(options, move |window, cx| {
+        if let Err(e) = cx.open_window(options, move |window, cx| {
             #[cfg(windows)]
             if mica_enabled {
                 if mica_alt {
-                    let _ = window_vibrancy::apply_tabbed(&*window, Some(true));
+                    let _ = window_vibrancy::apply_tabbed(&*window, Some(dark_mode));
                 } else {
-                    let _ = window_vibrancy::apply_mica(&*window, Some(true));
+                    let _ = window_vibrancy::apply_mica(&*window, Some(dark_mode));
                 }
             }
             let rx = progress_engine.subscribe();
             cx.new(|cx| AppWindow::new(app_state, rx, window, cx))
-        })
-        .expect("Failed to open window");
+        }) {
+            tracing::error!("Failed to open new window: {:?}", e);
+        }
     }
 }

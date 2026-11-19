@@ -2,25 +2,22 @@
 //! Provides functionality to detect and open projects in IDEs (VS Code, Visual Studio, Rider)
 //! Uses Windows API: ShellExec
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::path::Path;
 use std::process::Command;
 
 /// Supported IDE types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum IDEType {
     VSCode,
     VisualStudio,
     Rider,
     JetBrainsFleet,
+    #[default]
     Unknown,
 }
 
-impl Default for IDEType {
-    fn default() -> Self {
-        Self::Unknown
-    }
-}
 
 impl IDEType {
     /// Detects IDE type from the path
@@ -94,7 +91,7 @@ impl OpenInIDEService {
             ("fleet.exe", IDEType::JetBrainsFleet),
         ];
 
-        for (exe, ide_type) in &possible_ides {
+        for (_exe, ide_type) in &possible_ides {
             if Self::is_ide_installed(ide_type) {
                 return Some(*ide_type);
             }
@@ -105,9 +102,20 @@ impl OpenInIDEService {
     /// Checks if a specific IDE is installed
     #[cfg(windows)]
     pub fn is_ide_installed(ide_type: &IDEType) -> bool {
-        if let Some(default_path) = ide_type.default_install_path() {
-            return Path::new(&default_path).exists();
-        }
+        if let Some(default_path) = ide_type.default_install_path()
+            && Path::new(&default_path).exists() {
+                return true;
+            }
+        if matches!(ide_type, IDEType::VSCode)
+            && let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                let user_vscode = Path::new(&local_app_data)
+                    .join("Programs")
+                    .join("Microsoft VS Code")
+                    .join("Code.exe");
+                if user_vscode.exists() {
+                    return true;
+                }
+            }
 
         // Also check PATH for the executable
         let exe_name = match ide_type.executable() {
@@ -155,19 +163,35 @@ impl OpenInIDEService {
         let ide_path = match ide.default_install_path() {
             Some(p) if Path::new(&p).exists() => p,
             _ => {
-                // Try to find in PATH
-                let exe_name = ide.executable().unwrap_or("code.exe");
-                match Command::new("where").arg(exe_name).output() {
-                    Ok(output) if output.status.success() => {
-                        String::from_utf8_lossy(&output.stdout)
-                            .lines()
-                            .next()
-                            .unwrap_or("code.exe")
-                            .to_string()
-                    }
-                    _ => {
-                        // Fall back to code.exe in PATH
-                        "code.exe".to_string()
+                let user_vscode = matches!(ide, IDEType::VSCode)
+                    .then(|| std::env::var("LOCALAPPDATA").ok())
+                    .flatten()
+                    .map(|l| {
+                        Path::new(&l)
+                            .join("Programs")
+                            .join("Microsoft VS Code")
+                            .join("Code.exe")
+                    })
+                    .filter(|p| p.exists());
+                if let Some(p) = user_vscode {
+                    p.to_string_lossy().to_string()
+                } else {
+                    // Try to find in PATH
+                    use std::os::windows::process::CommandExt;
+                    let exe_name = ide.executable().unwrap_or("code.exe");
+                    match Command::new("where")
+                        .arg(exe_name)
+                        .creation_flags(0x08000000)
+                        .output()
+                    {
+                        Ok(output) if output.status.success() => {
+                            String::from_utf8_lossy(&output.stdout)
+                                .lines()
+                                .next()
+                                .unwrap_or("code.exe")
+                                .to_string()
+                        }
+                        _ => "code.exe".to_string(),
                     }
                 }
             }
@@ -178,7 +202,8 @@ impl OpenInIDEService {
             .chain(std::iter::once(0))
             .collect();
 
-        let path_wide: Vec<u16> = OsStr::new(&*path_str)
+        let quoted_path = format!("\"{}\"", path_str);
+        let path_wide: Vec<u16> = OsStr::new(&quoted_path)
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
@@ -277,9 +302,8 @@ impl OpenInIDEService {
                     let name = entry.file_name();
                     if let Some(name_str) = name.to_str() {
                         for marker in &project_markers {
-                            if marker.starts_with('*') {
+                            if let Some(ext) = marker.strip_prefix('*') {
                                 // Extension match
-                                let ext = &marker[1..];
                                 if name_str.ends_with(ext) {
                                     return true;
                                 }
@@ -385,11 +409,8 @@ mod tests {
 
     #[test]
     fn test_service_creation() {
-        let service = OpenInIDEService::new();
-        let default_service = OpenInIDEService::default();
-        assert!(true); // Both created successfully
-        let _ = default_service;
-        let _ = service;
+        let _service = OpenInIDEService::new();
+        let _default_service = OpenInIDEService;
     }
 
     #[test]
@@ -398,7 +419,7 @@ mod tests {
         let cargo_toml = temp_dir.path().join("Cargo.toml");
         std::fs::write(&cargo_toml, "[package]").unwrap();
 
-        assert!(OpenInIDEService::is_project_path(&temp_dir.path()));
+        assert!(OpenInIDEService::is_project_path(temp_dir.path()));
     }
 
     #[test]
@@ -407,7 +428,7 @@ mod tests {
         let package_json = temp_dir.path().join("package.json");
         std::fs::write(&package_json, "{}").unwrap();
 
-        assert!(OpenInIDEService::is_project_path(&temp_dir.path()));
+        assert!(OpenInIDEService::is_project_path(temp_dir.path()));
     }
 
     #[test]
@@ -416,7 +437,7 @@ mod tests {
         let readme = temp_dir.path().join("README.txt");
         std::fs::write(&readme, "Just a text file").unwrap();
 
-        assert!(!OpenInIDEService::is_project_path(&temp_dir.path()));
+        assert!(!OpenInIDEService::is_project_path(temp_dir.path()));
     }
 
     #[test]
@@ -429,6 +450,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "launches external IDE window"]
     async fn test_open_with_nonexistent_path() {
         let service = OpenInIDEService::new();
         let result = service
@@ -438,6 +460,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "launches external IDE window"]
     async fn test_open_in_vscode() {
         let service = OpenInIDEService::new();
         // Test with current directory (should exist on this system if VS Code installed)

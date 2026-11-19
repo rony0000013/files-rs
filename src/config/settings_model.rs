@@ -1,21 +1,30 @@
 use crate::config::config::AppConfig;
 use gpui::*;
-use std::time::Instant;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::{Duration, Instant};
+
+static SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub struct SettingsModel {
     pub config: AppConfig,
-    /// Last time settings were saved to disk (for debounce)
+    /// Last time settings were saved immediately (unused fallback)
     last_save: Option<Instant>,
+    /// Monotonic generation for trailing-edge debounced background saves
+    save_generation: Arc<AtomicU64>,
 }
 
-/// Minimum interval between settings saves to avoid hammering disk
-const SAVE_DEBOUNCE_MS: u64 = 500;
+/// Trailing debounce interval so rapid edits never get dropped or hammer disk
+const SAVE_DEBOUNCE_MS: u64 = 250;
 
 impl SettingsModel {
     pub fn new(config: AppConfig) -> Self {
         Self {
             config,
             last_save: None,
+            save_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -138,17 +147,30 @@ impl SettingsModel {
         F: FnOnce(&mut AppConfig),
     {
         f(&mut self.config);
-        // Debounced save — only write to disk if enough time has passed
-        let should_save = match self.last_save {
-            Some(last) => last.elapsed().as_millis() >= SAVE_DEBOUNCE_MS as u128,
-            None => true,
-        };
-        if should_save {
-            if let Err(e) = self.config.save() {
-                tracing::error!("Failed to save settings: {:?}", e);
-            }
-            self.last_save = Some(Instant::now());
-        }
+        let generation = self
+            .save_generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        let gen_ref = Arc::clone(&self.save_generation);
+        let snapshot = self.config.clone();
+        self.last_save = Some(Instant::now());
+        cx.background_executor()
+            .spawn(async move {
+                gpui::Timer::after(Duration::from_millis(SAVE_DEBOUNCE_MS)).await;
+                if gen_ref.load(Ordering::Acquire) != generation {
+                    return;
+                }
+                let guard = SAVE_LOCK
+                    .get_or_init(|| Mutex::new(()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if gen_ref.load(Ordering::Acquire) == generation
+                    && let Err(e) = snapshot.save() {
+                        tracing::error!("Failed to save settings: {:?}", e);
+                    }
+                drop(guard);
+            })
+            .detach();
         cx.notify(entity_id);
     }
 }

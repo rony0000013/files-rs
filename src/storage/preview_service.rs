@@ -286,7 +286,7 @@ pub fn extract_svg_preview(path: &FilesPath) -> Result<SvgPreviewInfo> {
     let xml_snippet: String = xml_full
         .lines()
         .take(80)
-        .map(|l| if l.len() > 180 { &l[..180] } else { l })
+        .map(|l| &l[..l.floor_char_boundary(180)])
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -313,16 +313,8 @@ pub fn extract_svg_preview(path: &FilesPath) -> Result<SvgPreviewInfo> {
             let transform =
                 resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(tx, ty);
             resvg::render(&tree, transform, &mut pixmap.as_mut());
-            if let Some(img_buf) = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
-                target_dim,
-                target_dim,
-                pixmap.data().to_vec(),
-            ) {
-                if img_buf.save(&cached_png).is_ok() {
-                    Some(cached_png)
-                } else {
-                    None
-                }
+            if pixmap.save_png(&cached_png).is_ok() {
+                Some(cached_png)
             } else {
                 None
             }
@@ -408,9 +400,9 @@ pub fn extract_pdf_page_preview(path: &FilesPath, requested_page: u32) -> Result
             page_count = (pages.len() as u32).max(1);
             pdf_version = Some(doc.version.clone());
 
-            if let Ok(info) = doc.trailer.get(b"Info") {
-                if let Ok(info_dict_ref) = info.as_reference() {
-                    if let Ok(lopdf::Object::Dictionary(dict)) = doc.get_object(info_dict_ref) {
+            if let Ok(info) = doc.trailer.get(b"Info")
+                && let Ok(info_dict_ref) = info.as_reference()
+                    && let Ok(lopdf::Object::Dictionary(dict)) = doc.get_object(info_dict_ref) {
                         if let Ok(obj) = dict.get(b"Title") {
                             title = obj
                                 .as_str()
@@ -436,14 +428,12 @@ pub fn extract_pdf_page_preview(path: &FilesPath, requested_page: u32) -> Result
                                 .map(|s| String::from_utf8_lossy(s).into_owned());
                         }
                     }
-                }
-            }
 
             let target_page = requested_page.clamp(1, page_count);
-            if let Some(&page_obj_id) = pages.get(&target_page) {
-                if let Ok(lopdf::Object::Dictionary(pdict)) = doc.get_object(page_obj_id) {
-                    if let Ok(lopdf::Object::Array(mbox)) = pdict.get(b"MediaBox") {
-                        if mbox.len() >= 4 {
+            if let Some(&page_obj_id) = pages.get(&target_page)
+                && let Ok(lopdf::Object::Dictionary(pdict)) = doc.get_object(page_obj_id)
+                    && let Ok(lopdf::Object::Array(mbox)) = pdict.get(b"MediaBox")
+                        && mbox.len() >= 4 {
                             let w = mbox[2]
                                 .as_f32()
                                 .or_else(|_| mbox[2].as_i64().map(|v| v as f32))
@@ -457,13 +447,10 @@ pub fn extract_pdf_page_preview(path: &FilesPath, requested_page: u32) -> Result
                                 page_height_pt = h;
                             }
                         }
-                    }
-                }
-            }
 
             if let Ok(raw_page_txt) = doc.extract_text(&[target_page]) {
                 for line in raw_page_txt.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
-                    let clipped = if line.len() > 86 { &line[..86] } else { line };
+                    let clipped = &line[..line.floor_char_boundary(86)];
                     page_lines_for_canvas.push(clipped.to_string());
                     if page_lines_for_canvas.len() >= 34 {
                         break;
@@ -472,16 +459,13 @@ pub fn extract_pdf_page_preview(path: &FilesPath, requested_page: u32) -> Result
             }
 
             for (_id, obj) in doc.objects.iter().take(400) {
-                if let lopdf::Object::Stream(stream) = obj {
-                    if let Ok(lopdf::Object::Name(subtype)) = stream.dict.get(b"Subtype") {
-                        if subtype.as_slice() == b"Image" && !stream.content.is_empty() {
-                            if let Ok(decoded_img) = image::load_from_memory(&stream.content) {
+                if let lopdf::Object::Stream(stream) = obj
+                    && let Ok(lopdf::Object::Name(subtype)) = stream.dict.get(b"Subtype")
+                        && subtype.as_slice() == b"Image" && !stream.content.is_empty()
+                            && let Ok(decoded_img) = image::load_from_memory(&stream.content) {
                                 embedded_page_img = Some(decoded_img);
                                 break;
                             }
-                        }
-                    }
-                }
             }
             // Local path: bounded readable text from the first 5 pages (searchable/scrollable text).
             extracted_text = {
@@ -590,11 +574,9 @@ fn render_pdf_page_to_png(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-    {
-        if status.success() && out_png.exists() {
+        && status.success() && out_png.exists() {
             return (Some(out_png), "Poppler PDF Engine".to_string());
         }
-    }
 
     // 2. Try MuPDF `mutool draw` (cross-platform)
     if let Ok(status) = std::process::Command::new("mutool")
@@ -610,11 +592,9 @@ fn render_pdf_page_to_png(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-    {
-        if status.success() && out_png.exists() {
+        && status.success() && out_png.exists() {
             return (Some(out_png), "MuPDF Raster Engine".to_string());
         }
-    }
 
     // 3. Try Ghostscript `gs` (cross-platform)
     if let Ok(status) = std::process::Command::new("gs")
@@ -632,11 +612,9 @@ fn render_pdf_page_to_png(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-    {
-        if status.success() && out_png.exists() {
+        && status.success() && out_png.exists() {
             return (Some(out_png), "Ghostscript PDF Engine".to_string());
         }
-    }
 
     // 4. On Windows (for page 1): use Shell `IShellItemImageFactory` PDF Page 1 Rasterizer
     #[cfg(windows)]
@@ -860,8 +838,8 @@ pub fn extract_audio_metadata(path: &FilesPath, ext: &str) -> Result<MediaPrevie
                     }
                 }
                 // Extract embedded ID3 APIC album cover art if present!
-                if let Some(pic) = tag.pictures().next() {
-                    if !pic.data.is_empty() {
+                if let Some(pic) = tag.pictures().next()
+                    && !pic.data.is_empty() {
                         let cache_dir = crate::app_state::icons_cache_dir();
                         let cover_path = cache_dir.join(format!(
                             "{}_album_art.png",
@@ -876,7 +854,6 @@ pub fn extract_audio_metadata(path: &FilesPath, ext: &str) -> Result<MediaPrevie
                             }
                         }
                     }
-                }
             }
             if info.duration_secs.is_none() && file_size_bytes > 0 {
                 let est_secs = (file_size_bytes as f64 * 8.0) / (192.0 * 1000.0);
@@ -967,11 +944,10 @@ pub fn extract_video_metadata(path: &FilesPath, ext: &str) -> Result<MediaPrevie
 
     // Also read last 64 KB in case MP4 `moov` atom is at the end of the file
     let mut tail_buf = Vec::new();
-    if file_size_bytes > 65536 {
-        if file.seek(SeekFrom::End(-65536)).is_ok() {
+    if file_size_bytes > 65536
+        && file.seek(SeekFrom::End(-65536)).is_ok() {
             let _ = (&mut file).take(65536).read_to_end(&mut tail_buf);
         }
-    }
 
     let ext_lower = ext.to_ascii_lowercase();
     match ext_lower.as_str() {
@@ -1251,11 +1227,9 @@ pub fn extract_video_frame_at_timestamp(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-    {
-        if status.success() && out_png.exists() {
+        && status.success() && out_png.exists() {
             return Some(out_png);
         }
-    }
 
     // 2. `ffmpegthumbnailer` percentage seek
     let pct_arg = format!("{}%", (pct * 5).clamp(1, 95));
@@ -1273,11 +1247,9 @@ pub fn extract_video_frame_at_timestamp(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-    {
-        if status.success() && out_png.exists() {
+        && status.success() && out_png.exists() {
             return Some(out_png);
         }
-    }
 
     base_poster.map(|p| p.to_path_buf())
 }
@@ -1310,15 +1282,14 @@ pub fn extract_office_visual_preview(
     ] {
         if let Ok(mut entry) = archive.by_name(thumb_entry_name) {
             let mut bytes = Vec::new();
-            if (&mut entry).take(2 * 1024 * 1024).read_to_end(&mut bytes).is_ok() && !bytes.is_empty() {
-                if let Ok(img) = image::load_from_memory(&bytes) {
+            if (&mut entry).take(2 * 1024 * 1024).read_to_end(&mut bytes).is_ok() && !bytes.is_empty()
+                && let Ok(img) = image::load_from_memory(&bytes) {
                     let out_thumb = cache_dir.join(format!("{}_office_pkg_thumb.png", cache_key));
                     if img.save(&out_thumb).is_ok() {
                         package_thumb_path = Some(out_thumb);
                         break;
                     }
                 }
-            }
         }
     }
 
@@ -1343,8 +1314,8 @@ pub fn extract_office_visual_preview(
                     || ename.ends_with(".webp"));
             if is_media && entry.size() <= 4 * 1024 * 1024 {
                 let mut bytes = Vec::new();
-                if (&mut entry).take(4 * 1024 * 1024).read_to_end(&mut bytes).is_ok() {
-                    if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                if (&mut entry).take(4 * 1024 * 1024).read_to_end(&mut bytes).is_ok()
+                    && let Ok(dyn_img) = image::load_from_memory(&bytes) {
                         let out_media = cache_dir.join(format!(
                             "{}_office_media_{}.png",
                             cache_key,
@@ -1358,7 +1329,6 @@ pub fn extract_office_visual_preview(
                             embedded_media_paths.push(out_media);
                         }
                     }
-                }
             }
         }
     }
@@ -1677,11 +1647,10 @@ fn parse_xlsx_worksheet_bounded(
                 String::new()
             };
 
-            if is_shared {
-                if let Ok(idx) = val.parse::<usize>() {
+            if is_shared
+                && let Ok(idx) = val.parse::<usize>() {
                     max_shared = Some(max_shared.map_or(idx, |m| m.max(idx)));
                 }
-            }
             row_cells.push((is_shared, val));
         }
 
@@ -1743,7 +1712,7 @@ fn extract_xml_tag_texts_capped(xml: &str, tag: &str, limit: usize) -> Vec<Strin
     // Proper XML parsing: exact tag-name match (no `<txPr>`-style prefix
     // collisions), full predefined + numeric entity decoding, tolerant of
     // the 64 KB truncation cut landing mid-element.
-    let parsed = (|| -> Vec<String> {
+    let parsed = {
         use quick_xml::{events::Event, reader::Reader};
         let mut reader = Reader::from_str(xml);
         reader.config_mut().trim_text(true);
@@ -1797,7 +1766,7 @@ fn extract_xml_tag_texts_capped(xml: &str, tag: &str, limit: usize) -> Vec<Strin
             buf.clear();
         }
         out
-    })();
+    };
     if !parsed.is_empty() || xml.trim().is_empty() {
         return parsed;
     }
@@ -1859,9 +1828,66 @@ fn xlsx_col_index(cell_ref: &str) -> Option<usize> {
     }
     let mut idx = 0usize;
     for c in letters.chars() {
-        idx = idx * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1);
+        let digit = (c.to_ascii_uppercase() as usize).saturating_sub('A' as usize) + 1;
+        idx = idx.checked_mul(26)?.checked_add(digit)?;
     }
     Some(idx.saturating_sub(1))
+}
+
+/// Parse XLSX sharedStrings.xml per `<si>` boundary (skipping `<rPh>` phonetic runs)
+/// so string indices remain aligned even when cells are empty or rich-text split across `<t>`.
+fn parse_xlsx_shared_strings(shared_xml: &str, cap: usize) -> Vec<String> {
+    use quick_xml::{events::Event, reader::Reader};
+    let mut reader = Reader::from_str(shared_xml);
+    reader.config_mut().trim_text(false);
+    reader.config_mut().expand_empty_elements = true;
+    let mut buf = Vec::new();
+    let mut out = Vec::with_capacity(cap.min(4096));
+    let mut in_si = false;
+    let mut in_rph = false;
+    let mut in_t = false;
+    let mut cur = String::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
+                b"si" => {
+                    in_si = true;
+                    cur.clear();
+                }
+                b"rPh" if in_si => in_rph = true,
+                b"t" if in_si && !in_rph => in_t = true,
+                _ => {}
+            },
+            Ok(Event::Text(ref e)) if in_t && in_si && !in_rph => {
+                if let Ok(decoded) = e.decode() {
+                    cur.push_str(&decoded);
+                }
+            }
+            Ok(Event::CData(ref e)) if in_t && in_si && !in_rph => {
+                if let Ok(decoded) = e.decode() {
+                    cur.push_str(&decoded);
+                }
+            }
+            Ok(Event::End(ref e)) => match e.name().as_ref() {
+                b"t" => in_t = false,
+                b"rPh" => in_rph = false,
+                b"si" => {
+                    in_si = false;
+                    in_t = false;
+                    in_rph = false;
+                    out.push(std::mem::take(&mut cur));
+                    if out.len() >= cap {
+                        break;
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
 }
 
 /// Parse one worksheet's XML into a row grid (up to `max_rows` x `max_cols`).
@@ -1881,39 +1907,48 @@ pub fn extract_xlsx_sheet_grid(
     let mut grid: Vec<Vec<String>> = Vec::new();
     let mut cur: Vec<(usize, String)> = Vec::new();
     let mut in_cell = false;
+    let mut in_formula = false;
     let mut cell_col: usize = 0;
+    let mut next_col: usize = 0;
     let mut cell_type = String::new();
     let mut cell_text = String::new();
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"row" => {
                 cur.clear();
+                next_col = 0;
             }
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"c" => {
                 in_cell = true;
+                in_formula = false;
                 cell_text.clear();
                 cell_type.clear();
-                cell_col = usize::MAX;
+                cell_col = next_col;
                 for attr in e.attributes().flatten() {
                     match attr.key.as_ref() {
                         b"r" => {
-                            if let Ok(v) = attr.decode_and_unescape_value(reader.decoder()) {
-                                cell_col = xlsx_col_index(&v).unwrap_or(usize::MAX);
-                            }
+                            if let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder())
+                                && let Some(col) = xlsx_col_index(&v) {
+                                    cell_col = col;
+                                }
                         }
                         b"t" => {
-                            if let Ok(v) = attr.decode_and_unescape_value(reader.decoder()) {
+                            if let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
                                 cell_type = v.into_owned();
                             }
                         }
                         _ => {}
                     }
                 }
+                next_col = cell_col.saturating_add(1);
+            }
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"f" && in_cell => {
+                in_formula = true;
             }
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"is" && in_cell => {
                 cell_type = "inlineStr".to_string();
             }
-            Ok(Event::Text(ref e)) if in_cell => {
+            Ok(Event::Text(ref e)) if in_cell && !in_formula => {
                 if let Ok(decoded) = e.decode() {
                     let t = decoded.trim();
                     if !t.is_empty() {
@@ -1924,13 +1959,16 @@ pub fn extract_xlsx_sheet_grid(
                     }
                 }
             }
-            Ok(Event::CData(ref e)) if in_cell => {
+            Ok(Event::CData(ref e)) if in_cell && !in_formula => {
                 if let Ok(decoded) = e.decode() {
                     if !cell_text.is_empty() {
                         cell_text.push(' ');
                     }
                     cell_text.push_str(decoded.trim());
                 }
+            }
+            Ok(Event::End(ref e)) if e.name().as_ref() == b"f" => {
+                in_formula = false;
             }
             Ok(Event::End(ref e)) if e.name().as_ref() == b"c" && in_cell => {
                 in_cell = false;
@@ -2001,7 +2039,7 @@ pub fn extract_xlsx_table_preview(
     if let Ok(mut entry) = archive.by_name("xl/sharedStrings.xml") {
         let _ = (&mut entry).take(8 * 1024 * 1024).read_to_string(&mut shared_xml);
     }
-    let shared = extract_xml_tag_texts_capped(&shared_xml, "t", 30_000);
+    let shared = parse_xlsx_shared_strings(&shared_xml, 30_000);
     for s_idx in 1..=8usize {
         let name = format!("xl/worksheets/sheet{}.xml", s_idx);
         if let Ok(mut entry) = archive.by_name(&name) {
@@ -2033,21 +2071,12 @@ pub fn extract_xlsx_table_preview(
     Err(anyhow!("no readable worksheet"))
 }
 
-/// Decode the most common XML/HTML entities (quick-xml handles the rest).
-fn decode_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&nbsp;", " ")
-}
-
 /// DOCX -> Markdown: headings from styles, bold/italic runs, lists, tables.
 pub fn extract_docx_markdown(xml: &str) -> String {
     use quick_xml::{events::Event, reader::Reader};
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
+    reader.config_mut().expand_empty_elements = true;
     let mut buf = Vec::new();
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -2122,11 +2151,10 @@ pub fn extract_docx_markdown(xml: &str) -> String {
                 }
                 b"w:pStyle" if in_p => {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"w:val" {
-                            if let Ok(v) = attr.decode_and_unescape_value(reader.decoder()) {
+                        if attr.key.as_ref() == b"w:val"
+                            && let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
                                 p_style = v.into_owned();
                             }
-                        }
                     }
                 }
                 b"w:numPr" if in_p => {
@@ -2134,11 +2162,10 @@ pub fn extract_docx_markdown(xml: &str) -> String {
                 }
                 b"w:ilvl" if in_p => {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"w:val" {
-                            if let Ok(v) = attr.decode_and_unescape_value(reader.decoder()) {
+                        if attr.key.as_ref() == b"w:val"
+                            && let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
                                 p_indent = v.parse::<usize>().unwrap_or(0);
                             }
-                        }
                     }
                 }
                 b"w:r" if in_p => {
@@ -2170,9 +2197,12 @@ pub fn extract_docx_markdown(xml: &str) -> String {
                 _ => {}
             },
             Ok(Event::Text(ref e)) => {
-                if in_t && (in_r || in_tbl) {
-                    if let Ok(decoded) = e.decode() {
-                        if in_r {
+                if in_t && (in_r || in_tbl)
+                    && let Ok(decoded) = e.decode() {
+                        if in_tbl {
+                            cell.push_str(decoded.trim());
+                            cell.push(' ');
+                        } else {
                             let frag = if r_bold && r_italic {
                                 format!("***{}***", decoded.trim())
                             } else if r_bold {
@@ -2183,31 +2213,28 @@ pub fn extract_docx_markdown(xml: &str) -> String {
                                 decoded.into_owned()
                             };
                             cur.push_str(&frag);
-                        } else {
-                            cell.push_str(decoded.trim());
-                            cell.push(' ');
                         }
                     }
-                }
             }
             Ok(Event::CData(ref e)) => {
-                if in_t && (in_r || in_tbl) {
-                    if let Ok(decoded) = e.decode() {
-                        if in_r {
-                            cur.push_str(&decoded);
-                        } else {
+                if in_t && (in_r || in_tbl)
+                    && let Ok(decoded) = e.decode() {
+                        if in_tbl {
                             cell.push_str(decoded.trim());
                             cell.push(' ');
+                        } else {
+                            cur.push_str(&decoded);
                         }
                     }
-                }
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
                 b"w:t" => in_t = false,
                 b"w:r" => in_r = false,
                 b"w:p" => {
                     in_p = false;
-                    flush_para!();
+                    if !in_tbl {
+                        flush_para!();
+                    }
                 }
                 b"w:tc" => {
                     row.push(cell.trim().to_string());
@@ -2248,6 +2275,7 @@ pub fn extract_pptx_markdown(archive: &mut zip::ZipArchive<std::fs::File>) -> St
         }
         let mut reader = Reader::from_str(&xml);
         reader.config_mut().trim_text(false);
+        reader.config_mut().expand_empty_elements = true;
         let mut buf = Vec::new();
         let mut lines: Vec<String> = Vec::new();
         let mut bu_kind: u8 = 0;
@@ -2288,10 +2316,7 @@ pub fn extract_pptx_markdown(archive: &mut zip::ZipArchive<std::fs::File>) -> St
                         }
                     }
                 }
-                Ok(Event::End(ref e)) => match e.name().as_ref() {
-                    b"a:t" => in_t = false,
-                    _ => {}
-                },
+                Ok(Event::End(ref e)) => if e.name().as_ref() == b"a:t" { in_t = false },
                 Ok(Event::Eof) => break,
                 Err(_) => break,
                 _ => {}
@@ -2313,6 +2338,7 @@ pub fn extract_odt_markdown(xml: &str) -> String {
     use quick_xml::{events::Event, reader::Reader};
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
+    reader.config_mut().expand_empty_elements = true;
     let mut buf = Vec::new();
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -2327,11 +2353,10 @@ pub fn extract_odt_markdown(xml: &str) -> String {
                     block_kind = 1;
                     h_level = 1;
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"text:outline-level" {
-                            if let Ok(v) = attr.decode_and_unescape_value(reader.decoder()) {
+                        if attr.key.as_ref() == b"text:outline-level"
+                            && let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
                                 h_level = v.parse::<usize>().unwrap_or(1).clamp(1, 3);
                             }
-                        }
                     }
                 }
                 b"text:p" => {
@@ -2346,11 +2371,10 @@ pub fn extract_odt_markdown(xml: &str) -> String {
                 _ => {}
             },
             Ok(Event::Text(ref e)) => {
-                if in_block {
-                    if let Ok(decoded) = e.decode() {
+                if in_block
+                    && let Ok(decoded) = e.decode() {
                         cur.push_str(&decoded);
                     }
-                }
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
                 b"text:h" | b"text:p" | b"text:list-item" => {
@@ -2420,11 +2444,10 @@ pub fn xhtml_to_markdown(html: &str) -> String {
                 }
             }
             Ok(Event::Text(ref e)) => {
-                if in_block {
-                    if let Ok(decoded) = e.decode() {
+                if in_block
+                    && let Ok(decoded) = e.decode() {
                         cur.push_str(&decoded);
                     }
-                }
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
                 b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"p" | b"div" | b"section"
@@ -2469,18 +2492,16 @@ pub fn extract_office_markdown(path: &FilesPath, ext: &str) -> Result<String> {
             }
             // Facade export first (real numbering, tables, footnotes);
             // fall back to the lightweight extractor below.
-            if let Ok(fb) = std::fs::read(path.as_path()) {
-                if let Ok(doc) = betteroffice_docx::Document::open(&fb) {
+            if let Ok(fb) = std::fs::read(path.as_path())
+                && let Ok(doc) = betteroffice_docx::Document::open(&fb) {
                     let opts = betteroffice_docx::ExportOptions::new(
                         betteroffice_docx::RevisionView::Accepted,
                     );
-                    if let Ok(md) = doc.export_markdown(&opts) {
-                        if !md.markdown.trim().is_empty() {
+                    if let Ok(md) = doc.export_markdown(&opts)
+                        && !md.markdown.trim().is_empty() {
                             return Ok(md.markdown);
                         }
-                    }
                 }
-            }
             let md = extract_docx_markdown(&xml);
             if md.trim().is_empty() {
                 return Err(anyhow!("empty word document"));
@@ -2581,7 +2602,7 @@ fn save_rgba_png_inner(
     }
     let mut owned = data[..(width as usize) * (height as usize) * 4].to_vec();
     if swap_rb {
-        for px in owned.chunks_exact_mut(4) {
+        for px in owned.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
     }
@@ -2664,7 +2685,7 @@ pub fn decode_heic_wic_preview(path: &FilesPath, out: &std::path::Path) -> Resul
         let stride = w * 4;
         let mut bgra = vec![0u8; (stride * h) as usize];
         converter.CopyPixels(std::ptr::null(), stride, &mut bgra)?;
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         if !save_rgba_png(&bgra, w, h, out) {
@@ -2711,7 +2732,7 @@ pub fn render_pdf_pages(
     max_pages: i32,
     target_width: i32,
 ) -> Result<Vec<std::path::PathBuf>> {
-    use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
+    use pdfium_render::prelude::PdfRenderConfig;
     let pdfium = pdfium_instance().ok_or_else(|| anyhow!("pdfium unavailable"))?;
     let doc = pdfium.load_pdf_from_file(path.as_path(), None)?;
     let pages = doc.pages();
@@ -2721,29 +2742,21 @@ pub fn render_pdf_pages(
     }
     let mut out = Vec::new();
     for i in 0..count {
-        let page = pages.get(i)?;
-        let bitmap = page.render_with_config(
-            &PdfRenderConfig::new().set_target_width(target_width),
-        )?;
         let png_path = out_dir.join(format!("{}_pdf_p{:02}.png", cache_key, i + 1));
         if png_path.exists() {
             out.push(png_path);
             continue;
         }
+        let page = pages.get(i)?;
+        let bitmap = page.render_with_config(
+            &PdfRenderConfig::new().set_target_width(target_width),
+        )?;
         let img = bitmap.as_image()?;
         let _ = std::fs::create_dir_all(out_dir);
         img.save(&png_path)?;
         out.push(png_path);
     }
     Ok(out)
-}
-
-/// Register common Windows fonts with a BetterOffice document/workbook/presentation.
-/// Missing files are skipped silently; unregistered families fall back per face.
-fn register_office_fonts_docx(doc: &mut betteroffice_docx::Document) {
-    register_office_fonts_generic(&mut |fam: &str, bold: bool, italic: bool, bytes: &[u8]| {
-        doc.register_font(fam, bold, italic, bytes).map(|_| ()).map_err(|e| format!("{}", e))
-    });
 }
 
 fn office_font_files() -> Vec<(String, String, bool, bool)> {
@@ -2775,16 +2788,6 @@ fn office_font_files() -> Vec<(String, String, bool, bool)> {
         }
     }
     out
-}
-
-fn register_office_fonts_generic(
-    register: &mut dyn FnMut(&str, bool, bool, &[u8]) -> Result<(), String>,
-) {
-    for (fam, path, bold, italic) in office_font_files() {
-        if let Ok(bytes) = std::fs::read(&path) {
-            let _ = register(&fam, bold, italic, &bytes);
-        }
-    }
 }
 
 /// Render XLSX active sheet to PNG pages (content-sized viewport, capped).

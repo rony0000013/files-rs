@@ -4,9 +4,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-
 /// Windows Quick Access Service
 /// Reads and manages Windows Quick Access pinned items
 pub struct QuickAccessService {
@@ -52,7 +49,7 @@ impl QuickAccessService {
                 if let Ok(entries) = fs::read_dir(&quick_access_path) {
                     for entry in entries.flatten() {
                         let path = entry.path();
-                        if path.extension().map_or(false, |e| e == "lnk") {
+                        if path.extension().is_some_and(|e| e == "lnk") {
                             pins.push(FilesPath::new(path));
                         }
                     }
@@ -171,15 +168,14 @@ impl QuickAccessService {
         if let Ok(entries) = fs::read_dir(&quick_access_path) {
             for entry in entries.flatten() {
                 let entry_path = entry.path();
-                if entry_path.extension().map_or(false, |e| e == "lnk") {
-                    if let Some(name) = entry_path.file_stem() {
+                if entry_path.extension().is_some_and(|e| e == "lnk")
+                    && let Some(name) = entry_path.file_stem() {
                         let target_name = path.as_path().file_name().and_then(|n| n.to_str());
                         if name.to_str() == target_name {
                             fs::remove_file(&entry_path)?;
                             tracing::info!("Unpinned from Quick Access: {:?}", path);
                         }
                     }
-                }
             }
         }
 
@@ -189,6 +185,12 @@ impl QuickAccessService {
         }
 
         Ok(())
+    }
+}
+
+impl Default for QuickAccessService {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

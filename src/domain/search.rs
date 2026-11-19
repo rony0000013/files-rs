@@ -2,11 +2,9 @@ use crate::core::path_util::FilesPath;
 use crate::domain::extended_metadata::ExtendedMetadataExtractor;
 use crate::domain::metadata::FileItem;
 use crate::storage::storage::FileType;
-use crate::ui::views::types::{SearchResult, SearchState};
 use nucleo::{Config, Matcher, Utf32Str};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -142,8 +140,8 @@ impl SimpleRegex {
     pub fn compile(pattern: &str, mut case_sensitive: bool) -> Result<Self, String> {
         let mut pat = pattern.trim();
         // Support `/pattern/i` or `/pattern/` slash notation
-        if pat.starts_with('/') && pat.len() >= 2 {
-            if let Some(last_slash) = pat[1..].rfind('/') {
+        if pat.starts_with('/') && pat.len() >= 2
+            && let Some(last_slash) = pat[1..].rfind('/') {
                 let flags = &pat[1 + last_slash + 1..];
                 if flags.chars().all(|c| matches!(c, 'i' | 'g' | 'm' | 's')) {
                     if flags.contains('i') {
@@ -152,7 +150,6 @@ impl SimpleRegex {
                     pat = &pat[1..1 + last_slash];
                 }
             }
-        }
         // Support inline `(?i)` or `(?-i)` prefix
         if let Some(rest) = pat.strip_prefix("(?i)") {
             case_sensitive = false;
@@ -469,58 +466,73 @@ impl SimpleRegex {
         pos: usize,
         anchor_end: bool,
     ) -> Option<usize> {
+        let mut positions = Self::match_pieces_all(pieces, chars, pos);
+        if anchor_end {
+            positions.retain(|&p| p == chars.len());
+        }
+        positions.into_iter().max()
+    }
+
+    fn match_pieces_all(pieces: &[RegexPiece], chars: &[char], pos: usize) -> Vec<usize> {
         if pieces.is_empty() {
-            if !anchor_end || pos == chars.len() {
-                return Some(pos);
-            }
-            return None;
+            return vec![pos];
         }
 
         let piece = &pieces[0];
         let rest = &pieces[1..];
 
-        // Collect reachable positions after matching `piece.atom` between `piece.min` and `piece.max` times
         let mut reachable = vec![(pos, 0usize)];
+        let mut visited: std::collections::HashSet<(usize, usize)> =
+            std::collections::HashSet::new();
+        visited.insert((pos, 0));
         let mut valid_positions = Vec::new();
         let max_reps = piece.max.unwrap_or(chars.len().saturating_sub(pos) + 1);
 
         let mut idx = 0usize;
-        while idx < reachable.len() {
+        while idx < reachable.len() && reachable.len() < 4096 {
             let (cur_pos, reps) = reachable[idx];
             idx += 1;
 
             if reps >= piece.min {
                 valid_positions.push(cur_pos);
             }
-            if reps < max_reps && cur_pos < chars.len() {
+            if reps < max_reps && cur_pos <= chars.len() {
                 for next_pos in Self::match_atom(&piece.atom, chars, cur_pos) {
-                    if next_pos > cur_pos || reps < piece.min {
+                    if (next_pos > cur_pos || reps < piece.min)
+                        && visited.insert((next_pos, reps + 1))
+                    {
                         reachable.push((next_pos, reps + 1));
                     }
                 }
             }
         }
 
-        // Greedy: try longest matches first
+        let mut out = Vec::new();
+        let mut seen_out: std::collections::HashSet<usize> = std::collections::HashSet::new();
         for &candidate_pos in valid_positions.iter().rev() {
-            if let Some(final_pos) = Self::match_pieces(rest, chars, candidate_pos, anchor_end) {
-                return Some(final_pos);
+            for final_pos in Self::match_pieces_all(rest, chars, candidate_pos) {
+                if seen_out.insert(final_pos) {
+                    out.push(final_pos);
+                }
             }
         }
-        None
+        out
     }
 
     fn match_atom(atom: &RegexAtom, chars: &[char], pos: usize) -> Vec<usize> {
-        if pos >= chars.len() {
-            if let RegexAtom::Group(branches) = atom {
-                let mut out = Vec::new();
-                for b in branches {
-                    if let Some(p) = Self::match_pieces(b, chars, pos, false) {
+        if let RegexAtom::Group(branches) = atom {
+            let mut out = Vec::new();
+            let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            for b in branches {
+                for p in Self::match_pieces_all(b, chars, pos) {
+                    if seen.insert(p) {
                         out.push(p);
                     }
                 }
-                return out;
             }
+            return out;
+        }
+        if pos >= chars.len() {
             return Vec::new();
         }
         let c = chars[pos];
@@ -563,15 +575,7 @@ impl SimpleRegex {
                     Vec::new()
                 }
             }
-            RegexAtom::Group(branches) => {
-                let mut out = Vec::new();
-                for b in branches {
-                    if let Some(p) = Self::match_pieces(b, chars, pos, false) {
-                        out.push(p);
-                    }
-                }
-                out
-            }
+            RegexAtom::Group(_) => unreachable!(),
         }
     }
 }
@@ -639,10 +643,7 @@ impl WildcardMatcher {
 
     fn normalize_wildcard(pat: &str) -> String {
         let p = pat.trim();
-        // Files-community FolderSearch.cs rule: ".docx" -> "*.docx*"
-        if p.starts_with('.') && !p.contains('*') && !p.contains('?') {
-            format!("*{}*", p)
-        } else if !p.contains('*') && !p.contains('?') {
+        if !p.contains('*') && !p.contains('?') {
             format!("*{}*", p)
         } else {
             p.to_string()
@@ -689,13 +690,12 @@ impl WildcardMatcher {
                 star_ti = ti;
                 matched_at_star = matched.len();
                 pi += 1;
-            } else if let Some(sp) = star_pi {
+            } else {
+                let sp = star_pi?;
                 pi = sp + 1;
                 star_ti += 1;
                 ti = star_ti;
                 matched.truncate(matched_at_star);
-            } else {
-                return None;
             }
         }
 
@@ -742,13 +742,11 @@ fn dir_cache() -> &'static Mutex<HashMap<PathBuf, CachedDirListing>> {
 pub fn get_cached_dir_entries(dir: &Path) -> Arc<Vec<CachedDirEntry>> {
     let key = dir.to_path_buf();
     let now = Instant::now();
-    if let Ok(guard) = dir_cache().lock() {
-        if let Some(cached) = guard.get(&key) {
-            if now.duration_since(cached.fetched_at) < Duration::from_secs(5) {
+    if let Ok(guard) = dir_cache().lock()
+        && let Some(cached) = guard.get(&key)
+            && now.duration_since(cached.fetched_at) < Duration::from_secs(5) {
                 return cached.entries.clone();
             }
-        }
-    }
 
     let mut list = Vec::new();
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -813,12 +811,11 @@ pub fn expand_path_input(raw: &str) -> String {
     }
 
     // Expand `~` prefix to home directory
-    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-        if let Some(home) = dirs::home_dir() {
+    if (trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\"))
+        && let Some(home) = dirs::home_dir() {
             let suffix = &trimmed[1..];
             return format!("{}{}", home.to_string_lossy(), suffix);
         }
-    }
 
     // Expand `%VAR%` environment variables
     if trimmed.contains('%') {
@@ -1071,8 +1068,8 @@ pub fn compute_path_completions(
             .map(|c| c.path.clone())
             .collect();
 
-        if !prefix.is_empty() && !dir_matches.is_empty() && candidates.len() < max_results {
-            if let Some(first_dir) = dir_matches.first() {
+        if !prefix.is_empty() && !dir_matches.is_empty() && candidates.len() < max_results
+            && let Some(first_dir) = dir_matches.first() {
                 let sub_entries = get_cached_dir_entries(first_dir.as_path());
                 let first_display = first_dir.to_string_lossy();
                 let first_clean = first_display.trim_end_matches(['\\', '/']);
@@ -1092,7 +1089,6 @@ pub fn compute_path_completions(
                     });
                 }
             }
-        }
     }
 
     candidates.truncate(max_results);
@@ -1153,8 +1149,8 @@ pub fn score_fuzzy_or_prefix(
     for &qc in &query_lower_chars {
         let mut found = None;
         // First try to find a match on a word boundary or camelCase transition
-        for idx in ni..name_lower_chars.len() {
-            if name_lower_chars[idx] == qc {
+        for (idx, &ch) in name_lower_chars.iter().enumerate().skip(ni) {
+            if ch == qc {
                 let is_boundary = idx == 0
                     || matches!(
                         name_chars.get(idx.saturating_sub(1)),
@@ -1174,11 +1170,10 @@ pub fn score_fuzzy_or_prefix(
             }
         }
         if let Some((idx, is_bound)) = found {
-            if let Some(&prev) = indices.last() {
-                if idx == prev + 1 {
+            if let Some(&prev) = indices.last()
+                && idx == prev + 1 {
                     consecutive_bonus += 25;
                 }
-            }
             if is_bound {
                 boundary_bonus += 35;
             }
@@ -1290,30 +1285,42 @@ pub fn search_file_content(
         return None;
     }
 
-    let bytes: Vec<u8> = if len >= 32 * 1024 {
-        if let Ok(mmap) = unsafe { memmap2::Mmap::map(&file) } {
-            // Check first 512 bytes for NUL byte (binary file guard)
-            let check_len = mmap.len().min(512);
-            if mmap[..check_len].contains(&0) {
+    let bytes: Vec<u8> = {
+        use std::io::Read;
+        let mut buf = Vec::with_capacity((len as usize).min(1024 * 1024));
+        file.take(len).read_to_end(&mut buf).ok()?;
+        let is_utf16_le = buf.starts_with(&[0xFF, 0xFE]);
+        let is_utf16_be = buf.starts_with(&[0xFE, 0xFF]);
+        if !is_utf16_le && !is_utf16_be {
+            let check_len = buf.len().min(512);
+            if buf[..check_len].contains(&0) {
                 return None;
             }
-            mmap.to_vec()
-        } else {
-            return None;
-        }
-    } else {
-        let mut buf = Vec::with_capacity(len as usize);
-        use std::io::Read;
-        let mut take = file.take(len);
-        take.read_to_end(&mut buf).ok()?;
-        let check_len = buf.len().min(512);
-        if buf[..check_len].contains(&0) {
-            return None;
         }
         buf
     };
 
-    let content = std::str::from_utf8(&bytes).ok()?;
+    let decoded_owned: String;
+    let content: &str = if bytes.starts_with(&[0xFF, 0xFE]) {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>().0.iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        decoded_owned = String::from_utf16_lossy(&u16s);
+        &decoded_owned
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>().0.iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        decoded_owned = String::from_utf16_lossy(&u16s);
+        &decoded_owned
+    } else if let Ok(s) = std::str::from_utf8(&bytes) {
+        s
+    } else {
+        decoded_owned = String::from_utf8_lossy(&bytes).into_owned();
+        &decoded_owned
+    };
     let needle_lower = needle.to_lowercase();
 
     for (line_idx, line) in content.lines().enumerate() {
@@ -1379,14 +1386,13 @@ pub fn search_file_metadata(
     }
 
     // Extract extended metadata (image dimensions, EXIF camera/author, MP3 ID3 artist/album/title, PDF pages)
-    if !is_dir {
-        if let Ok(ext_props) = ExtendedMetadataExtractor::extract(path) {
+    if !is_dir
+        && let Ok(ext_props) = ExtendedMetadataExtractor::extract(path) {
             let summary = ext_props.summary_string();
             if !summary.is_empty() {
                 meta_parts.insert(0, summary);
             }
         }
-    }
 
     let full_meta = meta_parts.join(" • ");
     let needle_lower = needle.to_lowercase();
@@ -1500,7 +1506,7 @@ impl SearchService {
         }
 
         // Sort by score descending
-        matches.sort_by(|a, b| b.1.cmp(&a.1));
+        matches.sort_by_key(|a| std::cmp::Reverse(a.1));
 
         matches.into_iter().map(|(idx, _)| idx).collect()
     }
@@ -1552,12 +1558,36 @@ impl SearchService {
     /// - `content:phrase`, `meta:phrase`, `author:name`, `camera:model`, `album:name`
     /// - `re:pattern`
     /// - `is:dir`, `is:file`, `is:hidden`, `is:readonly`, `is:empty`
+    fn split_aqs_tokens(query: &str) -> Vec<String> {
+        let mut tokens = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+        for ch in query.chars() {
+            match ch {
+                '"' => {
+                    in_quotes = !in_quotes;
+                    cur.push(ch);
+                }
+                c if c.is_whitespace() && !in_quotes => {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+                c => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+        tokens
+    }
+
     pub fn parse_aqs(query: &str) -> AqsFilters {
         let mut filters = AqsFilters::default();
         let mut text_parts: Vec<String> = Vec::new();
         let mut negate_next = false;
 
-        for token in query.split_whitespace() {
+        for token in Self::split_aqs_tokens(query) {
             if token.eq_ignore_ascii_case("NOT") {
                 negate_next = true;
                 continue;
@@ -1567,6 +1597,7 @@ impl SearchService {
             }
 
             let lower = token.to_lowercase();
+            let raw_after_colon = token.split_once(':').map(|(_, v)| v).unwrap_or("");
             if let Some(value) = lower.strip_prefix("kind:").or_else(|| lower.strip_prefix("type:"))
             {
                 if !value.is_empty() {
@@ -1601,11 +1632,8 @@ impl SearchService {
                 Self::parse_date_filter(value, &mut tmp);
                 filters.created_after = tmp.date_after;
                 filters.created_before = tmp.date_before;
-            } else if let Some(value) = token
-                .strip_prefix("tag:")
-                .or_else(|| token.strip_prefix("TAG:"))
-            {
-                let clean = value.trim_matches('"');
+            } else if lower.starts_with("tag:") {
+                let clean = raw_after_colon.trim_matches('"');
                 for t in clean.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
                     if negate_next {
                         filters.tags_exclude.push(t.to_lowercase());
@@ -1613,33 +1641,26 @@ impl SearchService {
                         filters.tags_include.push(t.to_lowercase());
                     }
                 }
-            } else if let Some(value) = token
-                .strip_prefix("content:")
-                .or_else(|| token.strip_prefix("contents:"))
-            {
-                let clean = value.trim_matches('"').to_string();
+            } else if lower.starts_with("content:") || lower.starts_with("contents:") {
+                let clean = raw_after_colon.trim_matches('"').to_string();
                 if !clean.is_empty() {
                     filters.content_query = Some(clean);
                 }
-            } else if let Some(value) = token
-                .strip_prefix("meta:")
-                .or_else(|| token.strip_prefix("metadata:"))
-                .or_else(|| token.strip_prefix("author:"))
-                .or_else(|| token.strip_prefix("artist:"))
-                .or_else(|| token.strip_prefix("camera:"))
-                .or_else(|| token.strip_prefix("album:"))
-                .or_else(|| token.strip_prefix("dimensions:"))
+            } else if lower.starts_with("meta:")
+                || lower.starts_with("metadata:")
+                || lower.starts_with("author:")
+                || lower.starts_with("artist:")
+                || lower.starts_with("camera:")
+                || lower.starts_with("album:")
+                || lower.starts_with("dimensions:")
             {
-                let clean = value.trim_matches('"').to_string();
+                let clean = raw_after_colon.trim_matches('"').to_string();
                 if !clean.is_empty() {
                     filters.metadata_query = Some(clean);
                 }
-            } else if let Some(value) = token
-                .strip_prefix("re:")
-                .or_else(|| token.strip_prefix("regex:"))
-            {
-                if !value.is_empty() {
-                    filters.regex_pattern = Some(value.to_string());
+            } else if lower.starts_with("re:") || lower.starts_with("regex:") {
+                if !raw_after_colon.is_empty() {
+                    filters.regex_pattern = Some(raw_after_colon.to_string());
                 }
             } else if let Some(value) = lower.strip_prefix("is:") {
                 match value {
@@ -1651,7 +1672,7 @@ impl SearchService {
                     _ => {}
                 }
             } else {
-                text_parts.push(token.to_string());
+                text_parts.push(token.trim_matches('"').to_string());
             }
             negate_next = false;
         }
@@ -1717,12 +1738,11 @@ impl SearchService {
             if let Some(b) = Self::parse_size_value(num) {
                 filters.size_max = Some(b);
             }
-        } else if let Some(num) = value.strip_prefix('=') {
-            if let Some(b) = Self::parse_size_value(num) {
+        } else if let Some(num) = value.strip_prefix('=')
+            && let Some(b) = Self::parse_size_value(num) {
                 filters.size_min = Some(b);
                 filters.size_max = Some(b);
             }
-        }
     }
 
     fn parse_size_value(value: &str) -> Option<u64> {
@@ -1799,7 +1819,7 @@ impl SearchService {
         let y = parts[0].parse::<i64>().ok()?;
         let m = parts[1].parse::<u64>().ok()?;
         let d = parts[2].parse::<u64>().ok()?;
-        if m < 1 || m > 12 || d < 1 || d > 31 {
+        if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
             return None;
         }
         let mut total = 0i64;
@@ -1815,8 +1835,8 @@ impl SearchService {
         } else {
             [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
         };
-        for i in 0..(m as usize - 1) {
-            total += dim[i] as i64;
+        for &days in dim.iter().take((m as usize).saturating_sub(1)) {
+            total += days as i64;
         }
         total += (d - 1) as i64;
         Some(total * 86400)
@@ -1840,14 +1860,21 @@ impl SearchService {
         let is_dir = matches!(item.file_type, FileType::Directory);
 
         // 1. Check structured AQS constraints
-        if let Some(expected_dir) = aqs.is_dir {
-            if is_dir != expected_dir {
+        if let Some(expected_dir) = aqs.is_dir
+            && is_dir != expected_dir {
                 return None;
             }
-        }
         if let Some(expected_hidden) = aqs.is_hidden {
             let hidden = item.is_hidden || item.name.starts_with('.');
             if hidden != expected_hidden {
+                return None;
+            }
+        }
+        if let Some(expected_readonly) = aqs.is_readonly {
+            let readonly = std::fs::symlink_metadata(item.path.as_path())
+                .map(|m| m.permissions().readonly())
+                .unwrap_or(false);
+            if readonly != expected_readonly {
                 return None;
             }
         }
@@ -1864,47 +1891,41 @@ impl SearchService {
             .unwrap_or("")
             .to_lowercase();
 
-        if let Some(ref kind) = aqs.kind {
-            if !matches_kind_filter(&ext_lower, is_dir, kind) {
+        if let Some(ref kind) = aqs.kind
+            && !matches_kind_filter(&ext_lower, is_dir, kind) {
                 return None;
             }
-        }
         if !aqs.extensions.is_empty() {
             if !aqs.extensions.iter().any(|e| e == &ext_lower) {
                 return None;
             }
-        } else if let Some(ref ext) = aqs.extension {
-            if &ext_lower != ext {
+        } else if let Some(ref ext) = aqs.extension
+            && &ext_lower != ext {
                 return None;
             }
-        }
 
-        if let Some(min_sz) = aqs.size_min {
-            if is_dir || item.size < min_sz {
+        if let Some(min_sz) = aqs.size_min
+            && (is_dir || item.size < min_sz) {
                 return None;
             }
-        }
-        if let Some(max_sz) = aqs.size_max {
-            if is_dir || item.size > max_sz {
+        if let Some(max_sz) = aqs.size_max
+            && (is_dir || item.size > max_sz) {
                 return None;
             }
-        }
 
         if aqs.date_after.is_some() || aqs.date_before.is_some() {
             let mod_ts = item
                 .modified
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)?;
-            if let Some(after) = aqs.date_after {
-                if mod_ts < after {
+            if let Some(after) = aqs.date_after
+                && mod_ts < after {
                     return None;
                 }
-            }
-            if let Some(before) = aqs.date_before {
-                if mod_ts > before {
+            if let Some(before) = aqs.date_before
+                && mod_ts > before {
                     return None;
                 }
-            }
         }
 
         if aqs.created_after.is_some() || aqs.created_before.is_some() {
@@ -1912,16 +1933,14 @@ impl SearchService {
                 .created
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)?;
-            if let Some(after) = aqs.created_after {
-                if crt_ts < after {
+            if let Some(after) = aqs.created_after
+                && crt_ts < after {
                     return None;
                 }
-            }
-            if let Some(before) = aqs.created_before {
-                if crt_ts > before {
+            if let Some(before) = aqs.created_before
+                && crt_ts > before {
                     return None;
                 }
-            }
         }
 
         let item_key = item.path.to_string_lossy().to_string();
@@ -2025,20 +2044,19 @@ impl SearchService {
 
         if let Some((score, indices)) = name_match {
             // If metadata search is also enabled, optionally attach metadata summary
-            if snippet.is_none() && options.search_metadata && !is_dir {
-                if let Ok(ext_props) = ExtendedMetadataExtractor::extract(&item.path) {
+            if snippet.is_none() && options.search_metadata && !is_dir
+                && let Ok(ext_props) = ExtendedMetadataExtractor::extract(&item.path) {
                     let s = ext_props.summary_string();
                     if !s.is_empty() {
                         snippet = Some(format!("Meta: {}", s));
                     }
                 }
-            }
             return Some((score, indices, snippet));
         }
 
         // 6. If filename didn't match, check Full-Text Metadata Search (when enabled)
-        if options.search_metadata {
-            if let Some(meta_snip) = search_file_metadata(
+        if options.search_metadata
+            && let Some(meta_snip) = search_file_metadata(
                 &item.path,
                 &item.name,
                 is_dir,
@@ -2051,11 +2069,10 @@ impl SearchService {
             ) {
                 return Some((950, Vec::new(), Some(meta_snip)));
             }
-        }
 
         // 7. If filename and metadata didn't match, check Full-Text Content Search (when enabled)
-        if options.search_content && !is_dir {
-            if let Some(content_snip) = search_file_content(
+        if options.search_content && !is_dir
+            && let Some(content_snip) = search_file_content(
                 item.path.as_path(),
                 text_q,
                 compiled_regex.as_ref(),
@@ -2063,7 +2080,6 @@ impl SearchService {
             ) {
                 return Some((900, Vec::new(), Some(content_snip)));
             }
-        }
 
         None
     }
@@ -2078,6 +2094,7 @@ impl Default for SearchService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::views::main_view::SearchState;
 
     #[test]
     fn test_search_service_new() {

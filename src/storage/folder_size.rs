@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::fs;
 
 pub struct FolderSizeService;
 
@@ -66,7 +65,17 @@ fn in_flight_dirs() -> &'static Mutex<HashSet<PathBuf>> {
 /// Normalize a path key so trailing-slash or case differences on Windows don't miss cache.
 #[inline]
 fn normalize_key(dir: &Path) -> PathBuf {
-    dir.to_path_buf()
+    let mut s = dir.to_string_lossy().into_owned();
+    while (s.ends_with('\\') || s.ends_with('/')) && s.len() > 1 {
+        if cfg!(windows) && s.len() == 3 && s.as_bytes()[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+    if cfg!(windows) {
+        s.make_ascii_lowercase();
+    }
+    PathBuf::from(s)
 }
 
 /// Compute a fast single-stat metadata signature (`mtime` in seconds/nanos) without
@@ -87,20 +96,20 @@ fn fast_dir_signature(dir: &Path) -> Option<u64> {
 /// Never touches the disk and never blocks the UI thread if a background writer holds the lock.
 #[inline]
 pub fn peek_cached_size(dir: &Path) -> Option<u64> {
+    let key = normalize_key(dir);
     let guard = size_cache().try_read().ok()?;
-    guard.get(dir).filter(|e| !e.dirty).map(|e| e.size)
+    guard.get(&key).filter(|e| !e.dirty).map(|e| e.size)
 }
 
 /// Fast cached folder size lookup. Checks the in-memory hashed cache first without blocking
 /// directory enumeration. If an entry exists and is not marked dirty, returns its cached size.
 pub fn cached_size(dir: &Path) -> Option<u64> {
-    if let Ok(guard) = size_cache().try_read() {
-        if let Some(entry) = guard.get(dir) {
-            if !entry.dirty {
+    let key = normalize_key(dir);
+    if let Ok(guard) = size_cache().try_read()
+        && let Some(entry) = guard.get(&key)
+            && !entry.dirty {
                 return Some(entry.size);
             }
-        }
-    }
     None
 }
 
@@ -162,31 +171,38 @@ pub fn refresh_changed_branch_background(changed_path: PathBuf) {
 pub fn compute_and_store(dir: &Path) -> u64 {
     ensure_persistent_cache_loaded();
 
-    // Fast path: if already cached, clean, and signature matches, return immediately.
+    let key = normalize_key(dir);
+    // Fast path: if already cached, clean, and signature matches non-zero, return immediately.
     let current_sig = fast_dir_signature(dir).unwrap_or(0);
-    if let Ok(guard) = size_cache().read() {
-        if let Some(entry) = guard.get(dir) {
-            if !entry.dirty && (entry.sig == current_sig || current_sig == 0) {
+    if let Ok(guard) = size_cache().read()
+        && let Some(entry) = guard.get(&key)
+            && !entry.dirty && current_sig != 0 && entry.sig == current_sig {
                 return entry.size;
             }
-        }
-    }
-
-    let key = normalize_key(dir);
     // Deduplicate concurrent walks of the exact same directory.
-    {
-        if let Ok(mut inflight) = in_flight_dirs().lock() {
-            if !inflight.insert(key.clone()) {
-                // Another worker is already walking this directory; return whatever is in cache
-                // or wait briefly.
-                drop(inflight);
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                if let Some(sz) = peek_cached_size(dir) {
-                    return sz;
-                }
+    struct InFlightGuard(PathBuf);
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            if let Ok(mut inflight) = in_flight_dirs().lock() {
+                inflight.remove(&self.0);
             }
         }
     }
+    let _in_flight_guard = {
+        let mut acquired = false;
+        if let Ok(mut inflight) = in_flight_dirs().lock() {
+            acquired = inflight.insert(key.clone());
+        }
+        if !acquired {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Some(sz) = peek_cached_size(dir) {
+                return sz;
+            }
+            None
+        } else {
+            Some(InFlightGuard(key.clone()))
+        }
+    };
 
     let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(256));
     let total = walk_parallel_bottom_up(dir, 0, false, &collected);
@@ -233,15 +249,12 @@ fn walk_parallel_bottom_up(
     }
 
     let dir_sig = fast_dir_signature(dir).unwrap_or(0);
-    if !force_full && depth > 0 {
-        if let Ok(guard) = size_cache().try_read() {
-            if let Some(existing) = guard.get(dir) {
-                if !existing.dirty && dir_sig != 0 && existing.sig == dir_sig {
+    if !force_full && depth > 0
+        && let Ok(guard) = size_cache().try_read()
+            && let Some(existing) = guard.get(dir)
+                && !existing.dirty && dir_sig != 0 && existing.sig == dir_sig {
                     return existing.size;
                 }
-            }
-        }
-    }
 
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
@@ -278,8 +291,8 @@ fn walk_parallel_bottom_up(
 
     // Cache intermediate directories (up to depth 16 to bound memory on huge trees while covering
     // all normal user navigation depths).
-    if depth <= 16 {
-        if let Ok(mut batch) = collected.lock() {
+    if depth <= 16
+        && let Ok(mut batch) = collected.lock() {
             batch.push((
                 dir.to_path_buf(),
                 CacheEntry {
@@ -300,7 +313,6 @@ fn walk_parallel_bottom_up(
                 }
             }
         }
-    }
 
     total
 }
@@ -343,14 +355,13 @@ pub fn ensure_persistent_cache_loaded() {
             );
         }
     }
-    if !loaded.is_empty() {
-        if let Ok(mut guard) = size_cache().write() {
+    if !loaded.is_empty()
+        && let Ok(mut guard) = size_cache().write() {
             for (k, v) in loaded {
                 guard.entry(k).or_insert(v);
             }
             CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
         }
-    }
 }
 
 /// Persist the current hashed folder-size index to disk atomically.

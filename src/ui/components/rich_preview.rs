@@ -123,16 +123,13 @@ impl CodeLanguage {
 
 /// Theme for syntax highlighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum HighlightTheme {
+    #[default]
     Dark,
     Light,
 }
 
-impl Default for HighlightTheme {
-    fn default() -> Self {
-        HighlightTheme::Dark
-    }
-}
 
 /// Preview configuration options.
 #[derive(Debug, Clone, PartialEq)]
@@ -228,7 +225,7 @@ impl PreviewService {
     }
 
     /// Detects the preview type for a given file path.
-    pub fn detect_preview_type(&self, path: &PathBuf) -> PreviewType {
+    pub fn detect_preview_type(&self, path: &std::path::Path) -> PreviewType {
         path.extension()
             .and_then(|e| e.to_str())
             .map(PreviewType::from_extension)
@@ -236,7 +233,7 @@ impl PreviewService {
     }
 
     /// Checks if a file type is supported for preview.
-    pub fn is_supported(&self, path: &PathBuf) -> bool {
+    pub fn is_supported(&self, path: &std::path::Path) -> bool {
         self.detect_preview_type(path) != PreviewType::Unknown
     }
 
@@ -278,7 +275,7 @@ impl PreviewService {
     }
 
     /// Gets the language for syntax highlighting.
-    pub fn get_language(&self, path: &PathBuf) -> CodeLanguage {
+    pub fn get_language(&self, path: &std::path::Path) -> CodeLanguage {
         path.extension()
             .and_then(|e| e.to_str())
             .map(CodeLanguage::from_extension)
@@ -401,8 +398,7 @@ mod tests {
 
     #[test]
     fn test_preview_service_new() {
-        let service = PreviewService::new();
-        drop(service);
+        let _service = PreviewService::new();
     }
 
     #[test]

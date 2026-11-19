@@ -19,8 +19,7 @@ pub enum TerminalType {
 impl std::fmt::Display for TerminalType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TerminalType::Cmd => write!(f, "Command Prompt (cmd.exe)"),
-            TerminalType::CommandPrompt => write!(f, "Command Prompt"),
+            TerminalType::Cmd | TerminalType::CommandPrompt => write!(f, "Command Prompt"),
             TerminalType::PowerShell => write!(f, "PowerShell"),
             TerminalType::PowerShell7Core => write!(f, "PowerShell 7 Core"),
             TerminalType::WindowsTerminal => write!(f, "Windows Terminal"),
@@ -96,20 +95,18 @@ impl TerminalService {
                 if try_spawn("wt.exe", &["-d", &path_str], false) {
                     true
                 } else {
-                    try_spawn("cmd.exe", &["/C", "start", "wt.exe", "-d", &path_str], false)
+                    try_spawn("cmd.exe", &["/C", "start", "", "wt.exe", "-d", &path_str], false)
                 }
             }
             TerminalType::PowerShell => {
-                let cmd_arg = format!("Set-Location -LiteralPath '{}'", path_str.replace('\'', "''"));
-                try_spawn("powershell.exe", &["-NoExit", "-Command", &cmd_arg], true)
+                // `cmd.current_dir(working_dir)` already sets the working directory without shell interpolation.
+                try_spawn("powershell.exe", &["-NoExit"], true)
             }
             TerminalType::PowerShell7Core => {
-                let cmd_arg = format!("Set-Location -LiteralPath '{}'", path_str.replace('\'', "''"));
-                try_spawn("pwsh.exe", &["-NoExit", "-Command", &cmd_arg], true)
+                try_spawn("pwsh.exe", &["-NoExit"], true)
             }
             TerminalType::Cmd | TerminalType::CommandPrompt => {
-                let cmd_arg = format!("cd /d \"{}\"", path_str);
-                try_spawn("cmd.exe", &["/K", &cmd_arg], true)
+                try_spawn("cmd.exe", &[], true)
             }
             TerminalType::GitBash => {
                 let git_bash = std::path::Path::new(r"C:\Program Files\Git\bin\bash.exe");
@@ -118,7 +115,7 @@ impl TerminalService {
                 } else {
                     "bash.exe"
                 };
-                try_spawn(exe, &["--cd", &path_str], true)
+                try_spawn(exe, &["--login", "-i"], true)
             }
             TerminalType::Wsl => {
                 try_spawn("wsl.exe", &["--cd", &path_str], true)
@@ -133,12 +130,10 @@ impl TerminalService {
         if try_spawn("wt.exe", &["-d", &path_str], false) {
             return Ok(());
         }
-        let ps_arg = format!("Set-Location -LiteralPath '{}'", path_str.replace('\'', "''"));
-        if try_spawn("powershell.exe", &["-NoExit", "-Command", &ps_arg], true) {
+        if try_spawn("powershell.exe", &["-NoExit"], true) {
             return Ok(());
         }
-        let cmd_arg = format!("cd /d \"{}\"", path_str);
-        if try_spawn("cmd.exe", &["/K", &cmd_arg], true) {
+        if try_spawn("cmd.exe", &[], true) {
             return Ok(());
         }
 
@@ -436,14 +431,12 @@ mod tests {
     #[test]
     fn test_terminal_type_variants() {
         // Verify all variants exist and can be constructed
-        let variants = vec![
-            TerminalType::Cmd,
+        let variants = [TerminalType::Cmd,
             TerminalType::PowerShell,
             TerminalType::PowerShell7Core,
             TerminalType::WindowsTerminal,
             TerminalType::GitBash,
-            TerminalType::Wsl,
-        ];
+            TerminalType::Wsl];
         assert_eq!(variants.len(), 6);
     }
 
@@ -519,7 +512,7 @@ mod tests {
 
     #[test]
     fn test_terminal_service_default() {
-        let service = TerminalService::default();
+        let service = TerminalService;
         let _ = service;
     }
 

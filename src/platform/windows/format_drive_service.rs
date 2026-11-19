@@ -2,23 +2,20 @@
 //! Provides functionality to invoke the Windows format dialog for a drive
 //! Uses Windows API: ShellExec or format.com via cmd
 
-use anyhow::{Context, Result};
-use std::path::Path;
+use anyhow::Result;
 
 /// Filesystem type for formatting
+#[allow(non_camel_case_types)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum FileSystemType {
+    #[default]
     NTFS,
     FAT32,
     exFAT,
     ReFS,
 }
 
-impl Default for FileSystemType {
-    fn default() -> Self {
-        Self::NTFS
-    }
-}
 
 impl FileSystemType {
     /// Returns the Windows format string for this filesystem
@@ -34,16 +31,13 @@ impl FileSystemType {
 
 /// Quick format option
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum QuickFormat {
+    #[default]
     Quick,
     Full,
 }
 
-impl Default for QuickFormat {
-    fn default() -> Self {
-        Self::Quick
-    }
-}
 
 /// Result of a format drive operation
 #[derive(Debug)]
@@ -68,10 +62,6 @@ impl FormatDriveService {
     /// The user must confirm the format in the dialog.
     #[cfg(windows)]
     pub async fn open_format_dialog(&self, drive_letter: char) -> Result<FormatDriveResult> {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-        use std::process::Command;
-
         // Validate drive letter
         if !drive_letter.is_ascii_alphabetic() {
             return Ok(FormatDriveResult {
@@ -82,60 +72,67 @@ impl FormatDriveService {
         }
 
         #[cfg(test)]
-        return Ok(FormatDriveResult {
-            success: true,
-            drive_letter: drive_letter.to_ascii_uppercase(),
-            error_message: None,
-        });
-
-        let drive_path = format!("{}:\\", drive_letter.to_ascii_uppercase());
-        tracing::info!("Opening format dialog for drive: {}", drive_path);
-
-        // Use PowerShell to invoke the format dialog via Shell.Explore
-        let ps_script = format!(
-            r#"Add-Type -Shell32 -Namespace Win32 -Name Api32 -PassThru -MemberDefinition @'
-[DllImport("shell32.dll", CharSet=CharSet.Auto)]
-public static extern IntPtr ShellExecute(IntPtr hwnd, string lpOperation, string lpFile, string lpParameters, string lpDirectory, int nShowCmd);
-'@ | Out-Null
-$path = '{}'
-[Win32.Api32]::ShellExecute([IntPtr]::Zero, "format", $path, $null, $null, 1)"#,
-            drive_path.replace("'", "''")
-        );
-
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps_script])
-            .output()
-            .context("Failed to execute PowerShell for format dialog")?;
-
-        if output.status.success() {
+        {
             Ok(FormatDriveResult {
                 success: true,
                 drive_letter: drive_letter.to_ascii_uppercase(),
                 error_message: None,
             })
-        } else {
-            // Try alternative approach using explorer
-            let mut explorer_cmd = Command::new("explorer");
-            explorer_cmd.args([&drive_path]);
-            explorer_cmd
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            let explorer_result = explorer_cmd.spawn();
+        }
+        #[cfg(not(test))]
+        {
+            use anyhow::Context as _;
+            use std::process::Command;
 
-            match explorer_result {
-                Ok(_) => Ok(FormatDriveResult {
+            let drive_path = format!("{}:\\", drive_letter.to_ascii_uppercase());
+            tracing::info!("Opening format dialog for drive: {}", drive_path);
+
+            // Use PowerShell to invoke the format dialog via Shell.Explore
+            let ps_script = format!(
+                r#"Add-Type -Shell32 -Namespace Win32 -Name Api32 -PassThru -MemberDefinition @'
+[DllImport("shell32.dll", CharSet=CharSet.Auto)]
+public static extern IntPtr ShellExecute(IntPtr hwnd, string lpOperation, string lpFile, string lpParameters, string lpDirectory, int nShowCmd);
+'@ | Out-Null
+$path = '{}'
+[Win32.Api32]::ShellExecute([IntPtr]::Zero, "format", $path, $null, $null, 1)"#,
+                drive_path.replace("'", "''")
+            );
+
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps_script])
+                .output()
+                .context("Failed to execute PowerShell for format dialog")?;
+
+            if output.status.success() {
+                Ok(FormatDriveResult {
                     success: true,
                     drive_letter: drive_letter.to_ascii_uppercase(),
-                    error_message: Some(
-                        "Opened drive in explorer instead of format dialog".to_string(),
-                    ),
-                }),
-                Err(e) => Ok(FormatDriveResult {
-                    success: false,
-                    drive_letter: drive_letter.to_ascii_uppercase(),
-                    error_message: Some(format!("Failed to open format dialog: {}", e)),
-                }),
+                    error_message: None,
+                })
+            } else {
+                // Try alternative approach using explorer
+                let mut explorer_cmd = Command::new("explorer");
+                explorer_cmd.args([&drive_path]);
+                explorer_cmd
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let explorer_result = explorer_cmd.spawn();
+
+                match explorer_result {
+                    Ok(_) => Ok(FormatDriveResult {
+                        success: true,
+                        drive_letter: drive_letter.to_ascii_uppercase(),
+                        error_message: Some(
+                            "Opened drive in explorer instead of format dialog".to_string(),
+                        ),
+                    }),
+                    Err(e) => Ok(FormatDriveResult {
+                        success: false,
+                        drive_letter: drive_letter.to_ascii_uppercase(),
+                        error_message: Some(format!("Failed to open format dialog: {}", e)),
+                    }),
+                }
             }
         }
     }
@@ -158,8 +155,6 @@ $path = '{}'
         drive_letter: char,
         filesystem: FileSystemType,
     ) -> Result<FormatDriveResult> {
-        use std::process::Command;
-
         // Validate drive letter
         if !drive_letter.is_ascii_alphabetic() {
             return Ok(FormatDriveResult {
@@ -170,38 +165,51 @@ $path = '{}'
         }
 
         #[cfg(test)]
-        return Ok(FormatDriveResult {
-            success: true,
-            drive_letter: drive_letter.to_ascii_uppercase(),
-            error_message: None,
-        });
-
-        let drive_path = format!("{}:", drive_letter.to_ascii_uppercase());
-        tracing::info!(
-            "Performing quick format on drive: {} with filesystem: {}",
-            drive_path,
-            filesystem.format_string()
-        );
-
-        // Use format.com via cmd (requires administrator privileges)
-        let output = Command::new("cmd")
-            .args(["/c", "format", &drive_path, "/FS:NTFS", "/Q", "/Y"])
-            .output()
-            .context("Failed to execute format command")?;
-
-        if output.status.success() {
+        {
+            let _ = filesystem;
             Ok(FormatDriveResult {
                 success: true,
                 drive_letter: drive_letter.to_ascii_uppercase(),
                 error_message: None,
             })
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            Ok(FormatDriveResult {
-                success: false,
-                drive_letter: drive_letter.to_ascii_uppercase(),
-                error_message: Some(format!("Format failed: {}", stderr)),
-            })
+        }
+
+        #[cfg(not(test))]
+        {
+            use anyhow::Context as _;
+            use std::os::windows::process::CommandExt;
+            use std::process::Command;
+
+            let drive_path = format!("{}:", drive_letter.to_ascii_uppercase());
+            tracing::info!(
+                "Performing quick format on drive: {} with filesystem: {}",
+                drive_path,
+                filesystem.format_string()
+            );
+
+            // Use format.com via cmd (requires administrator privileges)
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let fs_flag = format!("/FS:{}", filesystem.format_string());
+            let output = Command::new("cmd")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["/c", "format", &drive_path, &fs_flag, "/Q", "/Y"])
+                .output()
+                .context("Failed to execute format command")?;
+
+            if output.status.success() {
+                Ok(FormatDriveResult {
+                    success: true,
+                    drive_letter: drive_letter.to_ascii_uppercase(),
+                    error_message: None,
+                })
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                Ok(FormatDriveResult {
+                    success: false,
+                    drive_letter: drive_letter.to_ascii_uppercase(),
+                    error_message: Some(format!("Format failed: {}", stderr)),
+                })
+            }
         }
     }
 
@@ -343,10 +351,8 @@ mod tests {
     #[test]
     fn test_service_creation() {
         let service = FormatDriveService::new();
-        let default_service = FormatDriveService::default();
-        assert!(true); // Both created successfully
-        let _ = default_service;
-        let _ = service;
+        let default_service = FormatDriveService;
+        let _ = (service, default_service);
     }
 
     #[tokio::test]

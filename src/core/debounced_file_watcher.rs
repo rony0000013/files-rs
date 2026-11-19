@@ -292,7 +292,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_empty_batch_when_no_events() {
-        let temp_dir = TempDir::new().unwrap();
+        let _temp_dir = TempDir::new().unwrap();
         let debounce_duration = Duration::from_millis(50);
 
         let (_watcher, mut receiver) = DebouncedFileWatcher::new(debounce_duration).unwrap();

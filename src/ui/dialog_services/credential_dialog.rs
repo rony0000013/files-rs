@@ -2,24 +2,21 @@
 //! State machine for CredentialDialog (username/password for network shares).
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 /// Credential save options
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum CredentialSaveOption {
+    #[default]
     None,
     Remember,
     RememberPermanently,
 }
 
-impl Default for CredentialSaveOption {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 /// State for CredentialDialog
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct CredentialState {
     /// Target/server URL
     pub server: String,
@@ -39,20 +36,6 @@ pub struct CredentialState {
     pub error: Option<String>,
 }
 
-impl Default for CredentialState {
-    fn default() -> Self {
-        Self {
-            server: String::new(),
-            share: None,
-            username: String::new(),
-            password: String::new(),
-            show_password: false,
-            save_option: CredentialSaveOption::default(),
-            domain: None,
-            error: None,
-        }
-    }
-}
 
 impl CredentialState {
     /// Create a new credential state for a server

@@ -1,15 +1,12 @@
 use anyhow::{anyhow, Result};
 
 #[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-#[cfg(windows)]
 use windows::core::{PCWSTR, PWSTR};
 #[cfg(windows)]
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 #[cfg(windows)]
 use windows::Win32::Security::Credentials::{
-    CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
-    CRED_ENUMERATE_ALL_CREDENTIALS, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE,
+    CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE,
     CRED_TYPE_DOMAIN_PASSWORD,
 };
 
@@ -35,7 +32,7 @@ impl NetworkCredentialsService {
             .collect();
         let mut wide_username: Vec<u16> =
             username.encode_utf16().chain(std::iter::once(0)).collect();
-        let wide_password: Vec<u16> = password.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide_password: Vec<u16> = password.encode_utf16().collect();
 
         let credential = CREDENTIALW {
             Flags: CRED_FLAGS(0),
@@ -96,11 +93,17 @@ impl NetworkCredentialsService {
                     {
                         String::new()
                     } else {
-                        let len = (cred.CredentialBlobSize as usize) / 2;
-                        String::from_utf16_lossy(std::slice::from_raw_parts(
-                            cred.CredentialBlob as *const u16,
-                            len,
-                        ))
+                        let raw_bytes = std::slice::from_raw_parts(
+                            cred.CredentialBlob,
+                            cred.CredentialBlobSize as usize,
+                        );
+                        let u16s: Vec<u16> = raw_bytes
+                            .as_chunks::<2>().0.iter()
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .collect();
+                        String::from_utf16_lossy(&u16s)
+                            .trim_end_matches('\0')
+                            .to_string()
                     };
 
                     CredFree(credential as *mut _);
@@ -108,7 +111,7 @@ impl NetworkCredentialsService {
                     Ok(Some((username, password)))
                 }
                 Err(e) => {
-                    if e.code().0 as u32 == ERROR_NOT_FOUND.0 {
+                    if e.code() == ERROR_NOT_FOUND.to_hresult() {
                         Ok(None)
                     } else {
                         Err(anyhow!("Failed to read credentials: {}", e))
@@ -156,12 +159,17 @@ impl NetworkCredentialsService {
             let mut count: u32 = 0;
             let mut credentials: *mut *mut CREDENTIALW = std::ptr::null_mut();
 
-            CredEnumerateW(
+            if let Err(e) = CredEnumerateW(
                 PCWSTR(wide_filter.as_ptr()),
-                Some(CRED_ENUMERATE_ALL_CREDENTIALS),
+                None,
                 &mut count,
                 &mut credentials,
-            )?;
+            ) {
+                if e.code() == ERROR_NOT_FOUND.to_hresult() {
+                    return Ok(Vec::new());
+                }
+                return Err(anyhow!("Failed to enumerate credentials: {}", e));
+            }
 
             let mut targets = Vec::new();
             for i in 0..count as isize {
@@ -233,9 +241,7 @@ mod tests {
 
     #[test]
     fn test_service_creation() {
-        let service = NetworkCredentialsService::new();
-        // Basic creation test
-        drop(service);
+        let _service = NetworkCredentialsService::new();
     }
 
     #[test]

@@ -8,18 +8,15 @@ use std::process::Command;
 
 /// User impersonation mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum ImpersonationMode {
     /// Run with credentials from specific username/password
     SpecificUser,
     /// Run as another user via Windows UAC prompt
+    #[default]
     AsDifferentUser,
 }
 
-impl Default for ImpersonationMode {
-    fn default() -> Self {
-        Self::AsDifferentUser
-    }
-}
 
 /// Result of a run as operation
 #[derive(Debug)]
@@ -121,28 +118,29 @@ impl RunAsAnotherUserService {
         password: &str,
         arguments: &[&str],
     ) -> Result<RunAsResult> {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::process::CommandExt;
 
         let path_str = path.to_str().context("Invalid path string")?;
-
         let args_string = arguments.join(" ");
 
-        // Use PowerShell Start-Process with -Credential for secure credential handling
-        let ps_script = format!(
-            r#"
-            $password = ConvertTo-SecureString '{}' -AsPlainText -Force
-            $credential = New-Object System.Management.Automation.PSCredential('{}', $password)
-            Start-Process -FilePath '{}' -ArgumentList '{}' -Credential $credential -PassThru | Select-Object -ExpandProperty Id
-            "#,
-            password.replace("'", "''"),
-            username.replace("'", "''"),
-            path_str.replace("'", "''"),
-            args_string.replace("'", "''")
-        );
+        // Pass inputs via environment variables to avoid PowerShell command injection.
+        let ps_script = r#"
+$password = ConvertTo-SecureString $env:FILES_RUNAS_PASS -AsPlainText -Force
+$credential = New-Object System.Management.Automation.PSCredential($env:FILES_RUNAS_USER, $password)
+if ([string]::IsNullOrEmpty($env:FILES_RUNAS_ARGS)) {
+    Start-Process -FilePath $env:FILES_RUNAS_PATH -Credential $credential -PassThru | Select-Object -ExpandProperty Id
+} else {
+    Start-Process -FilePath $env:FILES_RUNAS_PATH -ArgumentList $env:FILES_RUNAS_ARGS -Credential $credential -PassThru | Select-Object -ExpandProperty Id
+}
+"#;
 
         let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps_script])
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+            .env("FILES_RUNAS_PASS", password)
+            .env("FILES_RUNAS_USER", username)
+            .env("FILES_RUNAS_PATH", path_str)
+            .env("FILES_RUNAS_ARGS", args_string)
+            .creation_flags(0x08000000)
             .output()
             .context("Failed to execute PowerShell for run with credentials")?;
 
@@ -260,14 +258,12 @@ mod tests {
 
     #[test]
     fn test_service_creation() {
-        let service = RunAsAnotherUserService::new();
-        let default_service = RunAsAnotherUserService::default();
-        assert!(true); // Both created successfully
-        let _ = default_service;
-        let _ = service;
+        let _service = RunAsAnotherUserService::new();
+        let _default_service = RunAsAnotherUserService;
     }
 
     #[tokio::test]
+    #[ignore = "spawns live external runas process"]
     async fn test_run_as_different_user_accepts_valid_path() {
         let service = RunAsAnotherUserService::new();
         let path = Path::new("C:\\Windows\\System32\\notepad.exe");
@@ -276,6 +272,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "spawns live external PowerShell process"]
     async fn test_run_with_credentials_accepts_valid_params() {
         let service = RunAsAnotherUserService::new();
         let path = Path::new("C:\\Windows\\System32\\notepad.exe");
@@ -286,6 +283,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "queries live Windows accounts via net.exe"]
     async fn test_user_exists_returns_result() {
         let service = RunAsAnotherUserService::new();
         let result = service.user_exists("Administrator").await;

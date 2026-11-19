@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Represents information about the Recycle Bin
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct RecycleBinInfo {
     /// Total size of items in the Recycle Bin in bytes
     pub total_size: u64,
@@ -15,14 +16,6 @@ pub struct RecycleBinInfo {
     pub item_count: u64,
 }
 
-impl Default for RecycleBinInfo {
-    fn default() -> Self {
-        Self {
-            total_size: 0,
-            item_count: 0,
-        }
-    }
-}
 
 /// Result of a restore operation
 #[derive(Debug)]
@@ -35,6 +28,7 @@ pub struct RestoreResult {
 
 /// Represents a single item in the Recycle Bin
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub struct RecycleBinItem {
     /// Original path before deletion
     pub original_path: String,
@@ -50,18 +44,6 @@ pub struct RecycleBinItem {
     pub is_dir: bool,
 }
 
-impl Default for RecycleBinItem {
-    fn default() -> Self {
-        Self {
-            original_path: String::new(),
-            name: String::new(),
-            size: 0,
-            date_deleted: None,
-            original_parent: None,
-            is_dir: false,
-        }
-    }
-}
 
 impl RecycleBinItem {
     /// Human-readable item type description (Files-community parity).
@@ -163,9 +145,14 @@ impl RecycleBinService {
             name = path_str.replace('\'', "''")
         );
 
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .output()?;
+        let output = {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .creation_flags(0x08000000)
+                .stdin(std::process::Stdio::null())
+                .output()?
+        };
 
         if output.status.success() {
             Ok(RestoreResult {
@@ -271,29 +258,17 @@ impl RecycleBinService {
     /// Empties the Recycle Bin
     #[cfg(windows)]
     pub async fn empty(&self) -> Result<()> {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::UI::Shell::{
             SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
         };
 
-        let drives = ['C', 'D', 'E', 'F', 'G'];
-        for drive in drives {
-            if std::path::Path::new(&format!("{}:\\", drive)).exists() {
-                let drive_path: Vec<u16> = OsStr::new(&format!("{}:\\", drive))
-                    .encode_wide()
-                    .chain(std::iter::once(0))
-                    .collect();
-
-                unsafe {
-                    let _ = SHEmptyRecycleBinW(
-                        None,
-                        PCWSTR(drive_path.as_ptr()),
-                        SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
-                    );
-                }
-            }
+        unsafe {
+            let _ = SHEmptyRecycleBinW(
+                None,
+                PCWSTR::null(),
+                SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+            );
         }
 
         Ok(())
@@ -387,7 +362,7 @@ impl RecycleBinService {
         }
         let utf16_slice = &bytes[path_offset..];
         let u16_iter = utf16_slice
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&ch| ch != 0)
             .collect::<Vec<u16>>();
@@ -466,8 +441,8 @@ impl RecycleBinService {
                         continue;
                     }
                     let i_path = entry.path();
-                    if let Some(parsed) = Self::parse_dollar_i_file(&i_path, &sid_path, &fname) {
-                        if parsed.original_path.eq_ignore_ascii_case(&target_str) {
+                    if let Some(parsed) = Self::parse_dollar_i_file(&i_path, &sid_path, &fname)
+                        && parsed.original_path.eq_ignore_ascii_case(&target_str) {
                             let r_path = sid_path.join(format!("$R{}", &fname[2..]));
                             if r_path.exists() {
                                 if let Some(parent) = target_orig_path.parent() {
@@ -478,7 +453,6 @@ impl RecycleBinService {
                                 return Ok(Some(parsed.original_path));
                             }
                         }
-                    }
                 }
             }
         }
@@ -504,8 +478,8 @@ impl RecycleBinService {
                         continue;
                     }
                     let i_path = entry.path();
-                    if let Some(parsed) = Self::parse_dollar_i_file(&i_path, &sid_path, &fname) {
-                        if parsed.original_path.eq_ignore_ascii_case(&target_str) {
+                    if let Some(parsed) = Self::parse_dollar_i_file(&i_path, &sid_path, &fname)
+                        && parsed.original_path.eq_ignore_ascii_case(&target_str) {
                             let r_path = sid_path.join(format!("$R{}", &fname[2..]));
                             if r_path.is_dir() {
                                 let _ = std::fs::remove_dir_all(&r_path);
@@ -515,7 +489,6 @@ impl RecycleBinService {
                             let _ = std::fs::remove_file(&i_path);
                             return Ok(true);
                         }
-                    }
                 }
             }
         }
@@ -755,6 +728,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "mutates live system Recycle Bin"]
     async fn test_restore_all_returns_result() {
         let service = RecycleBinService::new();
         let result = service.restore_all().await;
@@ -767,16 +741,46 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "mutates live system Recycle Bin"]
     async fn test_empty_recycle_bin() {
         let service = RecycleBinService::new();
         let result = service.empty().await;
         assert!(result.is_ok());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_parse_dollar_i_file_synthetic_v2() {
+        let dir = tempfile::tempdir().unwrap();
+        let i_name = "$IABCD12.txt";
+        let r_name = "$RABCD12.txt";
+        let i_path = dir.path().join(i_name);
+        let r_path = dir.path().join(r_name);
+        std::fs::write(&r_path, b"hello").unwrap();
+
+        let orig = "C:\\Users\\Test\\report.txt";
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&2u64.to_le_bytes()); // version 2
+        buf.extend_from_slice(&42u64.to_le_bytes()); // file size
+        buf.extend_from_slice(&133_500_000_000_000_000u64.to_le_bytes()); // FILETIME
+        buf.extend_from_slice(&(orig.encode_utf16().count() as u32 + 1).to_le_bytes()); // path len in UTF-16 chars
+        for u in orig.encode_utf16().chain(std::iter::once(0)) {
+            buf.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&i_path, &buf).unwrap();
+
+        let parsed = RecycleBinService::parse_dollar_i_file(&i_path, dir.path(), i_name)
+            .expect("synthetic $I v2 entry should parse");
+        assert_eq!(parsed.original_path, orig);
+        assert_eq!(parsed.name, "report.txt");
+        assert_eq!(parsed.size, 42);
+        assert!(!parsed.is_dir);
+    }
+
     #[test]
     fn test_new_service_is_default() {
         let _service = RecycleBinService::new();
-        let _default_service = RecycleBinService::default();
+        let _default_service = RecycleBinService;
     }
 
     #[test]

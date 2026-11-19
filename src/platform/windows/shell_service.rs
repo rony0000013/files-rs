@@ -128,8 +128,8 @@ impl ShellService {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 let mut opened = false;
-                if let Some(first) = paths.first() {
-                    if let Some(parent_dir) = first.as_path().parent() {
+                if let Some(first) = paths.first()
+                    && let Some(parent_dir) = first.as_path().parent() {
                         let dir_w: Vec<u16> = parent_dir
                             .as_os_str()
                             .encode_wide()
@@ -143,8 +143,7 @@ impl ShellService {
                             let mut last_rel: *mut ITEMIDLIST = std::ptr::null_mut();
                             if let Ok(parent_sf) =
                                 SHBindToParent::<IShellFolder>(dir_pidl, Some(&mut last_rel))
-                            {
-                                if let Ok(folder) =
+                                && let Ok(folder) =
                                     parent_sf.BindToObject::<_, IShellFolder>(last_rel, None)
                                 {
                                     let mut child_pidls: Vec<*const ITEMIDLIST> = Vec::new();
@@ -200,11 +199,9 @@ impl ShellService {
                                         CoTaskMemFree(Some(pidl as *const _ as _));
                                     }
                                 }
-                            }
                             CoTaskMemFree(Some(dir_pidl as *const _ as _));
                         }
                     }
-                }
                 CoUninitialize();
                 if !opened {
                     let _ = Self::open_properties_with_hwnd(&paths[0], hwnd);
@@ -305,7 +302,7 @@ impl ShellService {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 

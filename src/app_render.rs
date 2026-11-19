@@ -1,10 +1,8 @@
 use crate::app_state::AppWindow;
-use crate::config::config::{SortBy, ViewMode};
-use crate::core::navigation_manager::PaneLayout;
+use crate::core::navigation_manager::{PaneFocus, PaneLayout};
 use crate::storage::storage::FileType;
 use crate::ui::components::app_background::AppBackground;
-use crate::ui::components::clipboard_manager::ClipboardState;
-use crate::ui::components::dialogs::{DialogType, DialogsView, SettingsTab};
+use crate::ui::components::dialogs::DialogType;
 use crate::ui::components::navigation_bar::{
     build_breadcrumb_dropdown, build_suggestions_dropdown, NavigationBarView,
 };
@@ -13,14 +11,15 @@ use crate::ui::components::status_bar::StatusBarView;
 use crate::ui::components::tab_bar::TabBarView;
 use crate::ui::components::toolbar::ToolbarView;
 use crate::ui::constants::UiConstants;
-use crate::ui::views::main_view::{ColumnWidths, MainView, MainViewState};
+use crate::ui::views::main_view::MainView;
 use gpui::*;
+use std::sync::OnceLock;
 
 impl Render for AppWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep maximize/restore state synced with the actual OS window state
         // across Aero Snap, titlebar drag-down restore, and double-click maximize.
-        if let Some(os_maximized) = crate::wallpaper_mica::is_main_hwnd_maximized() {
+        if let Some(os_maximized) = crate::wallpaper_mica::is_hwnd_maximized(self.state.window_hwnd) {
             self.state.is_maximized = os_maximized;
         }
         self.state.expire_button_highlight();
@@ -30,7 +29,7 @@ impl Render for AppWindow {
         // before attempting to borrow `AppCell`). If `window.viewport_size()` ever
         // lags `window.bounds().size` (e.g. if a `WM_SIZE` arrived while `AppCell`
         // was borrowed), immediately layout using `live_size` and post an async
-        // `WM_SIZE` via `sync_window_size()` so GPUI's `window.bounds_changed(cx)`
+        // `WM_SIZE` via `sync_window_size_for()` so GPUI's `window.bounds_changed(cx)`
         // updates `window.viewport_size` for `Window::draw_roots`.
         let bounds_size = window.bounds().size;
         let vp_size = window.viewport_size();
@@ -43,7 +42,7 @@ impl Render for AppWindow {
         if (f32::from(live_size.width) - f32::from(vp_size.width)).abs() > 1.0
             || (f32::from(live_size.height) - f32::from(vp_size.height)).abs() > 1.0
         {
-            crate::wallpaper_mica::sync_window_size();
+            crate::wallpaper_mica::sync_window_size_for(self.state.window_hwnd);
         }
 
         let win_bounds = window.bounds();
@@ -57,8 +56,7 @@ impl Render for AppWindow {
             || self.state.main_view.drag_state.pending_path_candidate.is_some())
             && !self.state.main_view.drag_state.os_drag_dispatched
             && self.state.window_hwnd != 0
-        {
-            if let Some((local, _screen, lbutton_down)) =
+            && let Some((local, _screen, lbutton_down)) =
                 crate::ui::components::tab_interactions::query_os_cursor_and_lbutton(
                     self.state.window_hwnd,
                     window.scale_factor(),
@@ -88,7 +86,6 @@ impl Render for AppWindow {
                     }
                 }
             }
-        }
         {
             let nav_read = self.state.navigation.read(cx);
             let tc = nav_read.tabs.tabs.len();
@@ -99,7 +96,6 @@ impl Render for AppWindow {
                 .get(nav_read.tabs.active_tab_index)
                 .map(crate::ui::components::tab_bar::tab_display_label)
                 .unwrap_or_else(|| "Files".to_string());
-            drop(nav_read);
             crate::ui::components::tab_interactions::WindowTabRegistry::upsert(
                 crate::ui::components::tab_interactions::RegisteredWindowInfo {
                     window_id: self.state.window_id,
@@ -196,12 +192,14 @@ impl Render for AppWindow {
             self.state.nav_bar.history_flyout = None;
         }
 
-        // Initialize main focus handle before borrowing state
+        // Focus handles are initialized in AppWindow::new; fall back safely if missing.
         if self.state.main_focus.is_none() {
-            self.state.main_focus = Some(cx.focus_handle());
-            // Request focus on the main content so keyboard events work
-            let focus = self.state.main_focus.clone().unwrap();
+            let focus = cx.focus_handle();
+            self.state.main_focus = Some(focus.clone());
             window.focus(&focus);
+        }
+        if self.state.breadcrumb_focus.is_none() {
+            self.state.breadcrumb_focus = Some(cx.focus_handle());
         }
         if self.state.pending_focus_main {
             self.state.pending_focus_main = false;
@@ -209,11 +207,28 @@ impl Render for AppWindow {
                 window.focus(focus);
             }
         }
+        if self.state.pending_toggle_fullscreen {
+            self.state.pending_toggle_fullscreen = false;
+            window.toggle_fullscreen();
+        }
 
-        // Miller-columns caches: keyed, so this does zero I/O unless the
-        // current directory or the selected folder changed since last frame.
-        self.state.main_view.refresh_columns_caches();
-        self.state.secondary_view.refresh_columns_caches();
+        // Non-blocking staleness check for Miller-columns caches: schedule background
+        // directory reads off the UI thread instead of doing synchronous std::fs in render().
+        if self.state.main_view.columns_caches_need_refresh()
+            || (self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual
+                && self.state.secondary_view.columns_caches_need_refresh())
+        {
+            let mut trigger = cx.to_async();
+            let weak = cx.weak_entity();
+            cx.foreground_executor()
+                .spawn(async move {
+                    weak.update(&mut trigger, |this, cx| {
+                        this.schedule_columns_caches_refresh(cx);
+                    })
+                    .ok();
+                })
+                .detach();
+        }
 
         // Opportunistic icon refresh check: if the viewport shows items
         // without cached icons (e.g. after scrolling), schedule a load.
@@ -383,7 +398,7 @@ impl Render for AppWindow {
                                                 });
                                             })
                                             .child(TabBarView::build(
-                                                &state.navigation.read(cx),
+                                                state.navigation.read(cx),
                                                 cx.entity(),
                                                 &state.tab_thumbnail_cache,
                                                 &state.tab_drag,
@@ -417,7 +432,7 @@ impl Render for AppWindow {
                                                 &state.nav_bar,
                                                 can_go_back,
                                                 can_go_forward,
-                                                state.main_view.side_pane.clone(),
+                                                state.main_view.side_pane,
                                                 cx.entity(),
                                                 &state.action_registry,
                                                 &state.status_center,
@@ -493,23 +508,38 @@ impl Render for AppWindow {
                                                             }
                                                         }
                                                         // Handle dual-pane splitter drag
-                                                        if let Some((start_x, start_ratio)) =
+                                                        if let Some((start_coord, start_ratio)) =
                                                             this.state.main_view.dual_pane_resize_start
                                                         {
-                                                            let x: f32 =
-                                                                win.mouse_position().x.into();
-                                                            let sidebar_w = if this.state.sidebar_visible {
-                                                                this.state.sidebar.width
-                                                            } else {
-                                                                0.0
-                                                            };
-                                                            let b_w: f32 = win.bounds().size.width.into();
-                                                            let vp_w_raw: f32 = win.viewport_size().width.into();
-                                                            let win_width: f32 = if b_w > 1.0 { b_w } else { vp_w_raw };
-                                                            let total_pane_w = (win_width - sidebar_w).max(300.0);
-                                                            let delta_ratio = (x - start_x) / total_pane_w;
-                                                            this.state.main_view.dual_pane_ratio =
-                                                                (start_ratio + delta_ratio).clamp(0.2, 0.8);
+                                                            match this.state.main_view.dual_pane_split {
+                                                                crate::ui::views::types::DualPaneSplit::Horizontal => {
+                                                                    let x: f32 =
+                                                                        win.mouse_position().x.into();
+                                                                    let sidebar_w = if this.state.sidebar_visible {
+                                                                        this.state.sidebar.width
+                                                                    } else {
+                                                                        0.0
+                                                                    };
+                                                                    let b_w: f32 = win.bounds().size.width.into();
+                                                                    let vp_w_raw: f32 = win.viewport_size().width.into();
+                                                                    let win_width: f32 = if b_w > 1.0 { b_w } else { vp_w_raw };
+                                                                    let total_pane_w = (win_width - sidebar_w).max(300.0);
+                                                                    let delta_ratio = (x - start_coord) / total_pane_w;
+                                                                    this.state.main_view.dual_pane_ratio =
+                                                                        (start_ratio + delta_ratio).clamp(0.2, 0.8);
+                                                                }
+                                                                crate::ui::views::types::DualPaneSplit::Vertical => {
+                                                                    let y: f32 =
+                                                                        win.mouse_position().y.into();
+                                                                    let b_h: f32 = win.bounds().size.height.into();
+                                                                    let vp_h_raw: f32 = win.viewport_size().height.into();
+                                                                    let win_height: f32 = if b_h > 1.0 { b_h } else { vp_h_raw };
+                                                                    let total_pane_h = (win_height - 150.0).max(200.0);
+                                                                    let delta_ratio = (y - start_coord) / total_pane_h;
+                                                                    this.state.main_view.dual_pane_ratio =
+                                                                        (start_ratio + delta_ratio).clamp(0.2, 0.8);
+                                                                }
+                                                            }
                                                             cx.notify();
                                                         }
                                                         // Handle column resize drag
@@ -645,18 +675,19 @@ impl Render for AppWindow {
                                                                 state.main_view.target,
                                                                 crate::ui::views::types::ViewTarget::Settings
                                                                     | crate::ui::views::types::ViewTarget::Home
-                                                            ) {
+                                                            ) || (state.main_view.pane_type
+                                                                == crate::ui::views::main_view::PaneType::Dual
+                                                                && matches!(
+                                                                    state.secondary_view.target,
+                                                                    crate::ui::views::types::ViewTarget::Settings
+                                                                        | crate::ui::views::types::ViewTarget::Home
+                                                                ))
+                                                            {
                                                                 Some(crate::ui::components::dialogs::DialogsView::pre_read_settings_data(&self.state, cx))
                                                             } else {
                                                                 None
                                                             };
                                                             let vp_w: f32 = live_size.width.into();
-                                                            let raw_vp_w: f32 =
-                                                                window.viewport_size().width.into();
-                                                            let bounds_w: f32 =
-                                                                bounds_size.width.into();
-                                                            let bounds_h: f32 =
-                                                                bounds_size.height.into();
                                                             let content_w = vp_w
                                                                 - if state.sidebar_visible {
                                                                     state.sidebar.width
@@ -729,7 +760,7 @@ impl Render for AppWindow {
         }
 
         let mut tab_floating_overlays = TabBarView::render_floating_overlays(
-            &state.navigation.read(cx),
+            state.navigation.read(cx),
             &state.tab_drag,
             &state.tab_thumbnail_cache,
             f32::from(live_size.width),
@@ -849,8 +880,8 @@ impl Render for AppWindow {
                 | Some(DialogType::SidebarContextMenu { .. })
                 | Some(DialogType::ColumnVisibilityMenu { .. })
         );
-        if menu_open {
-            if let Some((text, pos)) = &self.menu_tip {
+        if menu_open
+            && let Some((text, pos)) = &self.menu_tip {
                 base = base.child(
                     div()
                         .absolute()
@@ -871,40 +902,47 @@ impl Render for AppWindow {
                         ),
                 );
             }
-        }
 
         // Render sidebar collapsed-mode tooltip at app level (outside overflow-hidden areas)
-        if state.sidebar.collapsed {
-            if let Some(sid) = state.sidebar.tooltip_section {
+        if state.sidebar.collapsed
+            && let Some(sid) = state.sidebar.tooltip_section {
                 // Find the section index in the current display order to compute Y offset
                 let section_idx = state.sidebar.sections.iter().position(|s| s.id == sid);
                 if let (Some(idx), Some(section)) = (
                     section_idx,
                     state.sidebar.sections.iter().find(|s| s.id == sid),
                 ) {
-                    // Y offset: 28px home row + 12px scroll padding + idx * 36px per collapsed icon
-                    let tooltip_y = 40.0 + idx as f32 * 36.0;
+                    // Top chrome (40px TabBar + 46px NavBar) + 40px home/padding + idx * 36px minus scroll
+                    let tooltip_y =
+                        86.0 + 40.0 + idx as f32 * 36.0 - state.sidebar.bouncy_scroll.offset;
                     base = base.child({
                         let sidebar_w = px(UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32);
-                        let tooltip_left = sidebar_w + px(4.0);
                         crate::ui::components::sidebar::SidebarView::render_tooltip(
                             section,
                             tooltip_y,
-                            tooltip_left,
+                            sidebar_w,
                             cx.entity(),
                         )
                     });
                 }
             }
-        }
 
         // Render Back / Forward navigation history flyout when open
         if let Some((is_back, anchor_x)) = state.nav_bar.history_flyout {
             let entries: Vec<crate::core::path_util::FilesPath> = {
                 let nav = state.navigation.read(cx);
                 let tab = nav.tabs.active_tab();
+                let use_secondary = state.main_view.pane_type
+                    == crate::ui::views::main_view::PaneType::Dual
+                    && nav.active_pane == PaneFocus::Secondary;
                 if is_back {
-                    tab.history_back.iter().cloned().collect()
+                    if use_secondary {
+                        tab.secondary_history_back.iter().cloned().collect()
+                    } else {
+                        tab.history_back.iter().cloned().collect()
+                    }
+                } else if use_secondary {
+                    tab.secondary_history_forward.iter().cloned().collect()
                 } else {
                     tab.history_forward.iter().cloned().collect()
                 }
@@ -948,7 +986,7 @@ impl Render for AppWindow {
 
             let dropdown =
                 build_suggestions_dropdown(&state.nav_bar, &state.action_registry, cx.entity());
-            let view = cx.entity();
+            let view_out = cx.entity();
             base = base.child(
                 div()
                     .absolute()
@@ -956,8 +994,11 @@ impl Render for AppWindow {
                     .top(px(dropdown_top))
                     .w(px(dropdown_width))
                     .opacity(state.nav_bar.dropdown_anim.clamp(0.15, 1.0))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        view.update(cx, |this, cx| {
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down_out(move |_, _, cx| {
+                        view_out.update(cx, |this, cx| {
                             this.dismiss_omnibar(cx);
                             this.commit_rename_if_active(cx);
                         });
@@ -967,32 +1008,35 @@ impl Render for AppWindow {
         }
 
         // Render breadcrumb sibling dropdown at app root level (like tooltip pattern)
-        if state.nav_bar.breadcrumb_dropdown_open {
-            if let Some((_dx, _dy)) = state.nav_bar.breadcrumb_dropdown_position {
-                let breadcrumb_focus = cx.focus_handle();
-                if let Some(bd_dropdown) =
-                    build_breadcrumb_dropdown(&state.nav_bar, cx.entity(), breadcrumb_focus.clone())
-                {
-                    // Request focus so keyboard events go to the dropdown
-                    window.focus(&breadcrumb_focus);
+        if state.nav_bar.breadcrumb_dropdown_open
+            && let Some((_dx, _dy)) = state.nav_bar.breadcrumb_dropdown_position
+                && let Some(breadcrumb_focus) = state.breadcrumb_focus.clone()
+                    && let Some(bd_dropdown) = build_breadcrumb_dropdown(
+                        &state.nav_bar,
+                        cx.entity(),
+                        breadcrumb_focus.clone(),
+                    ) {
+                        if !breadcrumb_focus.is_focused(window) {
+                            window.focus(&breadcrumb_focus);
+                        }
 
-                    let view = cx.entity();
-                    let view2 = cx.entity();
-                    base = base.child(
-                        bd_dropdown
-                            .track_focus(&breadcrumb_focus)
-                            .on_mouse_down_out(move |_, _, cx| {
-                                view2.update(cx, |this, cx| {
-                                    this.state.nav_bar.close_breadcrumb_dropdown();
-                                    cx.notify();
-                                });
-                            })
-                            .on_scroll_wheel(
-                                move |event: &gpui::ScrollWheelEvent,
-                                      _window: &mut Window,
-                                      cx: &mut App| {
-                                    // Stop scroll propagation so main view doesn't scroll
-                                    cx.stop_propagation();
+                        let view = cx.entity();
+                        let view2 = cx.entity();
+                        base = base.child(
+                            bd_dropdown
+                                .track_focus(&breadcrumb_focus)
+                                .on_mouse_down_out(move |_, _, cx| {
+                                    view2.update(cx, |this, cx| {
+                                        this.state.nav_bar.close_breadcrumb_dropdown();
+                                        cx.notify();
+                                    });
+                                })
+                                .on_scroll_wheel(
+                                    move |_event: &gpui::ScrollWheelEvent,
+                                          _window: &mut Window,
+                                          cx: &mut App| {
+                                        // Stop scroll propagation so main view doesn't scroll
+                                        cx.stop_propagation();
                                 },
                             )
                             .on_key_down(
@@ -1088,8 +1132,7 @@ impl Render for AppWindow {
                                                 if !keystroke.modifiers.control
                                                     && !keystroke.modifiers.alt
                                                     && !keystroke.modifiers.platform
-                                                {
-                                                    if keystroke.key.chars().count() == 1 {
+                                                    && keystroke.key.chars().count() == 1 {
                                                         this.state
                                                             .nav_bar
                                                             .breadcrumb_dropdown_filter
@@ -1099,16 +1142,13 @@ impl Render for AppWindow {
                                                             .breadcrumb_dropdown_selected = Some(0);
                                                         cx.notify();
                                                     }
-                                                }
                                             }
                                         }
                                     });
                                 },
                             ),
                     );
-                }
-            }
-        }
+                    }
 
         // Render file preview tooltip on hover (at app level, outside overflow containers)
         if let Some(tip) = &self.hover_tooltip {
@@ -1121,30 +1161,21 @@ impl Render for AppWindow {
             let size_bytes = item.size;
             let size_hr = format_size(size_bytes);
 
-            // ── File type string ──
+            // ── File type string & extension ──
+            let raw_ext = std::path::Path::new(&item.name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
             let file_type_str = if matches!(item.file_type, FileType::Directory) {
                 "Folder".to_string()
+            } else if raw_ext.is_empty() {
+                "File".to_string()
             } else {
-                let ext = item
-                    .name
-                    .rsplit('.')
-                    .next()
-                    .map(|e| e.to_uppercase())
-                    .unwrap_or_default();
-                if ext.is_empty() {
-                    "File".to_string()
-                } else {
-                    format!("{} File", ext)
-                }
+                format!("{} File", raw_ext.to_uppercase())
             };
 
             // ── Determine if this is an image with a cached thumbnail ──
-            let extension = item
-                .name
-                .rsplit('.')
-                .next()
-                .map(|e| e.to_lowercase())
-                .unwrap_or_default();
+            let extension = raw_ext.to_ascii_lowercase();
             let image_exts = [
                 "jpg", "jpeg", "png", "gif", "bmp", "webp", "ico", "tiff", "tif", "heic", "heif",
             ];
@@ -1340,8 +1371,8 @@ impl Render for AppWindow {
         }
 
         // Render rich sidebar item tooltip (at app level, outside overflow containers)
-        if !menu_open {
-            if let Some(ref tip) = self.sidebar_tooltip {
+        if !menu_open
+            && let Some(ref tip) = self.sidebar_tooltip {
                 let win_w = f32::from(live_size.width);
                 let win_h = f32::from(live_size.height);
                 let max_left = (win_w - 290.0).max(8.0);
@@ -1424,7 +1455,6 @@ impl Render for AppWindow {
 
                 base = base.child(card);
             }
-        }
 
         if let Some(peek_modal) =
             MainView::render_peek_modal(&state.main_view, cx.entity())
@@ -1443,37 +1473,12 @@ impl Render for AppWindow {
             ));
         }
 
-        // Opportunistic icon refresh check: if the viewport shows items
-        // without cached icons (e.g. after scrolling), schedule a load.
-        // This runs outside the render element tree and is idempotent.
-        if !self.state.main_view.items.is_empty()
-            && self.state.main_view.items.len() > self.state.main_view.icon_paths.len()
-        {
-            // Only check every ~500ms max to avoid hammering the executor
-            let now = std::time::Instant::now();
-            let last_check = self.state.main_view.icon_refresh_last_check.get();
-            let elapsed = last_check
-                .map(|t| now - t)
-                .unwrap_or(std::time::Duration::MAX);
-            if elapsed > std::time::Duration::from_millis(500) {
-                self.state.main_view.icon_refresh_last_check.set(Some(now));
-                let mut trigger = cx.to_async();
-                let weak = cx.weak_entity();
-                // Defer to next tick to avoid side-effects inside render
-                cx.foreground_executor()
-                    .spawn(async move {
-                        weak.update(&mut trigger, |this, cx| {
-                            this.refresh_icons_for_viewport(cx);
-                        })
-                        .ok();
-                    })
-                    .detach();
-            }
-        }
         // FPS counter overlay (debug only: opt-in via FILES_RS_FPS=1 so the
         // chrome matches Files-community by default).
-        let win_w = f32::from(window.viewport_size().width);
-        if let Some(flyout_overlay) = ToolbarView::build_flyout_overlay(state, cx.entity(), mica_geo.clone(), win_w) {
+        let win_w = f32::from(live_size.width);
+        if let Some(flyout_overlay) =
+            ToolbarView::build_flyout_overlay(state, cx.entity(), mica_geo.clone(), win_w)
+        {
             base = base.child(flyout_overlay);
         }
 
@@ -1481,7 +1486,9 @@ impl Render for AppWindow {
             base = base.child(drag_badge);
         }
 
-        let show_fps = std::env::var("FILES_RS_FPS").is_ok() || show_fps_cfg;
+        static SHOW_FPS_ENV: OnceLock<bool> = OnceLock::new();
+        let show_fps_env = *SHOW_FPS_ENV.get_or_init(|| std::env::var_os("FILES_RS_FPS").is_some());
+        let show_fps = show_fps_env || show_fps_cfg;
         if show_fps {
             let fps_text = format!("{:.0} FPS", self.fps_current);
             let fps_color = if self.fps_current >= 110.0 {

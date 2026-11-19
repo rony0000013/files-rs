@@ -1,27 +1,15 @@
 use crate::app_state;
 use crate::config::config::{SortBy, ViewMode};
-use crate::config::settings_model::SettingsModel;
-use crate::core::navigation_manager::{NavigationState, PaneLayout};
+use crate::core::navigation_manager::PaneLayout;
 use crate::core::navigation_service::NavigationService;
 use crate::core::path_util::FilesPath;
 use crate::domain::extended_metadata::ExtendedMetadataExtractor;
 use crate::domain::git_service::GitService;
 use crate::domain::metadata::FileItem;
-use crate::storage::storage::{FileType, LocalFileSystem, StorageService};
-use crate::ui::components::app_background::AppBackground;
-use crate::ui::components::dialogs::{DialogType, DialogsView, SettingsTab};
-use crate::ui::components::navigation_bar::{
-    build_breadcrumb_dropdown, build_suggestions_dropdown, NavigationBarState, NavigationBarView,
-};
-use crate::ui::components::sidebar_state::SidebarItemId;
-use crate::ui::components::sidebar_state::SidebarState;
-use crate::ui::components::splash_screen::SplashState;
-use crate::ui::components::status_bar::{StatusBarState, StatusBarView};
-use crate::ui::components::tab_bar::TabBarView;
-use crate::ui::components::toolbar::ToolbarView;
-use crate::ui::constants::UiConstants;
+use crate::storage::storage::FileType;
+use crate::ui::components::dialogs::DialogType;
 use crate::ui::views::main_view::{
-    ColumnResizeState, ColumnWidths, DetailsPaneCache, FileItems, GroupDragState, MainView,
+    ColumnResizeState, DetailsPaneCache,
     MainViewState,
 };
 pub use app_state::{
@@ -36,11 +24,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// Guarantees every item eventually gets queued even if viewport tracking
 /// ever reports a stale range — the viewport slice always goes first.
 static TRICKLE_CURSOR: AtomicUsize = AtomicUsize::new(0);
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use crate::platform::windows::recycle_bin_service::RecycleBinService;
-use crate::platform::windows::thumbnail_service::{ThumbnailService, ThumbnailSize};
-use crate::ui::components::clipboard_manager::{ClipboardItem, ClipboardOperation, ClipboardState};
 
 impl AppWindow {
     pub fn new(
@@ -84,7 +69,7 @@ impl AppWindow {
             bounds_subscription: None,
             settle_task: None,
         };
-        let initial_path = window_view.state.main_view.primary_path.clone();
+        let _initial_path = window_view.state.main_view.primary_path.clone();
 
         let show_chk = window_view.state.settings.read(cx).config.preferences.show_checkboxes_when_selecting;
         if show_chk {
@@ -116,11 +101,10 @@ impl AppWindow {
         #[cfg(windows)]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(h) = _window.window_handle() {
-                if let RawWindowHandle::Win32(w) = h.as_raw() {
-                    window_view.state.window_hwnd = w.hwnd.get() as isize;
+            if let Ok(h) = _window.window_handle()
+                && let RawWindowHandle::Win32(w) = h.as_raw() {
+                    window_view.state.window_hwnd = w.hwnd.get();
                 }
-            }
         }
 
         // Restore tabs from saved session ONLY for the initial startup window (window_id == 1).
@@ -137,13 +121,13 @@ impl AppWindow {
                         let path = crate::core::path_util::FilesPath::new(&t.path);
                         let mut ts = crate::core::navigation_manager::TabState::new_with_zoom(
                             path,
-                            t.view_mode.clone(),
+                            t.view_mode,
                             t.zoom_level,
                         );
                         ts.secondary_pane_path = t
                             .secondary_pane_path
                             .as_ref()
-                            .map(|sp| crate::core::path_util::FilesPath::new(sp));
+                            .map(crate::core::path_util::FilesPath::new);
                         ts
                     })
                     .collect();
@@ -229,13 +213,11 @@ impl AppWindow {
         }
 
         // Crash detection: silently restore without showing dialog
-        {
-            let session = &window_view.state.session_service;
-            if session.detect_crash() {
-                tracing::warn!("Previous session crashed. Silently restoring...");
-                // Reset crash count and start fresh
-                window_view.state.session_service.start_session();
-            }
+        if window_view.state.session_service.detect_crash() {
+            tracing::warn!(
+                "Previous session crashed (consecutive crashes: {}). Silently restoring...",
+                window_view.state.session_service.crash_count()
+            );
         }
 
         // Start a new session (marks clean_shutdown=false until end_session)
@@ -243,10 +225,12 @@ impl AppWindow {
 
         // Splash auto-dismiss timer removed (splash disabled)
         // Dismiss omnibar when window loses focus (e.g. user clicks outside the app).
-        // NOTE: the Subscription must be stored on the view — dropping it
-        // unsubscribes immediately and the handler would never fire.
+        // Attach on_focus_out directly to `main_focus` so focus loss actually fires.
         {
             let focus = cx.focus_handle();
+            window_view.state.main_focus = Some(focus.clone());
+            window_view.state.breadcrumb_focus = Some(cx.focus_handle());
+            window_view.state.pending_focus_main = true;
             let sub = cx.on_focus_out(&focus, _window, move |this, _event, _window, cx| {
                 // Pointer capture is lost with focus: a drag (scrollbar,
                 // resize, tab, sidebar) would otherwise stick forever since
@@ -277,7 +261,9 @@ impl AppWindow {
         // repaint so the final geometry always lands.
         {
             let sub = cx.observe_window_bounds(_window, move |this, win, cx| {
-                if let Some(os_maximized) = crate::wallpaper_mica::is_main_hwnd_maximized() {
+                if let Some(os_maximized) =
+                    crate::wallpaper_mica::is_hwnd_maximized(this.state.window_hwnd)
+                {
                     this.state.is_maximized = os_maximized;
                 }
                 let b_size = win.bounds().size;
@@ -285,7 +271,7 @@ impl AppWindow {
                 if (f32::from(b_size.width) - f32::from(vp_size.width)).abs() > 1.0
                     || (f32::from(b_size.height) - f32::from(vp_size.height)).abs() > 1.0
                 {
-                    crate::wallpaper_mica::sync_window_size();
+                    crate::wallpaper_mica::sync_window_size_for(this.state.window_hwnd);
                 }
                 cx.notify();
                 cx.spawn(async move |_, _| {}).detach();
@@ -294,24 +280,26 @@ impl AppWindow {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(500))
                         .await;
+                    let mut hwnd_raw = 0isize;
                     let updated = this
                         .update(cx, |this, cx| {
+                            hwnd_raw = this.state.window_hwnd;
                             if let Some(os_maximized) =
-                                crate::wallpaper_mica::is_main_hwnd_maximized()
+                                crate::wallpaper_mica::is_hwnd_maximized(hwnd_raw)
                             {
                                 this.state.is_maximized = os_maximized;
                             }
                             cx.notify();
                         })
                         .is_ok();
-                    tracing::warn!(
+                    tracing::debug!(
                         "settle-guard fired updated={} hwnd_set={}",
                         updated,
-                        crate::wallpaper_mica::main_hwnd_set()
+                        hwnd_raw != 0 || crate::wallpaper_mica::main_hwnd_set()
                     );
                     // Belt and braces: a real OS repaint heals a stuck
                     // mid-drag frame even if GPUI's pump already drained.
-                    crate::wallpaper_mica::force_repaint();
+                    crate::wallpaper_mica::force_repaint_for(hwnd_raw);
                 });
                 this.settle_task = Some(task);
             });
@@ -817,11 +805,45 @@ impl AppWindow {
             return;
         }
 
-        // Menu key (VK_APPS) / Shift+F10: open the context menu for the
-        // current selection, like Files does (Files-community parity).
+        // Intercept Key & Mouse Combination Recorder before any global shortcuts
+        if self.state.settings_ui.recorder.is_some() {
+            let key = keystroke.key.as_str();
+            if !keystroke.modifiers.modified() && key.eq_ignore_ascii_case("escape") {
+                self.state.settings_ui.recorder = None;
+                cx.notify();
+                return;
+            }
+            if !keystroke.modifiers.modified()
+                && (key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"))
+                && self
+                    .state
+                    .settings_ui
+                    .recorder
+                    .as_ref()
+                    .and_then(|r| r.recorded_combo.as_ref())
+                    .is_some()
+                {
+                    self.commit_keybinding_recorder(cx);
+                    return;
+                }
+            // Ignore bare modifier key presses
+            let k_lower = key.to_ascii_lowercase();
+            if !matches!(
+                k_lower.as_str(),
+                "control" | "ctrl" | "shift" | "alt" | "win" | "super" | "meta" | "platform"
+            ) && !key_combo.is_empty()
+            {
+                self.record_candidate_binding(key_combo, cx);
+            }
+            return;
+        }
+
+        // Menu key (VK_APPS) / Shift+F10: open the context menu when no modal dialog is open
         let key_name = keystroke.key.as_str();
-        if key_name == "menu"
-            || (key_name.eq_ignore_ascii_case("f10") && keystroke.modifiers.shift)
+        if self.state.active_dialog.is_none()
+            && !self.is_any_text_input_active()
+            && (key_name == "menu"
+                || (key_name.eq_ignore_ascii_case("f10") && keystroke.modifiers.shift))
         {
             let vp = window.viewport_size();
             let pos = gpui::Point {
@@ -1218,8 +1240,8 @@ impl AppWindow {
                 }
                 "tab" => {
                     // 1. If a suggestion is highlighted, autocomplete it into the input box
-                    if let Some(idx) = self.state.nav_bar.selected_suggestion_index {
-                        if let Some(suggestion) = self.state.nav_bar.suggestions.get(idx).cloned() {
+                    if let Some(idx) = self.state.nav_bar.selected_suggestion_index
+                        && let Some(suggestion) = self.state.nav_bar.suggestions.get(idx).cloned() {
                             match suggestion.kind {
                                 SuggestionKind::Path { path } => {
                                     let mut p_str = path.to_string_lossy().to_string();
@@ -1261,7 +1283,6 @@ impl AppWindow {
                             }
                             return;
                         }
-                    }
                     // 2. Otherwise accept FilePilot inline predictive ghost completion
                     if self.state.nav_bar.accept_ghost_prediction() {
                         if matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::Search) {
@@ -1281,15 +1302,14 @@ impl AppWindow {
                 }
                 "delete" if shift => {
                     // Shift+Delete removes a highlighted SearchHistory item
-                    if let Some(idx) = self.state.nav_bar.selected_suggestion_index {
-                        if let Some(SuggestionKind::SearchHistory { query }) =
+                    if let Some(idx) = self.state.nav_bar.selected_suggestion_index
+                        && let Some(SuggestionKind::SearchHistory { query }) =
                             self.state.nav_bar.suggestions.get(idx).map(|s| s.kind.clone())
                         {
                             self.state.nav_bar.remove_search_history_item(&query);
                             self.refresh_omnibar_suggestions(cx);
                             return;
                         }
-                    }
                 }
                 _ => {}
             }
@@ -1342,41 +1362,7 @@ impl AppWindow {
             return;
         }
 
-        // Intercept Key & Mouse Combination Recorder when active in Settings > Actions
-        if self.state.settings_ui.recorder.is_some() {
-            let key = keystroke.key.as_str();
-            if !keystroke.modifiers.modified() && key.eq_ignore_ascii_case("escape") {
-                self.state.settings_ui.recorder = None;
-                cx.notify();
-                return;
-            }
-            if !keystroke.modifiers.modified()
-                && (key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"))
-            {
-                if self
-                    .state
-                    .settings_ui
-                    .recorder
-                    .as_ref()
-                    .and_then(|r| r.recorded_combo.as_ref())
-                    .is_some()
-                {
-                    self.commit_keybinding_recorder(cx);
-                    return;
-                }
-            }
-            // Ignore bare modifier key presses
-            let k_lower = key.to_ascii_lowercase();
-            if !matches!(
-                k_lower.as_str(),
-                "control" | "ctrl" | "shift" | "alt" | "win" | "super" | "meta" | "platform"
-            ) && !key_combo.is_empty()
-            {
-                self.record_candidate_binding(key_combo, cx);
-            }
-            return;
-        }
-
+        // Keybinding recorder was already handled at the top of `handle_key_event`.
         // Intercept Settings sidebar search, Actions filter search, or New Tag name input
         if matches!(
             self.state.main_view.target,
@@ -1448,8 +1434,7 @@ impl AppWindow {
 
             if let Some(DialogType::DecompressArchive { ref mut state }) =
                 self.state.active_dialog
-            {
-                if let Some(field) = state.focused_field {
+                && let Some(field) = state.focused_field {
                     let is_dest = field == DecompressInputField::Destination;
                     let allow_copy = is_dest || state.show_password;
                     let ti = match field {
@@ -1493,7 +1478,6 @@ impl AppWindow {
                         | TextInputKeyOutcome::Ignored => {}
                     }
                 }
-            }
         }
 
         if matches!(
@@ -1510,12 +1494,10 @@ impl AppWindow {
                 let mut had_focus = false;
                 if let Some(DialogType::CustomProperties { ref mut state }) =
                     self.state.active_dialog
-                {
-                    if state.focused_input.is_some() {
+                    && state.focused_input.is_some() {
                         state.focused_input = None;
                         had_focus = true;
                     }
-                }
                 if had_focus {
                     cx.notify();
                 } else {
@@ -1539,8 +1521,8 @@ impl AppWindow {
                 return;
             }
 
-            if let Some(field) = focused_field {
-                if let Some(DialogType::CustomProperties { ref mut state }) =
+            if let Some(field) = focused_field
+                && let Some(DialogType::CustomProperties { ref mut state }) =
                     self.state.active_dialog
                 {
                     let is_comment = field == PropertiesInputField::ShortcutComment;
@@ -1589,7 +1571,6 @@ impl AppWindow {
                         _ => {}
                     }
                 }
-            }
         }
 
         // Intercept AddItem / Rename dialog input typing
@@ -1642,6 +1623,14 @@ impl AppWindow {
         ) {
             let key = keystroke.key.as_str();
             if key.eq_ignore_ascii_case("escape") {
+                self.close_dialog(cx);
+            }
+            return;
+        }
+
+        // Modal key-sink: prevent any keystrokes from leaking behind open dialogs/menus to the file list.
+        if self.state.active_dialog.is_some() {
+            if keystroke.key.as_str().eq_ignore_ascii_case("escape") {
                 self.close_dialog(cx);
             }
             return;
@@ -1830,12 +1819,10 @@ impl AppWindow {
             && !keystroke.modifiers.alt
             && !keystroke.modifiers.platform
             && (key_str.eq_ignore_ascii_case("tab") || key_str.eq_ignore_ascii_case("f6"))
-        {
-            if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+            && self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
                 self.switch_pane_focus(cx);
                 return;
             }
-        }
 
         // Enter / Return variants (Alt+Enter = Properties, Ctrl+Enter = Open folder in new tab,
         // Shift+Enter = Open folder in new window, Enter = Open selected item)
@@ -1868,11 +1855,10 @@ impl AppWindow {
         }
 
         // 2D / View-Mode-Aware Keyboard Navigation (Arrows, Home, End, PageUp, PageDown, Space)
-        if !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform {
-            if self.handle_view_navigation_key(key_str, keystroke.modifiers.shift, cx) {
+        if !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform
+            && self.handle_view_navigation_key(key_str, keystroke.modifiers.shift, cx) {
                 return;
             }
-        }
 
         // Action Registry lookup
         if let Some(action) = self.state.action_registry.lookup(&key_combo) {
@@ -2040,7 +2026,7 @@ impl AppWindow {
     ) -> bool {
         let pane_focus = self.state.active_pane_focus();
         let len = self.state.pane_view(pane_focus).items.len();
-        let view_mode = self.state.pane_view(pane_focus).view_mode.clone();
+        let view_mode = self.state.pane_view(pane_focus).view_mode;
         let zoom_level = self.state.pane_view(pane_focus).zoom_level;
 
         // Space opens/closes the big Peek Preview Modal (Shift+Space toggles selection)
@@ -2086,17 +2072,13 @@ impl AppWindow {
                 self.navigate_up(cx);
                 return true;
             }
-            if key.eq_ignore_ascii_case("right") || key.eq_ignore_ascii_case("arrowright") {
-                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next()
-                {
-                    if let Some(item) = self.state.pane_view(pane_focus).items.get(idx) {
-                        if matches!(item.file_type, FileType::Directory) {
+            if (key.eq_ignore_ascii_case("right") || key.eq_ignore_ascii_case("arrowright"))
+                && let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next()
+                    && let Some(item) = self.state.pane_view(pane_focus).items.get(idx)
+                        && matches!(item.file_type, FileType::Directory) {
                             self.open_item_in_pane(pane_focus, idx, cx);
                             return true;
                         }
-                    }
-                }
-            }
         }
 
         if len == 0 {
@@ -2219,12 +2201,11 @@ impl AppWindow {
                                     .contains(it.path.as_path()),
                             )
                         });
-                    if let Some((true, p, is_exp)) = item_info {
-                        if !is_exp {
+                    if let Some((true, p, is_exp)) = item_info
+                        && !is_exp {
                             self.toggle_tree_folder(pane_focus, p, cx);
                             return true;
                         }
-                    }
                     Some(visual_items[(cur_vis_pos + 1).min(vis_len - 1)])
                 } else {
                     Some(visual_items[(cur_vis_pos + 1).min(vis_len - 1)])
@@ -2448,8 +2429,7 @@ impl AppWindow {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(DialogType::CustomProperties { ref mut state }) =
                         this.state.active_dialog
-                    {
-                        if state.paths == paths {
+                        && state.paths == paths {
                             state.size = total_size;
                             state.size_on_disk = total_disk;
                             state.files_count = files_count;
@@ -2462,7 +2442,6 @@ impl AppWindow {
                             };
                             cx.notify();
                         }
-                    }
                 });
             })
             .detach();
@@ -2478,8 +2457,7 @@ impl AppWindow {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(DialogType::CustomProperties { ref mut state }) =
                         this.state.active_dialog
-                    {
-                        if state.path == primary_path {
+                        && state.path == primary_path {
                             match hashes_res {
                                 Ok(hashes) => state.hashes = hashes,
                                 Err(err) => state.error = Some(err),
@@ -2487,7 +2465,6 @@ impl AppWindow {
                             state.loading_hashes = false;
                             cx.notify();
                         }
-                    }
                 });
             })
             .detach();
@@ -2563,13 +2540,12 @@ impl AppWindow {
                 self.state.nav_bar.omnibar_mode,
                 OmnibarMode::Search | OmnibarMode::CommandPalette
             );
+        // Do not clear active search results merely on window focus loss; explicit Escape / clear
+        // still calls `clear_search`.
         if was_active {
             self.state.nav_bar.edit_mode = false;
             self.state.nav_bar.show_suggestions = false;
-            if matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::Search) {
-                self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
-                self.clear_search(cx);
-            } else if matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::CommandPalette) {
+            if matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::CommandPalette) {
                 self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
             }
             cx.notify();
@@ -2587,7 +2563,7 @@ impl AppWindow {
             .iter()
             .map(|t| crate::config::config::TabSession {
                 path: t.path.to_string_lossy().into_owned(),
-                view_mode: t.view_mode.clone(),
+                view_mode: t.view_mode,
                 zoom_level: t.zoom_level,
                 secondary_pane_path: t
                     .secondary_pane_path
@@ -2680,7 +2656,7 @@ impl AppWindow {
                     let path = crate::core::path_util::FilesPath::new(&t.path);
                     crate::core::navigation_manager::TabState::new_with_zoom(
                         path,
-                        t.view_mode.clone(),
+                        t.view_mode,
                         t.zoom_level,
                     )
                 })
@@ -2749,7 +2725,6 @@ impl AppWindow {
         let existing_index = nav.tabs.tabs.iter().position(|t| {
             matches!(t.target, crate::ui::views::types::ViewTarget::Settings)
         });
-        drop(nav);
 
         if let Some(idx) = existing_index {
             self.switch_tab(idx, cx);
@@ -2769,7 +2744,7 @@ impl AppWindow {
 
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
         let home_path = FilesPath::new("Home");
-        let mode = self.state.active_view().view_mode.clone();
+        let mode = self.state.active_view().view_mode;
         let zoom = self.state.active_view().zoom_level;
         let new_idx = self.state.navigation.update(cx, |nav, _cx| {
             nav.tabs.add_tab_with_zoom(home_path, mode, zoom);
@@ -2786,7 +2761,7 @@ impl AppWindow {
     /// Open a new tab immediately to the right of `from_index` (Files-community "New tab to the right").
     pub fn new_tab_to_right(&mut self, from_index: usize, cx: &mut Context<Self>) {
         let current_path = self.state.active_view().primary_path.clone();
-        let mode = self.state.active_view().view_mode.clone();
+        let mode = self.state.active_view().view_mode;
         let zoom = self.state.active_view().zoom_level;
         let new_idx = self.state.navigation.update(cx, |nav, _cx| {
             nav.tabs
@@ -2806,6 +2781,7 @@ impl AppWindow {
         WindowTabRegistry::unregister(self.state.window_id);
         self.stop_all_file_watchers();
         if WindowTabRegistry::open_window_count() == 0 {
+            self.state.session_service.end_session();
             cx.quit();
         } else {
             window.remove_window();
@@ -2892,7 +2868,7 @@ impl AppWindow {
             (
                 tab.path.clone(),
                 tab.target.clone(),
-                tab.view_mode.clone(),
+                tab.view_mode,
                 tab.zoom_level,
                 tab.secondary_pane_path.clone(),
             )
@@ -2916,15 +2892,13 @@ impl AppWindow {
                 );
                 if self.state.main_view.pane_type
                     == crate::ui::views::main_view::PaneType::Dual
-                {
-                    if let Some(sp) = sec_path {
+                    && let Some(sp) = sec_path {
                         self.navigate_pane(
                             sp,
                             crate::core::navigation_manager::PaneFocus::Secondary,
                             cx,
                         );
                     }
-                }
             }
         }
     }
@@ -3059,59 +3033,85 @@ impl AppWindow {
             let nav = self.state.navigation.read(cx);
             nav.tabs.tabs.iter().map(|t| t.path.clone()).collect()
         };
+        if tab_paths.is_empty() {
+            return;
+        }
 
         let thumbnail_service = self.state.thumbnail_service.clone();
         let tab_cache = self.state.tab_thumbnail_cache.clone();
         let icon_dir = icons_cache_dir();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
 
-        cx.foreground_executor()
-            .spawn(async move {
-                let _com_init = unsafe {
-                    windows::Win32::System::Com::CoInitializeEx(
-                        None,
-                        windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
-                    )
-                };
-
-                for path in &tab_paths {
-                    if let Ok(cache) = tab_cache.lock() {
-                        if cache.contains_key(path) {
-                            continue;
-                        }
+        let bg = cx.background_executor().spawn(async move {
+            let com_init = unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                )
+            };
+            struct ComGuard(bool);
+            impl Drop for ComGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        unsafe { windows::Win32::System::Com::CoUninitialize() };
                     }
+                }
+            }
+            let _com_guard = ComGuard(com_init.is_ok());
 
-                    let cached_png = icon_dir.join(format!(
-                        "tab_{}.png",
-                        crate::app_state::disk_cache_key(path)
-                    ));
-                    if cached_png.exists() {
-                        if let Ok(mut cache) = tab_cache.lock() {
-                            cache.insert(path.clone(), cached_png);
-                        }
+            let mut loaded_any = false;
+            for path in &tab_paths {
+                if let Ok(cache) = tab_cache.lock()
+                    && cache.contains_key(path) {
                         continue;
                     }
 
-                    if let Ok(thumb) =
-                        thumbnail_service.extract_thumbnail(path, ThumbnailSize::Small)
-                    {
-                        use image::{ImageBuffer, Rgba};
-                        let w = thumb.width;
-                        let h = thumb.height;
-                        if w > 0 && h > 0 && thumb.data.len() as u32 >= w * h * 4 {
-                            let mut rgba_data = thumb.data.clone();
-                            for ch in rgba_data.chunks_exact_mut(4) {
-                                ch.swap(0, 2);
+                let cached_png = icon_dir.join(format!(
+                    "tab_{}.png",
+                    crate::app_state::disk_cache_key(path)
+                ));
+                if cached_png.exists() {
+                    if let Ok(mut cache) = tab_cache.lock() {
+                        if cache.len() >= 256
+                            && let Some(evict_key) = cache.keys().next().cloned() {
+                                cache.remove(&evict_key);
                             }
-                            if let Some(img) =
-                                ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, rgba_data)
-                            {
-                                let _ = img.save(&cached_png);
-                                if let Ok(mut cache) = tab_cache.lock() {
-                                    cache.insert(path.clone(), cached_png);
-                                }
-                            }
-                        }
+                        cache.insert(path.clone(), cached_png);
+                        loaded_any = true;
                     }
+                    continue;
+                }
+
+                if let Ok(thumb) = thumbnail_service.extract_thumbnail(path, ThumbnailSize::Small) {
+                    use image::{ImageBuffer, Rgba};
+                    let w = thumb.width;
+                    let h = thumb.height;
+                    if w > 0 && h > 0 && thumb.data.len() as u32 >= w * h * 4 {
+                        let mut rgba_data = thumb.data.clone();
+                        for ch in rgba_data.as_chunks_mut::<4>().0 {
+                            ch.swap(0, 2);
+                        }
+                        if let Some(img) = ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, rgba_data)
+                            && img.save(&cached_png).is_ok()
+                                && let Ok(mut cache) = tab_cache.lock() {
+                                    if cache.len() >= 256
+                                        && let Some(evict_key) = cache.keys().next().cloned() {
+                                            cache.remove(&evict_key);
+                                        }
+                                    cache.insert(path.clone(), cached_png);
+                                    loaded_any = true;
+                                }
+                    }
+                }
+            }
+            loaded_any
+        });
+
+        cx.foreground_executor()
+            .spawn(async move {
+                if bg.await {
+                    let _ = weak.update(&mut async_cx, |_this, cx| cx.notify());
                 }
             })
             .detach();
@@ -3465,8 +3465,8 @@ impl AppWindow {
             IsZoomed, ShowWindowAsync, SW_MAXIMIZE, SW_RESTORE,
         };
 
-        if let Ok(raw_handle) = HasWindowHandle::window_handle(window) {
-            if let raw_window_handle::RawWindowHandle::Win32(win32) = raw_handle.as_raw() {
+        if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
+            && let raw_window_handle::RawWindowHandle::Win32(win32) = raw_handle.as_raw() {
                 unsafe {
                     let hwnd = HWND(win32.hwnd.get() as *mut _);
                     if IsZoomed(hwnd).as_bool() {
@@ -3478,7 +3478,6 @@ impl AppWindow {
                     }
                 }
             }
-        }
         cx.notify();
     }
 
@@ -3646,23 +3645,36 @@ impl AppWindow {
             .tabs
             .get(tab_index)
             .map(|t| t.path.as_path().to_path_buf());
-        let indices = self.state.main_view.drag_state.indices.clone();
-        let is_copy = self.state.main_view.drag_state.is_copy;
-        let sources: Vec<std::path::PathBuf> = indices
-            .iter()
-            .filter_map(|&idx| self.state.main_view.items.get(idx))
-            .map(|it| it.path.as_path().to_path_buf())
+        let (indices, snapped_paths, is_copy) = {
+            let ds = &self.state.main_view.drag_state;
+            (ds.indices.clone(), ds.paths.clone(), ds.is_copy)
+        };
+        let mut sources: Vec<std::path::PathBuf> = snapped_paths
+            .into_iter()
+            .map(|p| p.as_path().to_path_buf())
             .collect();
+        if sources.is_empty() {
+            let active_view = self.state.active_view();
+            sources = indices
+                .iter()
+                .filter_map(|&idx| active_view.items.get(idx))
+                .map(|it| it.path.as_path().to_path_buf())
+                .collect();
+        }
 
         self.state.main_view.drag_end();
         self.clear_tab_hover(cx);
 
         if let Some(dest_dir) = dest_dir_opt {
-            if !sources.is_empty() && dest_dir.is_dir() {
+            let filtered_sources: Vec<std::path::PathBuf> = sources
+                .into_iter()
+                .filter(|src| src != &dest_dir && src.parent() != Some(dest_dir.as_path()))
+                .collect();
+            if !filtered_sources.is_empty() && dest_dir.is_dir() {
                 let progress_engine = self.state.progress_engine.clone();
                 let this_weak = cx.weak_entity();
                 let mut async_cx = cx.to_async();
-                let total = sources.len();
+                let total = filtered_sources.len();
                 cx.foreground_executor()
                     .spawn(async move {
                         use crate::core::progress::OpKind;
@@ -3682,7 +3694,7 @@ impl AppWindow {
                             run_copy_job_recorded_rt(
                                 progress_engine.clone(),
                                 job_id,
-                                sources,
+                                filtered_sources,
                                 dest_dir,
                             )
                             .await
@@ -3690,14 +3702,22 @@ impl AppWindow {
                             run_move_job_recorded_rt(
                                 progress_engine.clone(),
                                 job_id,
-                                sources,
+                                filtered_sources,
                                 dest_dir,
                             )
                             .await
                         };
                         match outcome {
                             TransferOutcome::Done => progress_engine.complete_job(job_id).await,
-                            TransferOutcome::Cancelled => {}
+                            TransferOutcome::Cancelled => {
+                                let _ = this_weak.update(&mut async_cx, |this, cx| {
+                                    this.state.status_center.update_job(
+                                        job_id,
+                                        crate::core::progress::OperationStatus::Cancelled,
+                                    );
+                                    cx.notify();
+                                });
+                            }
                             TransferOutcome::Failed(reason) => {
                                 progress_engine.fail_job(job_id, reason).await
                             }
@@ -3731,13 +3751,23 @@ impl AppWindow {
 
     /// Drop dragged folder(s) onto the `+` (New Tab) button to open them as new tabs (Files-community parity).
     pub fn drop_files_onto_new_tab_button(&mut self, cx: &mut Context<Self>) {
-        let indices = self.state.main_view.drag_state.indices.clone();
-        let dirs_to_open: Vec<FilesPath> = indices
-            .iter()
-            .filter_map(|&idx| self.state.main_view.items.get(idx))
-            .filter(|it| matches!(it.file_type, FileType::Directory))
-            .map(|it| it.path.clone())
+        let (indices, snapped_paths) = {
+            let ds = &self.state.main_view.drag_state;
+            (ds.indices.clone(), ds.paths.clone())
+        };
+        let mut dirs_to_open: Vec<FilesPath> = snapped_paths
+            .into_iter()
+            .filter(|p| p.as_path().is_dir())
             .collect();
+        if dirs_to_open.is_empty() {
+            let active_view = self.state.active_view();
+            dirs_to_open = indices
+                .iter()
+                .filter_map(|&idx| active_view.items.get(idx))
+                .filter(|it| matches!(it.file_type, FileType::Directory))
+                .map(|it| it.path.clone())
+                .collect();
+        }
 
         self.state.main_view.drag_end();
         self.clear_tab_hover(cx);
@@ -3947,8 +3977,8 @@ impl AppWindow {
     ///    at `(screen_x, screen_y)`.
     /// 3. Else if dragged outside and `tab_count == 1`, moves this window to `(screen_x, screen_y)`.
     pub fn end_tab_drag(&mut self, _drop_index: Option<usize>, cx: &mut Context<Self>) {
-        if self.state.tab_drag.drag_active {
-            if let Some(dragged_idx) = self.state.tab_drag.dragged_index {
+        if self.state.tab_drag.drag_active
+            && let Some(dragged_idx) = self.state.tab_drag.dragged_index {
                 if let Some(cross_target) = self.state.tab_drag.cross_window_target.take() {
                     // Dock tab into the target window!
                     self.dock_tab_into_cross_target(dragged_idx, cross_target, None, cx);
@@ -3969,16 +3999,14 @@ impl AppWindow {
                             self.state.last_scale_factor,
                         );
                     }
-                } else if let Some(target_idx) = self.state.tab_drag.drop_target_index {
-                    if dragged_idx != target_idx {
+                } else if let Some(target_idx) = self.state.tab_drag.drop_target_index
+                    && dragged_idx != target_idx {
                         self.state.navigation.update(cx, |nav, _cx| {
                             nav.tabs.reorder_tab(dragged_idx, target_idx);
                         });
                         self.save_session(cx);
                     }
-                }
             }
-        }
         self.clear_external_drop_preview_on_target(cx);
         self.state.tab_drag.clear_drag_only();
         cx.notify();
@@ -4119,14 +4147,13 @@ impl AppWindow {
         if let (Some(cur_idx), Some(init_idx)) = (
             self.state.tab_drag.dragged_index,
             self.state.tab_drag.initial_index,
-        ) {
-            if cur_idx != init_idx {
+        )
+            && cur_idx != init_idx {
                 self.state.navigation.update(cx, |nav, _cx| {
                     nav.tabs.reorder_tab(cur_idx, init_idx);
                 });
                 self.save_session(cx);
             }
-        }
         self.clear_external_drop_preview_on_target(cx);
         self.state.tab_drag.clear_drag_only();
         cx.notify();
@@ -4314,23 +4341,41 @@ impl AppWindow {
     /// Start watching a folder for file system changes.
     /// `secondary` determines if this is for the secondary pane (split view).
     pub fn start_file_watcher_for(&mut self, path: FilesPath, secondary: bool) {
-        use notify::{Config, EventKind, RecursiveMode, Watcher};
+        use notify::{event::ModifyKind, Config, EventKind, RecursiveMode, Watcher};
         use tokio::sync::mpsc;
 
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut watcher = notify::RecommendedWatcher::new(
+        let watcher = notify::RecommendedWatcher::new(
             move |res: notify::Result<notify::Event>| {
                 if let Ok(event) = res {
                     let kind = match event.kind {
-                        EventKind::Create(_) => Some(crate::storage::storage::FileEvent::Created(
-                            crate::core::path_util::FilesPath::new(event.paths[0].clone()),
-                        )),
-                        EventKind::Modify(_) => Some(crate::storage::storage::FileEvent::Modified(
-                            crate::core::path_util::FilesPath::new(event.paths[0].clone()),
-                        )),
-                        EventKind::Remove(_) => Some(crate::storage::storage::FileEvent::Removed(
-                            crate::core::path_util::FilesPath::new(event.paths[0].clone()),
-                        )),
+                        EventKind::Create(_) => event
+                            .paths
+                            .first()
+                            .cloned()
+                            .map(|p| crate::storage::storage::FileEvent::Created(FilesPath::new(p))),
+                        EventKind::Modify(ModifyKind::Name(_)) => match (event.paths.first(), event.paths.get(1)) {
+                            (Some(from), Some(to)) => Some(
+                                crate::storage::storage::FileEvent::Renamed(
+                                    FilesPath::new(from.clone()),
+                                    FilesPath::new(to.clone()),
+                                ),
+                            ),
+                            (Some(p), None) => Some(
+                                crate::storage::storage::FileEvent::Modified(FilesPath::new(p.clone())),
+                            ),
+                            _ => None,
+                        },
+                        EventKind::Modify(_) => event
+                            .paths
+                            .first()
+                            .cloned()
+                            .map(|p| crate::storage::storage::FileEvent::Modified(FilesPath::new(p))),
+                        EventKind::Remove(_) => event
+                            .paths
+                            .first()
+                            .cloned()
+                            .map(|p| crate::storage::storage::FileEvent::Removed(FilesPath::new(p))),
                         _ => None,
                     };
                     if let Some(e) = kind {
@@ -4341,14 +4386,21 @@ impl AppWindow {
             Config::default(),
         );
 
-        if let Ok(mut w) = watcher {
-            let _ = w.watch(path.as_path(), RecursiveMode::NonRecursive);
-            if secondary {
-                self.file_watcher_secondary = Some(w);
-                self.file_event_rx_secondary = Some(rx);
-            } else {
-                self.file_watcher = Some(w);
-                self.file_event_rx = Some(rx);
+        match watcher {
+            Ok(mut w) => {
+                if let Err(e) = w.watch(path.as_path(), RecursiveMode::NonRecursive) {
+                    tracing::warn!("Failed to watch {:?}: {}", path.as_path(), e);
+                }
+                if secondary {
+                    self.file_watcher_secondary = Some(w);
+                    self.file_event_rx_secondary = Some(rx);
+                } else {
+                    self.file_watcher = Some(w);
+                    self.file_event_rx = Some(rx);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("Failed to create file watcher: {}", e);
             }
         }
     }
@@ -4466,8 +4518,8 @@ impl AppWindow {
         // Poll OS cursor & left button when dragging a tab so cross-window docking and
         // desktop drag-out work seamlessly even when the cursor leaves this window!
         let mut os_drag_active = false;
-        if self.state.tab_drag.is_dragging {
-            if let Some(((local_x, local_y), (screen_x, screen_y), lbutton_down)) =
+        if self.state.tab_drag.is_dragging
+            && let Some(((local_x, local_y), (screen_x, screen_y), lbutton_down)) =
                 crate::ui::components::tab_interactions::query_os_cursor_and_lbutton(
                     self.state.window_hwnd,
                     self.state.last_scale_factor,
@@ -4488,7 +4540,6 @@ impl AppWindow {
                     os_drag_active = true;
                 }
             }
-        }
 
         let tab_anim_tick = self.state.tab_drag.tick_animations(dt);
         let nav_anim_tick = self
@@ -4549,13 +4600,12 @@ impl AppWindow {
         }
         let mut video_tick = false;
         // Real player drives the timeline when present; otherwise simulate.
-        if self.state.video_player.is_some()
-            && matches!(
+        if let Some(player) = self.state.video_player.as_ref().filter(|_| {
+            matches!(
                 self.state.main_view.preview_content,
                 crate::ui::views::main_view::PreviewContent::Video(_)
             )
-        {
-            let player = self.state.video_player.as_ref().unwrap();
+        }) {
             let dur = player.duration_secs().max(0.1);
             let pos = player.progress_secs().clamp(0.0, dur);
             self.state.main_view.video_progress = (pos / dur) as f32;
@@ -4564,8 +4614,11 @@ impl AppWindow {
             } else {
                 self.state.main_view.video_playing = player.is_playing();
             }
+            let prev_frame_ts = self.state.main_view.video_frame.as_ref().map(|f| f.pts_secs);
             self.state.main_view.video_frame = player.current_frame();
-            video_tick = true;
+            let frame_changed =
+                self.state.main_view.video_frame.as_ref().map(|f| f.pts_secs) != prev_frame_ts;
+            video_tick = self.state.main_view.video_playing || frame_changed;
         } else if self.state.main_view.video_playing {
             let dur = match &self.state.main_view.preview_content {
                 crate::ui::views::main_view::PreviewContent::Video(info)
@@ -4582,21 +4635,31 @@ impl AppWindow {
             video_tick = true;
         }
 
+        let main_settled = !self.state.main_view.bouncy_scroll.animating
+            && self.state.main_view.bouncy_scroll.post_settle_cooldown == 4;
+        let secondary_settled = !self.state.secondary_view.bouncy_scroll.animating
+            && self.state.secondary_view.bouncy_scroll.post_settle_cooldown == 4;
+        let side_pane_settled = !self.state.main_view.side_pane_bouncy_scroll.animating
+            && self.state.main_view.side_pane_bouncy_scroll.post_settle_cooldown == 4;
+        let peek_settled = !self.state.main_view.peek_bouncy_scroll.animating
+            && self.state.main_view.peek_bouncy_scroll.post_settle_cooldown == 4;
+
         if sidebar_tick
             || main_tick
+            || main_settled
             || secondary_tick
+            || secondary_settled
             || side_pane_tick
+            || side_pane_settled
             || peek_tick
+            || peek_settled
             || video_tick
             || tab_anim_tick
             || nav_anim_tick
             || status_anim_tick
             || os_drag_active
         {
-            if main_tick
-                || (!self.state.main_view.bouncy_scroll.animating
-                    && self.state.main_view.bouncy_scroll.post_settle_cooldown == 4)
-            {
+            if main_tick || main_settled {
                 let offset = self.state.main_view.bouncy_scroll.offset;
                 if matches!(
                     self.state.main_view.target,
@@ -4736,43 +4799,48 @@ impl AppWindow {
             let mut async_cx = cx.to_async();
             cx.foreground_executor()
                 .spawn(async move {
-                    let result = if let Some(ref branch_name) = branch {
-                        // Clone with specific branch using FetchOptions
-                        let mut fo = git2::FetchOptions::new();
-                        let mut builder = git2::build::RepoBuilder::new();
-                        builder.fetch_options(fo);
-                        builder.branch(branch_name);
-                        builder.clone(&url, &dest)
-                    } else {
-                        git2::Repository::clone(&url, &dest)
-                    };
+                    let result = async_cx
+                        .background_executor()
+                        .spawn(async move {
+                            if let Some(ref branch_name) = branch {
+                                let fo = git2::FetchOptions::new();
+                                let mut builder = git2::build::RepoBuilder::new();
+                                builder.fetch_options(fo);
+                                builder.branch(branch_name);
+                                builder.clone(&url, &dest)
+                            } else {
+                                git2::Repository::clone(&url, &dest)
+                            }
+                            .map(|_| dest)
+                        })
+                        .await;
 
                     this_weak
                         .update(&mut async_cx, |this, cx| {
                             match result {
-                                Ok(_) => {
-                                    tracing::info!("Successfully cloned {} to {:?}", url, dest);
-                                    // Mark as complete and close dialog
+                                Ok(cloned_dest) => {
+                                    tracing::info!("Successfully cloned into {:?}", cloned_dest);
                                     if let Some(DialogType::CloneRepo { ref mut state }) =
                                         this.state.active_dialog
                                     {
                                         state.complete_cloning();
                                     }
                                     this.close_dialog(cx);
-                                    // Navigate to the cloned repo
-                                    let path = crate::core::path_util::FilesPath::from(
-                                        dest.to_str().unwrap_or(""),
-                                    );
+                                    let path = crate::core::path_util::FilesPath::from(cloned_dest);
                                     this.navigate(path, cx);
                                 }
                                 Err(e) => {
-                                    tracing::error!("Failed to clone {}: {}", url, e);
-                                    // Update state with error
+                                    tracing::error!("Failed to clone repository: {}", e);
                                     if let Some(DialogType::CloneRepo { ref mut state }) =
                                         this.state.active_dialog
                                     {
                                         state.is_cloning = false;
                                     }
+                                    this.push_toast(
+                                        format!("Git clone failed: {}", e),
+                                        crate::ui::components::status_center::ToastSeverity::Warning,
+                                        cx,
+                                    );
                                     cx.notify();
                                 }
                             }
@@ -4886,7 +4954,7 @@ impl AppWindow {
                 let job = engine
                     .start_job(format!("Delete ({} items)", n), OpKind::Delete)
                     .await;
-                let parent_to_inv = bufs.first().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                let _parent_to_inv = bufs.first().and_then(|p| p.parent().map(|d| d.to_path_buf()));
                 match run_delete_job_rt(engine.clone(), job, bufs, false).await {
                     TransferOutcome::Done => {
                         engine.complete_job(job).await;
@@ -5796,15 +5864,14 @@ impl AppWindow {
         // Default to Copy if Ctrl is held OR if target is on a different drive root (unless Shift held)
         let mut is_copy = modifiers.control;
         if let Some((target_path, target_label)) = valid_target {
-            if !modifiers.shift {
-                if let Some(first_src) = self.state.main_view.drag_state.paths.first() {
+            if !modifiers.shift
+                && let Some(first_src) = self.state.main_view.drag_state.paths.first() {
                     let src_root = first_src.to_string_lossy();
                     let dst_root = target_path.to_string_lossy();
                     if src_root.get(0..2) != dst_root.get(0..2) {
                         is_copy = true;
                     }
                 }
-            }
             self.state.main_view.drag_state.hovered_target_folder = Some(target_path.clone());
             self.state.main_view.drag_state.hovered_target_label = Some(target_label.clone());
         } else if hovered_folder.is_none() {
@@ -5900,7 +5967,7 @@ impl AppWindow {
             // Create shortcuts (.lnk on Windows, symlink on Unix) in dest_dir
             for src in &filtered_sources {
                 if let Some(name) = src.file_name() {
-                    let link_dest = dest_dir.join(name);
+                    let _link_dest = dest_dir.join(name);
                     #[cfg(unix)]
                     {
                         let _ = std::os::unix::fs::symlink(src, &link_dest);
@@ -6106,11 +6173,10 @@ impl AppWindow {
             };
             if x >= content_left {
                 let visible = self.state.main_view.visible_items_rc();
-                if let Some(target_idx) = self.state.main_view.get_drop_target(point, &visible) {
-                    if let Some(target_item) = self.state.main_view.items.get(target_idx) {
+                if let Some(target_idx) = self.state.main_view.get_drop_target(point, &visible)
+                    && let Some(target_item) = self.state.main_view.items.get(target_idx) {
                         target_dir = Some(target_item.path.as_path().to_path_buf());
                     }
-                }
             }
         }
 
@@ -6581,17 +6647,30 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         self.state.nav_bar.file_drag_over_crumb = None;
-        let is_copy = self.state.main_view.drag_state.is_copy;
-        let indices = self.state.main_view.drag_state.indices.clone();
-        let sources: Vec<std::path::PathBuf> = indices
-            .iter()
-            .filter_map(|&idx| self.state.main_view.items.get(idx))
-            .map(|it| it.path.as_path().to_path_buf())
+        let (is_copy, indices, snapped_paths) = {
+            let ds = &self.state.main_view.drag_state;
+            (ds.is_copy, ds.indices.clone(), ds.paths.clone())
+        };
+        let mut sources: Vec<std::path::PathBuf> = snapped_paths
+            .into_iter()
+            .map(|p| p.as_path().to_path_buf())
             .collect();
+        if sources.is_empty() {
+            let active_view = self.state.active_view();
+            sources = indices
+                .iter()
+                .filter_map(|&idx| active_view.items.get(idx))
+                .map(|it| it.path.as_path().to_path_buf())
+                .collect();
+        }
 
         self.state.main_view.drag_end();
         let dest_dir = target_folder.as_path().to_path_buf();
-        if sources.is_empty() || !dest_dir.is_dir() {
+        let filtered_sources: Vec<std::path::PathBuf> = sources
+            .into_iter()
+            .filter(|src| src != &dest_dir && src.parent() != Some(dest_dir.as_path()))
+            .collect();
+        if filtered_sources.is_empty() || !dest_dir.is_dir() {
             cx.notify();
             return;
         }
@@ -6599,7 +6678,7 @@ impl AppWindow {
         let progress_engine = self.state.progress_engine.clone();
         let this_weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
-        let total = sources.len();
+        let total = filtered_sources.len();
         let dest_fp = target_folder.clone();
 
         cx.foreground_executor()
@@ -6623,15 +6702,23 @@ impl AppWindow {
                     )
                     .await;
                 let (outcome, pairs) = if is_copy {
-                    run_copy_job_recorded_rt(progress_engine.clone(), job_id, sources, dest_dir)
+                    run_copy_job_recorded_rt(progress_engine.clone(), job_id, filtered_sources, dest_dir)
                         .await
                 } else {
-                    run_move_job_recorded_rt(progress_engine.clone(), job_id, sources, dest_dir)
+                    run_move_job_recorded_rt(progress_engine.clone(), job_id, filtered_sources, dest_dir)
                         .await
                 };
                 match outcome {
                     TransferOutcome::Done => progress_engine.complete_job(job_id).await,
-                    TransferOutcome::Cancelled => {}
+                    TransferOutcome::Cancelled => {
+                        let _ = this_weak.update(&mut async_cx, |this, cx| {
+                            this.state.status_center.update_job(
+                                job_id,
+                                crate::core::progress::OperationStatus::Cancelled,
+                            );
+                            cx.notify();
+                        });
+                    }
                     TransferOutcome::Failed(reason) => {
                         progress_engine.fail_job(job_id, reason).await
                     }
@@ -7033,8 +7120,8 @@ impl AppWindow {
                 }
             };
 
-        if let Some(idx) = self.state.nav_bar.selected_suggestion_index {
-            if let Some(suggestion) = self.state.nav_bar.suggestions.get(idx).cloned() {
+        if let Some(idx) = self.state.nav_bar.selected_suggestion_index
+            && let Some(suggestion) = self.state.nav_bar.suggestions.get(idx).cloned() {
                 match suggestion.kind {
                     SuggestionKind::Path { path } => {
                         execute_path_action(self, path, ctrl, shift, alt, cx);
@@ -7070,7 +7157,6 @@ impl AppWindow {
                 }
                 return;
             }
-        }
 
         // No suggestion explicitly highlighted: handle based on active Omnibar mode
         match self.state.nav_bar.omnibar_mode {
@@ -7129,15 +7215,14 @@ impl AppWindow {
                 self.update_search(query, cx);
             }
             OmnibarMode::CommandPalette => {
-                if let Some(suggestion) = self.state.nav_bar.suggestions.first().cloned() {
-                    if let SuggestionKind::Command { action } = suggestion.kind {
+                if let Some(suggestion) = self.state.nav_bar.suggestions.first().cloned()
+                    && let SuggestionKind::Command { action } = suggestion.kind {
                         self.state.nav_bar.show_suggestions = false;
                         self.state.nav_bar.selected_suggestion_index = None;
                         self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
                         self.state.nav_bar.record_command_used(action);
                         self.dispatch_action(action, cx);
                     }
-                }
             }
         }
     }
@@ -7179,17 +7264,17 @@ impl AppWindow {
         } else {
             std::path::PathBuf::from("C:\\")
         };
-        let path_str = working_dir.to_string_lossy();
+        let _path_str = working_dir.to_string_lossy();
 
-        // Use PowerShell's Start-Process with -Verb RunAs to elevate
-        let ps_command = format!(
-            "Start-Process wt.exe -ArgumentList '-d \"{}\"' -Verb RunAs -ErrorAction SilentlyContinue; if (!$?) {{ Start-Process powershell.exe -ArgumentList '-NoExit','Set-Location -LiteralPath \\'{}\\' ' -Verb RunAs }}",
-            path_str.replace('"', "\\\""),
-            path_str.replace('\'', "''")
+        // Pass path via environment variable to avoid PowerShell command injection.
+        let ps_script = concat!(
+            "Start-Process wt.exe -ArgumentList @('-d', $env:FILES_ADMIN_TERM_DIR) -Verb RunAs -ErrorAction SilentlyContinue; ",
+            "if (!$?) { Start-Process powershell.exe -ArgumentList @('-NoExit', \"Set-Location -LiteralPath '$($env:FILES_ADMIN_TERM_DIR.Replace(\"'\", \"''\"))'\") -Verb RunAs }"
         );
 
         let mut cmd = Command::new("powershell");
-        cmd.args(["-Command", &ps_command]);
+        cmd.args(["-NoProfile", "-Command", ps_script]);
+        cmd.env("FILES_ADMIN_TERM_DIR", working_dir.as_os_str());
         cmd.current_dir(&working_dir);
         cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE
         cmd.stdin(std::process::Stdio::null())
@@ -7203,23 +7288,11 @@ impl AppWindow {
         tracing::warn!("Open elevated terminal not implemented for this platform");
     }
 
-    /// Open terminal at the current primary path
+    /// Open terminal at the current active pane path
     pub fn open_terminal_at_current(&mut self, cx: &mut Context<Self>) {
-        let path = self.state.main_view.primary_path.clone();
+        let path = self.state.active_view().primary_path.clone();
         self.open_terminal_here(&path, cx);
     }
-
-    /// Load preview content for a file based on its type.
-    /// Handles text, PDF, audio/video, and archive previews.
-
-    /// Load text preview content for a file (existing behavior, limited to 10k chars)
-
-    /// Load archive preview - list contents without extracting
-
-    /// Check which third-party preview handler is available on this system.
-    /// Returns: Peek (PowerToys), QuickLook, SeerPro, or None.
-
-    /// Toggle the Preview pane.
 
     pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
         self.state.status_center.is_open = false;
@@ -7264,7 +7337,7 @@ impl AppWindow {
         // Reset any stale drag state from a previous incomplete drag
         self.zoom_drag_start = None;
         let current_zoom = self.state.main_view.zoom_level;
-        let current_mode = self.state.main_view.view_mode.clone();
+        let current_mode = self.state.main_view.view_mode;
         let is_locked = self.state.main_view.view_lock_enabled;
         self.state.active_dialog = Some(DialogType::ZoomSlider {
             position,
@@ -7286,7 +7359,7 @@ impl AppWindow {
     }
 
     pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
-        let mode = self.state.main_view.view_mode.clone();
+        let mode = self.state.main_view.view_mode;
         let next = crate::ui::views::helpers::zoom_for_view_mode(&mode);
         self.set_zoom_level(next, cx);
     }
@@ -7317,12 +7390,12 @@ impl AppWindow {
         // Persist zoom level on the active tab (per-view-mode)
         self.state.navigation.update(cx, |nav, _cx| {
             let tab = nav.tabs.active_tab_mut();
-            tab.set_zoom_for_view(tab.view_mode.clone(), level);
+            tab.set_zoom_for_view(tab.view_mode, level);
         });
 
         // Save last used zoom (always) + per-directory preferences if lock is enabled
         let path = self.state.main_view.primary_path.clone();
-        let view_mode = self.state.main_view.view_mode.clone();
+        let view_mode = self.state.main_view.view_mode;
         let view_lock = self.state.main_view.view_lock_enabled;
         let settings = self.state.settings.clone();
         settings.update(cx, move |s, _cx| {
@@ -7393,11 +7466,10 @@ impl AppWindow {
             s.config.experimental.thumbnail_cache_size_limit = clamped;
             let _ = s.config.save();
         });
-        if let Ok(mut cache) = self.state.icon_cache.lock() {
-            if let Some(nz) = std::num::NonZeroUsize::new(clamped as usize) {
+        if let Ok(mut cache) = self.state.icon_cache.lock()
+            && let Some(nz) = std::num::NonZeroUsize::new(clamped as usize) {
                 cache.resize(nz);
             }
-        }
         self.state.thumbnail_cache.set_capacity(clamped as usize);
         if let Some(img_cache) = self.state.image_cache.clone() {
             let gpu_cap =
@@ -7509,8 +7581,8 @@ impl AppWindow {
             // Trickle-fill: append up to 48 uncached items ahead of the cursor so
             // off-screen items warm in the background while scrolling stays smooth.
             let total = items.len();
-            if total > 0 {
-                if let Ok(cache) = icon_cache.lock() {
+            if total > 0
+                && let Ok(cache) = icon_cache.lock() {
                     let queued: std::collections::HashSet<usize> =
                         priority_items.iter().copied().collect();
                     let start = TRICKLE_CURSOR.load(Ordering::Relaxed) % total;
@@ -7522,16 +7594,14 @@ impl AppWindow {
                         if queued.contains(&idx) {
                             continue;
                         }
-                        if let Some(item) = items.get(idx) {
-                            if !cache.contains(&item.path) {
+                        if let Some(item) = items.get(idx)
+                            && !cache.contains(&item.path) {
                                 priority_items.push(idx);
                                 added += 1;
                             }
-                        }
                     }
                     TRICKLE_CURSOR.store(start + scanned, Ordering::Relaxed);
                 }
-            }
 
             // Filter out items already cached or currently in-flight on the STA pool.
             let mut work_items: Vec<(FilesPath, bool, u64, u64)> = Vec::new();
@@ -7542,16 +7612,14 @@ impl AppWindow {
                     let Some(item) = items.get(idx) else {
                         continue;
                     };
-                    if let Some(ref cg) = cache_guard {
-                        if cg.contains(&item.path) {
+                    if let Some(ref cg) = cache_guard
+                        && cg.contains(&item.path) {
                             continue;
                         }
-                    }
-                    if let Some(ref mut fg) = flight_guard {
-                        if !fg.insert(item.path.clone()) {
+                    if let Some(ref mut fg) = flight_guard
+                        && !fg.insert(item.path.clone()) {
                             continue;
                         }
-                    }
                     let is_dir = matches!(
                         item.file_type,
                         crate::storage::storage::FileType::Directory
@@ -7677,13 +7745,11 @@ impl AppWindow {
                                                         false,
                                                         ThumbnailSize::Large,
                                                     )
-                                                {
-                                                    if ThumbnailService::save_bgra_as_fast_png(
+                                                    && ThumbnailService::save_bgra_as_fast_png(
                                                         &res.data, res.width, res.height, &ext_png,
                                                     ) {
                                                         resolved_png = Some(ext_png);
                                                     }
-                                                }
                                             } else {
                                                 // Fast probe of Windows thumbcache first, then full extraction.
                                                 let thumb_res =
@@ -7698,8 +7764,8 @@ impl AppWindow {
                                                             ThumbnailSize::Large,
                                                         )
                                                     });
-                                                if let Ok(thumb) = thumb_res {
-                                                    if ThumbnailService::save_bgra_as_fast_png(
+                                                if let Ok(thumb) = thumb_res
+                                                    && ThumbnailService::save_bgra_as_fast_png(
                                                         &thumb.data,
                                                         thumb.width,
                                                         thumb.height,
@@ -7707,7 +7773,6 @@ impl AppWindow {
                                                     ) {
                                                         resolved_png = Some(cache_path);
                                                     }
-                                                }
                                             }
                                         } else {
                                             // Virtual item (e.g. inside an archive): resolve crisp per-extension icon!
@@ -7736,13 +7801,11 @@ impl AppWindow {
                                                     is_dir,
                                                     ThumbnailSize::Large,
                                                 )
-                                            {
-                                                if ThumbnailService::save_bgra_as_fast_png(
+                                                && ThumbnailService::save_bgra_as_fast_png(
                                                     &res.data, res.width, res.height, &ext_png,
                                                 ) {
                                                     resolved_png = Some(ext_png);
                                                 }
-                                            }
                                         }
 
                                         let _ = tx.send((path, resolved_png));
@@ -7758,12 +7821,11 @@ impl AppWindow {
                                     if let Ok(mut fg) = flight_clone.lock() {
                                         fg.remove(&path);
                                     }
-                                    if let Some(png_path) = maybe_png {
-                                        if let Ok(mut cg) = cache_clone.lock() {
+                                    if let Some(png_path) = maybe_png
+                                        && let Ok(mut cg) = cache_clone.lock() {
                                             cg.put(path, png_path);
                                             any_inserted = true;
                                         }
-                                    }
                                 }
                                 any_inserted
                             })
@@ -7801,7 +7863,7 @@ impl AppWindow {
         let mut needs_reload = visible_indices.iter().any(|&i| {
             items
                 .get(i)
-                .map_or(false, |it| !icon_paths.contains_key(&it.path))
+                .is_some_and(|it| !icon_paths.contains_key(&it.path))
         });
 
         if !needs_reload && is_dual {
@@ -7812,7 +7874,7 @@ impl AppWindow {
             needs_reload = sec_visible.iter().any(|&i| {
                 sec_items
                     .get(i)
-                    .map_or(false, |it| !sec_icons.contains_key(&it.path))
+                    .is_some_and(|it| !sec_icons.contains_key(&it.path))
             });
         }
 
@@ -7827,17 +7889,16 @@ impl AppWindow {
                 .experimental
                 .thumbnail_cache_size_limit
                 .max(512) as usize;
-            if total > 0 && total <= cache_cap {
-                if let Ok(cache) = self.state.icon_cache.lock() {
+            if total > 0 && total <= cache_cap
+                && let Ok(cache) = self.state.icon_cache.lock() {
                     let start = TRICKLE_CURSOR.load(Ordering::Relaxed) % total;
                     needs_reload = (0..4_096.min(total)).any(|o| {
                         let idx = (start + o) % total;
                         items
                             .get(idx)
-                            .map_or(false, |it| !cache.contains(&it.path))
+                            .is_some_and(|it| !cache.contains(&it.path))
                     });
                 }
-            }
         }
 
         if needs_reload {
@@ -8038,11 +8099,10 @@ impl AppWindow {
             return;
         }
 
-        if let Some(tip) = &self.button_tooltip {
-            if tip.text == text {
+        if let Some(tip) = &self.button_tooltip
+            && tip.text == text {
                 return;
             }
-        }
 
         self.button_tooltip_task = None;
 
@@ -8179,8 +8239,54 @@ impl AppWindow {
             ActionKind::CreateShortcut => self.paste_as_shortcut(cx),
             ActionKind::CreateFolderWithSelection => self.create_folder_with_selection(cx),
             ActionKind::DuplicateItem => {
-                self.copy_selected(cx);
-                self.paste(cx);
+                let active_view = self.state.active_view();
+                let dest_dir = active_view.primary_path.as_path().to_path_buf();
+                let sources: Vec<std::path::PathBuf> = active_view
+                    .selected_indices
+                    .iter()
+                    .filter_map(|&idx| active_view.items.get(idx))
+                    .map(|item| item.path.as_path().to_path_buf())
+                    .collect();
+                if !sources.is_empty() && dest_dir.is_dir() {
+                    let progress_engine = self.state.progress_engine.clone();
+                    let this_weak = cx.weak_entity();
+                    let mut async_cx = cx.to_async();
+                    let total = sources.len();
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            use crate::core::progress::OpKind;
+                            use crate::core::transfer::{
+                                run_copy_job_recorded_rt, TransferOutcome,
+                            };
+                            use crate::core::undo_redo::CopyFilesAction;
+                            let job_id = progress_engine
+                                .start_job(format!("Duplicate ({} items)", total), OpKind::Copy)
+                                .await;
+                            let (outcome, pairs) = run_copy_job_recorded_rt(
+                                progress_engine.clone(),
+                                job_id,
+                                sources,
+                                dest_dir,
+                            )
+                            .await;
+                            match outcome {
+                                TransferOutcome::Done => progress_engine.complete_job(job_id).await,
+                                TransferOutcome::Cancelled => {}
+                                TransferOutcome::Failed(reason) => {
+                                    progress_engine.fail_job(job_id, reason).await
+                                }
+                            }
+                            let _ = this_weak.update(&mut async_cx, |this, cx| {
+                                if !pairs.is_empty() {
+                                    this.state
+                                        .undo_redo
+                                        .record_executed(Box::new(CopyFilesAction { pairs }));
+                                }
+                                this.refresh(cx);
+                            });
+                        })
+                        .detach();
+                }
             }
             ActionKind::OpenSelectedItem | ActionKind::OpenItem => {
                 let pane_focus = self.state.active_pane_focus();
@@ -8190,31 +8296,26 @@ impl AppWindow {
             }
             ActionKind::OpenInNewTab | ActionKind::MiddleClickOpenNewTab => {
                 let pane_focus = self.state.active_pane_focus();
-                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next() {
-                    if let Some(item) = self.state.pane_view(pane_focus).items.get(idx).cloned() {
-                        if matches!(item.file_type, FileType::Directory) {
+                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next()
+                    && let Some(item) = self.state.pane_view(pane_focus).items.get(idx).cloned()
+                        && matches!(item.file_type, FileType::Directory) {
                             self.open_in_new_tab(item.path, cx);
                         }
-                    }
-                }
             }
             ActionKind::OpenInNewWindow => {
                 let pane_focus = self.state.active_pane_focus();
-                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next() {
-                    if let Some(item) = self.state.pane_view(pane_focus).items.get(idx).cloned() {
+                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next()
+                    && let Some(item) = self.state.pane_view(pane_focus).items.get(idx).cloned() {
                         self.open_in_new_window(item.path, cx);
                     }
-                }
             }
             ActionKind::OpenInNewPane => {
                 let pane_focus = self.state.active_pane_focus();
-                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next() {
-                    if let Some(item) = self.state.pane_view(pane_focus).items.get(idx).cloned() {
-                        if matches!(item.file_type, FileType::Directory) {
+                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next()
+                    && let Some(item) = self.state.pane_view(pane_focus).items.get(idx).cloned()
+                        && matches!(item.file_type, FileType::Directory) {
                             self.open_in_secondary_pane(item.path, cx);
                         }
-                    }
-                }
             }
             ActionKind::ShareItem => self.share_selected(cx),
             ActionKind::PinToStart => {
@@ -8248,7 +8349,7 @@ impl AppWindow {
             }
             ActionKind::Delete => {
                 if matches!(
-                    self.state.main_view.target,
+                    self.state.active_view().target,
                     crate::ui::views::main_view::ViewTarget::RecycleBin
                 ) {
                     self.delete_selected_recycle_bin(cx);
@@ -8258,7 +8359,7 @@ impl AppWindow {
             }
             ActionKind::PermanentDelete => {
                 if matches!(
-                    self.state.main_view.target,
+                    self.state.active_view().target,
                     crate::ui::views::main_view::ViewTarget::RecycleBin
                 ) {
                     self.delete_selected_recycle_bin(cx);
@@ -8282,27 +8383,183 @@ impl AppWindow {
                 self.compress_selected_items(cx);
             }
             ActionKind::RotateImageLeft | ActionKind::RotateImageRight => {
-                self.state.status_center.push_notification(
-                    "Image Rotation".to_string(),
-                    "Rotated selected image.".to_string(),
-                    crate::ui::components::status_center::ToastSeverity::Info,
-                    None,
-                );
-                cx.notify();
+                let dir = if action == ActionKind::RotateImageLeft {
+                    crate::core::image_service::RotationDirection::Left
+                } else {
+                    crate::core::image_service::RotationDirection::Right
+                };
+                let active_view = self.state.active_view();
+                let paths: Vec<FilesPath> = active_view
+                    .selected_indices
+                    .iter()
+                    .filter_map(|&idx| active_view.items.get(idx))
+                    .map(|it| it.path.clone())
+                    .collect();
+                if !paths.is_empty() {
+                    let this_weak = cx.weak_entity();
+                    let mut async_cx = cx.to_async();
+                    let icon_cache = self.state.icon_cache.clone();
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            let (ok_cnt, err_msg) = async_cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let svc = crate::core::image_service::ImageService::new();
+                                    let mut ok = 0usize;
+                                    let mut last_err = None;
+                                    for p in &paths {
+                                        match svc.rotate_image(p, dir) {
+                                            Ok(_) => {
+                                                ok += 1;
+                                                if let Ok(mut c) = icon_cache.lock() {
+                                                    c.pop(p);
+                                                }
+                                            }
+                                            Err(e) => last_err = Some(e.to_string()),
+                                        }
+                                    }
+                                    (ok, last_err)
+                                })
+                                .await;
+                            let _ = this_weak.update(&mut async_cx, |this, cx| {
+                                if ok_cnt > 0 {
+                                    this.refresh(cx);
+                                    this.push_toast(
+                                        format!("Rotated {} image(s)", ok_cnt),
+                                        crate::ui::components::status_center::ToastSeverity::Info,
+                                        cx,
+                                    );
+                                } else if let Some(err) = err_msg {
+                                    this.push_toast(
+                                        format!("Rotation failed: {}", err),
+                                        crate::ui::components::status_center::ToastSeverity::Warning,
+                                        cx,
+                                    );
+                                }
+                            });
+                        })
+                        .detach();
+                }
             }
             ActionKind::SetAsWallpaper | ActionKind::SetAsLockScreen => {
-                self.state.status_center.push_notification(
-                    "Desktop Background".to_string(),
-                    "Updated desktop wallpaper from selection.".to_string(),
-                    crate::ui::components::status_center::ToastSeverity::Success,
-                    None,
-                );
-                cx.notify();
+                let is_lock = action == ActionKind::SetAsLockScreen;
+                let selected_path = {
+                    let av = self.state.active_view();
+                    av.selected_indices
+                        .iter()
+                        .next()
+                        .and_then(|&idx| av.items.get(idx))
+                        .map(|it| it.path.as_path().to_path_buf())
+                };
+                if let Some(target_path) = selected_path {
+                    let this_weak = cx.weak_entity();
+                    let mut async_cx = cx.to_async();
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            let res = async_cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let svc =
+                                        crate::platform::windows::wallpaper_service::WallpaperService::new();
+                                    if is_lock {
+                                        svc.set_as_lockscreen(&target_path).await
+                                    } else {
+                                        svc.set_as_wallpaper(&target_path).await
+                                    }
+                                })
+                                .await;
+                            let _ = this_weak.update(&mut async_cx, |this, cx| {
+                                match res {
+                                    Ok(r) if r.success => {
+                                        this.push_toast(
+                                            if is_lock {
+                                                "Updated lock screen image.".to_string()
+                                            } else {
+                                                "Updated desktop wallpaper from selection.".to_string()
+                                            },
+                                            crate::ui::components::status_center::ToastSeverity::Success,
+                                            cx,
+                                        );
+                                    }
+                                    Ok(_) => {
+                                        this.push_toast(
+                                            "Background update not supported on this platform.".to_string(),
+                                            crate::ui::components::status_center::ToastSeverity::Warning,
+                                            cx,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        this.push_toast(
+                                            format!("Could not update background: {}", e),
+                                            crate::ui::components::status_center::ToastSeverity::Warning,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            });
+                        })
+                        .detach();
+                }
             }
             ActionKind::RunAsAdmin => {
                 let pane_focus = self.state.active_pane_focus();
-                if let Some(&idx) = self.state.pane_view(pane_focus).selected_indices.iter().next() {
-                    self.open_item_in_pane(pane_focus, idx, cx);
+                if let Some(target_path) = self
+                    .state
+                    .pane_view(pane_focus)
+                    .selected_indices
+                    .iter()
+                    .next()
+                    .and_then(|&idx| self.state.pane_view(pane_focus).items.get(idx))
+                    .map(|it| it.path.as_path().to_path_buf())
+                {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::ffi::OsStrExt;
+                        use windows::core::{w, PCWSTR};
+                        use windows::Win32::UI::Shell::ShellExecuteW;
+                        use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+
+                        let wide_file: Vec<u16> = target_path
+                            .as_os_str()
+                            .encode_wide()
+                            .chain(std::iter::once(0))
+                            .collect();
+                        let wide_dir: Vec<u16> = target_path
+                            .parent()
+                            .map(|p| {
+                                p.as_os_str()
+                                    .encode_wide()
+                                    .chain(std::iter::once(0))
+                                    .collect()
+                            })
+                            .unwrap_or_else(|| vec![0]);
+                        let res = unsafe {
+                            ShellExecuteW(
+                                None,
+                                w!("runas"),
+                                PCWSTR(wide_file.as_ptr()),
+                                PCWSTR::null(),
+                                PCWSTR(wide_dir.as_ptr()),
+                                SW_SHOW,
+                            )
+                        };
+                        if (res.0 as isize) <= 32 {
+                            self.push_toast(
+                                format!("Could not elevate: ShellExecuteW error {}", res.0 as isize),
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = target_path;
+                        self.push_toast(
+                            "Run as administrator is only supported on Windows".to_string(),
+                            crate::ui::components::status_center::ToastSeverity::Warning,
+                            cx,
+                        );
+                    }
                 }
             }
             ActionKind::OpenProperties => self.open_properties_for_selected(cx),
@@ -8363,6 +8620,7 @@ impl AppWindow {
             ActionKind::ToggleShelfPane => self.toggle_shelf_pane(cx),
             ActionKind::ToggleFullScreen => {
                 self.state.is_fullscreen = !self.state.is_fullscreen;
+                self.state.pending_toggle_fullscreen = true;
                 cx.notify();
             }
             ActionKind::ToggleCompactOverlay => {
@@ -8388,27 +8646,32 @@ impl AppWindow {
                 self.set_zoom_level(z, cx);
             }
             ActionKind::ZoomReset => {
-                self.set_zoom_level(0.5, cx);
+                self.reset_zoom(cx);
             }
             ActionKind::SortByName => self.set_sort_column(SortBy::Name, cx),
             ActionKind::SortByDateModified => self.set_sort_column(SortBy::DateModified, cx),
             ActionKind::SortBySize => self.set_sort_column(SortBy::Size, cx),
             ActionKind::SortByType => self.set_sort_column(SortBy::Type, cx),
             ActionKind::ToggleSortDirection => {
-                let asc = !self.state.main_view.sort.ascending;
+                let asc = !self.state.active_view().sort.ascending;
                 self.set_sort_ascending(asc, cx);
             }
             ActionKind::CycleGroupBy => self.cycle_group_by(cx),
             ActionKind::GroupByNone => self.set_group_by(GroupColumn::None, cx),
             ActionKind::CommandPalette => self.activate_omnibar_command_mode(cx),
             ActionKind::OpenTerminal => self.open_terminal_at_current(cx),
-            ActionKind::OpenTerminalAsAdmin => self.open_terminal_at_current(cx),
+            ActionKind::OpenTerminalAsAdmin => {
+                let path = self.state.active_view().primary_path.clone();
+                self.open_terminal_as_admin(&path, cx);
+            }
             ActionKind::OpenInIde | ActionKind::OpenInIDE => self.open_in_ide(None, cx),
             ActionKind::OpenStorageSense => {
                 #[cfg(windows)]
                 {
+                    use std::os::windows::process::CommandExt;
                     let _ = std::process::Command::new("cmd")
                         .args(["/C", "start", "ms-settings:storagesense"])
+                        .creation_flags(0x0800_0000)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -8426,22 +8689,11 @@ impl AppWindow {
             }
             ActionKind::CloseTabsToLeft => {
                 let active = self.state.navigation.read(cx).tabs.active_tab_index;
-                self.state.navigation.update(cx, |nav, _cx| {
-                    if active > 0 && active < nav.tabs.tabs.len() {
-                        nav.tabs.tabs.drain(0..active);
-                        nav.tabs.active_tab_index = 0;
-                    }
-                });
-                cx.notify();
+                self.close_tabs_to_left(active, cx);
             }
             ActionKind::CloseTabsToRight => {
                 let active = self.state.navigation.read(cx).tabs.active_tab_index;
-                self.state.navigation.update(cx, |nav, _cx| {
-                    if active + 1 < nav.tabs.tabs.len() {
-                        nav.tabs.tabs.truncate(active + 1);
-                    }
-                });
-                cx.notify();
+                self.close_tabs_to_right(active, cx);
             }
             ActionKind::ReopenClosedTab => self.reopen_closed_tab(cx),
             ActionKind::DuplicateTab => {
@@ -8455,8 +8707,8 @@ impl AppWindow {
             ActionKind::MoveTabLeft => self.move_active_tab_left(cx),
             ActionKind::MoveTabRight => self.move_active_tab_right(cx),
             ActionKind::MoveTabToNewWindow => {
-                let path = self.state.active_view().primary_path.clone();
-                self.open_in_new_window(path, cx);
+                let active = self.state.navigation.read(cx).tabs.active_tab_index;
+                self.move_tab_to_new_window(active, None, cx);
             }
             ActionKind::NewWindow => {
                 let path = self.state.active_view().primary_path.clone();
@@ -8476,6 +8728,8 @@ impl AppWindow {
                     _ => crate::ui::views::main_view::PaneType::Dual,
                 };
                 if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+                    self.state.main_view.dual_pane_split =
+                        crate::ui::views::main_view::DualPaneSplit::Vertical;
                     self.sync_secondary_pane_on_split(cx);
                     self.focus_pane(crate::core::navigation_manager::PaneFocus::Secondary, cx);
                 } else {
@@ -8495,6 +8749,8 @@ impl AppWindow {
                     _ => crate::ui::views::main_view::PaneType::Dual,
                 };
                 if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+                    self.state.main_view.dual_pane_split =
+                        crate::ui::views::main_view::DualPaneSplit::Horizontal;
                     self.sync_secondary_pane_on_split(cx);
                     self.focus_pane(crate::core::navigation_manager::PaneFocus::Secondary, cx);
                 } else {
@@ -8503,20 +8759,20 @@ impl AppWindow {
                 cx.notify();
             }
             ActionKind::CloseActivePane => {
-                self.state.navigation.update(cx, |nav, _cx| {
-                    nav.pane_layout = crate::core::navigation_manager::PaneLayout::Single;
-                });
-                self.state.main_view.pane_type = crate::ui::views::main_view::PaneType::Single;
-                self.focus_pane(crate::core::navigation_manager::PaneFocus::Primary, cx);
-                cx.notify();
+                let active_pane = self.state.active_pane_focus();
+                self.close_dual_pane(active_pane, cx);
             }
             ActionKind::SwitchPaneFocus => self.switch_pane_focus(cx),
             ActionKind::SwapPanes => {
                 let p1 = self.state.main_view.primary_path.clone();
                 let p2 = self.state.secondary_view.primary_path.clone();
                 if !p2.to_string_lossy().is_empty() {
-                    self.navigate(p2, cx);
-                    self.open_in_secondary_pane(p1, cx);
+                    self.navigate_pane(p2, crate::core::navigation_manager::PaneFocus::Primary, cx);
+                    self.navigate_pane(
+                        p1,
+                        crate::core::navigation_manager::PaneFocus::Secondary,
+                        cx,
+                    );
                 }
             }
             ActionKind::OpenHelp => self.open_help(cx),
@@ -8719,7 +8975,7 @@ impl AppWindow {
                     .w(px(560.0))
                     .h(px(440.0))
                     .on_mouse_down(MouseButton::Left, {
-                        let view = view.clone();
+                        let _view = view.clone();
                         move |_, _, cx| {
                             // Clicking inside doesn't close
                             cx.stop_propagation();

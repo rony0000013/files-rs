@@ -1,16 +1,32 @@
 use crate::app_state::{AppWindow, SidebarPinnedDragState, TagState};
 use crate::config::config::ViewMode;
-use crate::config::config::SortBy;
 use crate::core::path_util::FilesPath;
 use crate::ui::components::clipboard_manager::{ClipboardItem, ClipboardState};
 use crate::ui::components::dialogs::{DialogType, SettingsTab};
 use crate::ui::views::main_view::GroupDragState;
 use gpui::*;
 
-#[cfg(windows)]
 use crate::platform::windows::recycle_bin_service::RecycleBinService;
 
 impl AppWindow {
+    pub(crate) fn push_toast(
+        &mut self,
+        message: impl Into<String>,
+        severity: crate::ui::components::status_center::ToastSeverity,
+        cx: &mut Context<Self>,
+    ) {
+        let title = match severity {
+            crate::ui::components::status_center::ToastSeverity::Success => "Success",
+            crate::ui::components::status_center::ToastSeverity::Warning => "Warning",
+            crate::ui::components::status_center::ToastSeverity::Error => "Error",
+            crate::ui::components::status_center::ToastSeverity::Info => "Notice",
+        };
+        self.state
+            .status_center
+            .push_notification(title.to_string(), message.into(), severity, None);
+        cx.notify();
+    }
+
     pub fn toggle_group_collapse(&mut self, key: String, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
         let view = self.state.pane_view_mut(pane_focus);
@@ -275,11 +291,10 @@ impl AppWindow {
                 view.selected_indices.clear();
             }
             for &idx in visible.iter() {
-                if let Some(item) = view.items.get(idx) {
-                    if view.get_group_key(item).as_deref() == Some(group_key) {
+                if let Some(item) = view.items.get(idx)
+                    && view.get_group_key(item).as_deref() == Some(group_key) {
                         view.selected_indices.insert(idx);
                     }
-                }
             }
         }
         self.sync_pane_selection_model(pane_focus, cx);
@@ -353,17 +368,14 @@ impl AppWindow {
     /// Complete the drag operation and reorder items
     pub fn group_drag_end(&mut self, _cx: &mut Context<Self>) {
         let drag = &self.state.main_view.group_drag_state;
-        if drag.is_dragging {
-            if let (Some(source_idx), Some(target_pos)) = (drag.dragged_index, drag.insert_position)
-            {
-                if target_pos != source_idx {
+        if drag.is_dragging
+            && let (Some(source_idx), Some(target_pos)) = (drag.dragged_index, drag.insert_position)
+                && target_pos != source_idx {
                     // Reorder the item within its group
                     self.state
                         .main_view
                         .reorder_item_within_group(source_idx, target_pos);
                 }
-            }
-        }
         self.state.main_view.group_drag_state.is_dragging = false;
         self.state.main_view.group_drag_state.dragged_index = None;
         self.state.main_view.group_drag_state.insert_position = None;
@@ -411,15 +423,12 @@ impl AppWindow {
 
     /// Complete the drag operation and reorder pinned items
     pub fn sidebar_drag_end(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.sidebar_pinned_drag.take() {
-            if drag.is_dragging {
-                if let Some(target_index) = drag.drop_target_index {
-                    if target_index != drag.source_index {
+        if let Some(drag) = self.sidebar_pinned_drag.take()
+            && drag.is_dragging
+                && let Some(target_index) = drag.drop_target_index
+                    && target_index != drag.source_index {
                         self.reorder_pinned_items(drag.source_index, target_index, cx);
                     }
-                }
-            }
-        }
     }
 
     /// Cancel the drag operation
@@ -431,7 +440,7 @@ impl AppWindow {
     pub fn is_sidebar_dragging(&self) -> bool {
         self.sidebar_pinned_drag
             .as_ref()
-            .map_or(false, |d| d.is_dragging)
+            .is_some_and(|d| d.is_dragging)
     }
 
     /// Get the current drop target index during drag
@@ -449,26 +458,23 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         let settings_entity = self.state.settings.clone();
-        let entity_id = settings_entity.entity_id();
 
         // Get current pinned locations
         let config = settings_entity.read(cx);
         let pinned_locations = config.config().sidebar.pinned_locations.clone();
-        drop(config);
 
         if source_index >= pinned_locations.len() || target_index >= pinned_locations.len() {
             return;
         }
+        if source_index == target_index {
+            return;
+        }
 
-        // Reorder: remove from source, insert at target
-        let mut new_order = pinned_locations.clone();
+        // Reorder: remove from source, insert at destination slot `target_index`.
+        let mut new_order = pinned_locations;
         let item = new_order.remove(source_index);
-        let adjusted_target = if target_index > source_index {
-            target_index - 1
-        } else {
-            target_index
-        };
-        new_order.insert(adjusted_target, item);
+        let insert_idx = target_index.min(new_order.len());
+        new_order.insert(insert_idx, item);
 
         // Save the new order using the update pattern
         settings_entity.update(cx, |settings, _cx| {
@@ -509,12 +515,15 @@ impl AppWindow {
 
             // Stage cut files onto the system OS clipboard (CF_HDROP with DROPEFFECT_MOVE + CF_UNICODETEXT)
             let _ = crate::core::clipboard_service::ClipboardService::cut_files(&paths);
-            let text_paths = paths
-                .iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect::<Vec<_>>()
-                .join("\r\n");
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text_paths));
+            #[cfg(not(windows))]
+            {
+                let text_paths = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text_paths));
+            }
 
             tracing::info!("Cut {} items to system clipboard", items.len());
         }
@@ -545,12 +554,15 @@ impl AppWindow {
 
             // Stage copy files onto the system OS clipboard (CF_HDROP with DROPEFFECT_COPY + CF_UNICODETEXT)
             let _ = crate::core::clipboard_service::ClipboardService::copy_files(&paths);
-            let text_paths = paths
-                .iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect::<Vec<_>>()
-                .join("\r\n");
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text_paths));
+            #[cfg(not(windows))]
+            {
+                let text_paths = paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text_paths));
+            }
 
             tracing::info!("Copied {} items to system clipboard", items.len());
         }
@@ -659,8 +671,7 @@ impl AppWindow {
         // Query the OS clipboard first (supports items copied from Explorer, browsers, etc.)
         if let Some((os_paths, is_move)) =
             crate::core::clipboard_service::ClipboardService::get_clipboard_files()
-        {
-            if !os_paths.is_empty() {
+            && !os_paths.is_empty() {
                 let items: Vec<ClipboardItem> = os_paths
                     .into_iter()
                     .map(ClipboardItem::new)
@@ -671,9 +682,30 @@ impl AppWindow {
                     ClipboardState::Copy(items)
                 };
             }
-        }
 
-        let target_dir = self.state.active_view().primary_path.clone();
+        let target_view = self.state.active_view();
+        if !matches!(
+            target_view.target,
+            crate::ui::views::types::ViewTarget::Directory(_)
+        ) {
+            self.push_toast(
+                "Cannot paste into this virtual location".to_string(),
+                crate::ui::components::status_center::ToastSeverity::Warning,
+                cx,
+            );
+            return;
+        }
+        let target_dir = target_view.primary_path.clone();
+        if crate::storage::archive_service::ArchiveService::split_archive_path(target_dir.as_path())
+            .is_some()
+        {
+            self.push_toast(
+                "Cannot paste directly inside an archive".to_string(),
+                crate::ui::components::status_center::ToastSeverity::Warning,
+                cx,
+            );
+            return;
+        }
         let target_path = target_dir.as_path().to_path_buf();
 
         let clipboard_items = match &self.state.clipboard {
@@ -768,9 +800,11 @@ impl AppWindow {
                                 }));
                             }
                         }
-                        this.state.clipboard = ClipboardState::Empty;
-                        this.state.main_view.cut_paths.clear();
-                        this.state.secondary_view.cut_paths.clear();
+                        if is_cut {
+                            this.state.clipboard = ClipboardState::Empty;
+                            this.state.main_view.cut_paths.clear();
+                            this.state.secondary_view.cut_paths.clear();
+                        }
                         this.refresh(cx);
                         if matches!(
                             this.state.main_view.pane_type,
@@ -814,11 +848,10 @@ impl AppWindow {
         }
 
         // If `path` is a virtual entry inside an archive, handle folder vs single-file preview
-        if !path.as_path().exists() {
-            if let Some((arch_path, inner_rel)) =
+        if !path.as_path().exists()
+            && let Some((arch_path, inner_rel)) =
                 crate::storage::archive_service::ArchiveService::split_archive_path(path.as_path())
-            {
-                if !inner_rel.is_empty() {
+                && !inner_rel.is_empty() {
                     let is_virtual_dir = self
                         .state
                         .main_view
@@ -873,8 +906,6 @@ impl AppWindow {
                         .detach();
                     return;
                 }
-            }
-        }
 
         self.state.main_view.preview_request_id =
             self.state.main_view.preview_request_id.wrapping_add(1);
@@ -891,18 +922,23 @@ impl AppWindow {
         let (mime_type, ext) = preview_service::detect_mime_and_extension(&path);
         self.state.main_view.details_cache.mime_type = Some(mime_type);
 
-        // Check special extensionless filenames first (Dockerfile, Makefile, .gitignore, etc.)
-        if ext.is_empty() {
-            if matches!(
-                file_name_lower.as_str(),
-                "dockerfile" | "makefile" | "cmakelists.txt" | "justfile" | "vagrantfile" | "procfile" | "gemfile" | "rakefile"
-            ) {
-                self.state.main_view.preview_content = PreviewContent::Code {
-                    language: file_name_lower,
-                };
-                self.load_text_preview(path, req_id, true, cx);
-                return;
-            }
+        // Check special extensionless / filename-keyed files first (Dockerfile, Makefile, CMakeLists.txt, .gitignore, etc.)
+        if matches!(
+            file_name_lower.as_str(),
+            "dockerfile"
+                | "makefile"
+                | "cmakelists.txt"
+                | "justfile"
+                | "vagrantfile"
+                | "procfile"
+                | "gemfile"
+                | "rakefile"
+        ) {
+            self.state.main_view.preview_content = PreviewContent::Code {
+                language: file_name_lower,
+            };
+            self.load_text_preview(path, req_id, true, cx);
+            return;
         }
 
         if crate::storage::archive_service::ArchiveService::is_supported_archive(path.as_path()) {
@@ -1354,11 +1390,10 @@ impl AppWindow {
                                         this.state.main_view.preview_text =
                                             Some(content_lines.join("\n"));
                                         // Prefer the visual page render when available.
-                                        if info.rendered_page_path.is_none() {
-                                            if let Some(first) = info.pages.first().cloned() {
+                                        if info.rendered_page_path.is_none()
+                                            && let Some(first) = info.pages.first().cloned() {
                                                 info.rendered_page_path = Some(first);
                                             }
-                                        }
                                         this.state.main_view.preview_content =
                                             PreviewContent::Pdf(info);
                                         cx.notify();
@@ -1388,9 +1423,8 @@ impl AppWindow {
             }
 
             // Raster & Camera Image files -> Bounded <=1024px VRAM-safe preview + EXIF & header metadata
-            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif" | "tga"
-            | "dds" | "pnm" | "pbm" | "pgm" | "ppm" | "hdr" | "avif" | "raw" | "cr2" | "nef"
-            | "arw" | "psd" | "ai" | "eps" | "heic" | "heif" => {
+            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif" | "pnm"
+            | "pbm" | "pgm" | "ppm" | "hdr" => {
                 let mut init_img = ImagePreviewInfo::default();
                 init_img.display_path = self
                     .state
@@ -1413,14 +1447,13 @@ impl AppWindow {
                         Ok(mut info) => {
                             // If dimensions are still 0 (e.g. RAW/HEIC/PSD not decoded by `image` crate),
                             // try OS shell thumbnail fallback (`IShellItemImageFactory` on Windows)
-                            if info.width == 0 && info.height == 0 {
-                                if let Some(poster) = thumb_svc.extract_and_save_poster_png(
+                            if info.width == 0 && info.height == 0
+                                && let Some(poster) = thumb_svc.extract_and_save_poster_png(
                                     &path_clone,
                                     crate::platform::windows::thumbnail_service::ThumbnailSize::ExtraLarge,
                                 ) {
                                     info.display_path = poster;
                                 }
-                            }
                             Ok(info)
                         }
                         Err(e) => Err(e),
@@ -1439,53 +1472,6 @@ impl AppWindow {
                                         PreviewContent::Image(info);
                                     cx.notify();
                                 }
-                            })
-                            .ok();
-                    })
-                    .detach();
-            }
-
-            // SVG vectors: resvg raster to PNG cache on background executor
-            "svg" => {
-                self.state.main_view.preview_text = Some("Rendering vector preview...".to_string());
-                self.state.main_view.preview_content =
-                    PreviewContent::Image(ImagePreviewInfo {
-                        display_path: path.as_path().to_path_buf(),
-                        ..Default::default()
-                    });
-                let mut async_cx = cx.to_async();
-                let this_weak = cx.weak_entity();
-                let path_clone = path.clone();
-                let fallback_display = path.as_path().to_path_buf();
-                let bg = cx.background_executor().spawn(async move {
-                    let cache_dir = crate::app_state::icons_cache_dir();
-                    let out_path = cache_dir.join(format!(
-                        "{}_svg.png",
-                        crate::app_state::disk_cache_key(&path_clone)
-                    ));
-                    if !(out_path.exists()
-                        || preview_service::rasterize_svg_preview(&path_clone, &out_path, 1024)
-                            .is_ok())
-                    {
-                        return None;
-                    }
-                    Some(out_path)
-                });
-                cx.foreground_executor()
-                    .spawn(async move {
-                        let png = bg.await;
-                        this_weak
-                            .update(&mut async_cx, |this, cx| {
-                                if this.state.main_view.preview_request_id != req_id {
-                                    return;
-                                }
-                                this.state.main_view.preview_text = None;
-                                this.state.main_view.preview_content =
-                                    PreviewContent::Image(ImagePreviewInfo {
-                                        display_path: png.unwrap_or(fallback_display),
-                                        ..Default::default()
-                                    });
-                                cx.notify();
                             })
                             .ok();
                     })
@@ -1541,7 +1527,7 @@ impl AppWindow {
 
             // Video files - native MF playback (+ metadata & poster on background executor)
             "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "mpg" | "mpeg" | "3gp"
-            | "flv" | "vob" | "ogv" | "ts" | "m2ts" => {
+            | "flv" | "vob" | "ogv" | "m2ts" => {
                 self.state.main_view.preview_text = Some("Loading video stream...".to_string());
                 let cached_poster = self.state.main_view.icon_paths.get(&path).cloned();
                 let mut init_info = crate::ui::views::main_view::MediaPreviewInfo::default();
@@ -1729,13 +1715,12 @@ impl AppWindow {
             if let Ok(res) = thumb_svc.extract_thumbnail(
                 &path_clone,
                 crate::platform::windows::thumbnail_service::ThumbnailSize::Large,
-            ) {
-                if !res.data.is_empty()
+            )
+                && !res.data.is_empty()
                     && preview_service::save_bgra_png(&res.data, res.width, res.height, &out_path)
                 {
                     return Some(out_path);
                 }
-            }
             None
         });
         cx.foreground_executor()
@@ -1935,7 +1920,7 @@ impl AppWindow {
         use std::sync::OnceLock;
 
         static CACHED_HANDLER: OnceLock<ThirdPartyHandler> = OnceLock::new();
-        CACHED_HANDLER
+        *CACHED_HANDLER
             .get_or_init(|| {
                 if Command::new("peek.exe").arg("--version").output().is_ok() {
                     return ThirdPartyHandler::Peek;
@@ -1948,7 +1933,6 @@ impl AppWindow {
                 }
                 ThirdPartyHandler::None
             })
-            .clone()
     }
 
     /// Invoke third-party preview for the currently selected file.
@@ -2159,7 +2143,6 @@ impl AppWindow {
     pub fn toggle_hidden_files(&mut self, cx: &mut Context<Self>) {
         let settings = self.state.settings.read(cx);
         let current = settings.show_hidden_files();
-        drop(settings);
         self.state.settings.update(cx, move |s, _cx| {
             s.config.preferences.show_hidden_files = !current;
             if let Err(e) = s.config.save() {
@@ -2173,7 +2156,6 @@ impl AppWindow {
     pub fn toggle_dot_files(&mut self, cx: &mut Context<Self>) {
         let settings = self.state.settings.read(cx);
         let current = settings.show_dot_files();
-        drop(settings);
         self.state.settings.update(cx, move |s, _cx| {
             s.config.preferences.show_dot_files = !current;
             if let Err(e) = s.config.save() {
@@ -2187,7 +2169,6 @@ impl AppWindow {
     pub fn toggle_file_extensions(&mut self, cx: &mut Context<Self>) {
         let settings = self.state.settings.read(cx);
         let current = settings.show_file_extensions();
-        drop(settings);
         self.state.settings.update(cx, move |s, _cx| {
             s.config.preferences.show_file_extensions = !current;
             if let Err(e) = s.config.save() {
@@ -2216,7 +2197,6 @@ impl AppWindow {
     pub fn toggle_system_files(&mut self, cx: &mut Context<Self>) {
         let settings = self.state.settings.read(cx);
         let current = settings.show_system_files();
-        drop(settings);
         self.state.settings.update(cx, move |s, _cx| {
             s.config.preferences.show_system_files = !current;
             if let Err(e) = s.config.save() {
@@ -2228,17 +2208,27 @@ impl AppWindow {
     }
 
     pub fn toggle_split_direction(&mut self, cx: &mut Context<Self>) {
-        use crate::ui::views::main_view::DualPaneSplit;
+        use crate::core::navigation_manager::PaneLayout;
+        use crate::ui::views::main_view::{DualPaneSplit, PaneType};
         self.state.main_view.dual_pane_split = match self.state.main_view.dual_pane_split {
             DualPaneSplit::Horizontal => DualPaneSplit::Vertical,
             DualPaneSplit::Vertical => DualPaneSplit::Horizontal,
         };
+        let new_split = self.state.main_view.dual_pane_split.clone();
+        let is_dual = self.state.main_view.pane_type == PaneType::Dual;
+        if is_dual {
+            self.state.navigation.update(cx, |nav, _cx| {
+                nav.pane_layout = match new_split {
+                    DualPaneSplit::Horizontal => PaneLayout::DualHorizontal,
+                    DualPaneSplit::Vertical => PaneLayout::DualVertical,
+                };
+            });
+        }
         cx.notify();
     }
-    pub fn toggle_fullscreen(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.toggle_fullscreen();
         self.state.is_fullscreen = !self.state.is_fullscreen;
-        // TODO: Fix fullscreen toggle for GPUI 0.2.x
-        // window.set_fullscreen(self.state.is_fullscreen);
         cx.notify();
     }
     pub fn toggle_view_lock(&mut self, cx: &mut Context<Self>) {
@@ -2250,7 +2240,7 @@ impl AppWindow {
         self.state.secondary_view.view_lock_enabled = new_locked;
 
         let path = self.state.pane_view(active_pane).primary_path.clone();
-        let view_mode = self.state.pane_view(active_pane).view_mode.clone();
+        let view_mode = self.state.pane_view(active_pane).view_mode;
         let zoom_level = self.state.pane_view(active_pane).zoom_level;
         let settings = self.state.settings.clone();
 
@@ -2295,6 +2285,7 @@ impl AppWindow {
             s.config.preferences.context_menu_style = style;
             let _ = s.config.save();
         });
+        cx.notify();
     }
 
     /// Switch between the modern redesigned Files Properties panel and the original Windows classic Properties dialog.
@@ -2589,38 +2580,60 @@ impl AppWindow {
             let _ = s.config.save();
         });
 
-        // Sync column visibility flags with MainViewState
-        let (show_hidden, show_dot, show_sys, folder_on_top, files_first, sort_asc, show_date, show_type, show_size) = {
+        // Sync view preferences and column visibility flags with both panes
+        let (
+            show_extensions,
+            show_hidden,
+            show_dot,
+            show_sys,
+            folder_on_top,
+            files_first,
+            sort_asc,
+            group_asc,
+            show_date,
+            show_type,
+            show_size,
+        ) = {
             let cfg = &self.state.settings.read(cx).config;
             (
+                cfg.preferences.show_file_extensions,
                 cfg.preferences.show_hidden_files,
                 cfg.preferences.show_dot_files,
                 cfg.preferences.show_system_files,
-                cfg.view.sort_priority == "folders_first" || (cfg.view.folder_on_top && cfg.view.sort_priority != "files_first" && cfg.view.sort_priority != "together"),
+                cfg.view.sort_priority == "folders_first"
+                    || (cfg.view.folder_on_top
+                        && cfg.view.sort_priority != "files_first"
+                        && cfg.view.sort_priority != "together"),
                 cfg.view.sort_priority == "files_first",
                 cfg.view.sort_ascending,
+                cfg.view.group_ascending,
                 cfg.view.show_date_column,
                 cfg.view.show_type_column,
                 cfg.view.show_size_column,
             )
         };
-        self.state.main_view.show_hidden_files = show_hidden;
-        self.state.main_view.show_dot_files = show_dot;
-        self.state.main_view.show_system_files = show_sys;
-        self.state.main_view.sort.folders_first = folder_on_top;
-        self.state.main_view.sort.files_first = files_first;
-        self.state.main_view.sort.ascending = sort_asc;
-        self.state.main_view.column_visibility.date = show_date;
-        self.state.main_view.column_visibility.type_col = show_type;
-        self.state.main_view.column_visibility.size = show_size;
-        self.state.secondary_view.show_hidden_files = show_hidden;
-        self.state.secondary_view.show_dot_files = show_dot;
-        self.state.secondary_view.show_system_files = show_sys;
-        self.state.secondary_view.sort.folders_first = folder_on_top;
-        self.state.secondary_view.sort.files_first = files_first;
-        self.state.secondary_view.sort.ascending = sort_asc;
+        for view in [&mut self.state.main_view, &mut self.state.secondary_view] {
+            view.show_extensions = show_extensions;
+            view.show_hidden_files = show_hidden;
+            view.show_dot_files = show_dot;
+            view.show_system_files = show_sys;
+            view.sort.folders_first = folder_on_top;
+            view.sort.files_first = files_first;
+            view.sort.ascending = sort_asc;
+            view.group_ascending = group_asc;
+            view.column_visibility.date = show_date;
+            view.column_visibility.type_col = show_type;
+            view.column_visibility.size = show_size;
+            view.bump_items_revision();
+        }
 
-        let show_chk = self.state.settings.read(cx).config.preferences.show_checkboxes_when_selecting;
+        let show_chk = self
+            .state
+            .settings
+            .read(cx)
+            .config
+            .preferences
+            .show_checkboxes_when_selecting;
         let sel_mode = if show_chk {
             crate::ui::views::main_view::SelectionMode::Checkbox
         } else {
@@ -2637,9 +2650,27 @@ impl AppWindow {
 
         if needs_refresh {
             self.refresh(cx);
+            if matches!(
+                self.state.main_view.pane_type,
+                crate::ui::views::main_view::PaneType::Dual
+            ) {
+                self.refresh_secondary_pane(cx);
+            }
         } else if needs_resort {
             self.state.main_view.apply_sort();
             self.state.main_view.bump_items_revision();
+            self.sync_pane_selection_model(crate::core::navigation_manager::PaneFocus::Primary, cx);
+            if matches!(
+                self.state.main_view.pane_type,
+                crate::ui::views::main_view::PaneType::Dual
+            ) {
+                self.state.secondary_view.apply_sort();
+                self.state.secondary_view.bump_items_revision();
+                self.sync_pane_selection_model(
+                    crate::core::navigation_manager::PaneFocus::Secondary,
+                    cx,
+                );
+            }
         }
         cx.notify();
     }
@@ -2960,45 +2991,61 @@ impl AppWindow {
             return;
         }
 
-        let indices: Vec<usize> = self
-            .state
-            .main_view
-            .selected_indices
-            .iter()
-            .copied()
-            .collect();
+        let active_view = self.state.active_view();
+        let indices: Vec<usize> = active_view.selected_indices.iter().copied().collect();
         let items: Vec<(usize, FilesPath, String)> = indices
             .iter()
             .filter_map(|&idx| {
-                self.state
-                    .main_view
+                active_view
                     .items
                     .get(idx)
                     .map(|item| (idx, item.path.clone(), item.name.clone()))
             })
             .collect();
 
-        // Calculate renames
-        let items_to_rename: Vec<(std::path::PathBuf, std::path::PathBuf)> = items
-            .iter()
-            .filter_map(|(_, path, name)| {
-                if name.contains(find) {
-                    let new_name = name.replace(find, replace);
-                    let parent = path.as_path().parent()?;
-                    let new_path = parent.join(&new_name);
-                    Some((path.as_path().to_path_buf(), new_path))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        // Validate target filenames and detect batch collisions before mutating disk.
+        let mut items_to_rename: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+        let mut seen_targets = std::collections::HashSet::new();
+        let mut skipped_invalid = 0usize;
+        for (_, path, name) in &items {
+            if !name.contains(find) {
+                continue;
+            }
+            let new_name = name.replace(find, replace);
+            if new_name.is_empty()
+                || new_name == "."
+                || new_name == ".."
+                || new_name.contains('/')
+                || new_name.contains('\\')
+                || new_name.chars().any(|c| c.is_control())
+            {
+                skipped_invalid += 1;
+                continue;
+            }
+            let Some(parent) = path.as_path().parent() else {
+                continue;
+            };
+            let new_path = parent.join(&new_name);
+            if new_path == path.as_path() || !seen_targets.insert(new_path.clone()) {
+                skipped_invalid += 1;
+                continue;
+            }
+            items_to_rename.push((path.as_path().to_path_buf(), new_path));
+        }
 
         if items_to_rename.is_empty() {
+            if skipped_invalid > 0 {
+                self.push_toast(
+                    "Bulk rename skipped: invalid or colliding target names".to_string(),
+                    crate::ui::components::status_center::ToastSeverity::Warning,
+                    cx,
+                );
+            }
             tracing::info!("No items match the find pattern");
             return;
         }
 
-        // Perform renames synchronously
+        // Perform renames off the UI thread
         let progress_engine = self.state.progress_engine.clone();
         let total = items_to_rename.len();
         let this_weak = cx.weak_entity();
@@ -3007,36 +3054,74 @@ impl AppWindow {
         cx.foreground_executor()
             .spawn(async move {
                 let job_id = progress_engine
-                    .start_job(format!("Bulk Rename ({} files)", total), crate::core::progress::OpKind::BulkRename)
+                    .start_job(
+                        format!("Bulk Rename ({} files)", total),
+                        crate::core::progress::OpKind::BulkRename,
+                    )
                     .await;
 
-                for (i, (old_path, new_path)) in items_to_rename.into_iter().enumerate() {
-                    match std::fs::rename(&old_path, &new_path) {
-                        Ok(_) => {
-                            tracing::info!(
-                                "Renamed: {} -> {}",
-                                old_path.display(),
-                                new_path.display()
-                            );
+                let (succeeded, failed) = async_cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut ok_count = 0usize;
+                        let mut err_count = 0usize;
+                        for (old_path, new_path) in items_to_rename {
+                            if std::fs::symlink_metadata(&new_path).is_ok() {
+                                err_count += 1;
+                                continue;
+                            }
+                            match std::fs::rename(&old_path, &new_path) {
+                                Ok(_) => {
+                                    ok_count += 1;
+                                    tracing::info!(
+                                        "Renamed: {} -> {}",
+                                        old_path.display(),
+                                        new_path.display()
+                                    );
+                                }
+                                Err(e) => {
+                                    err_count += 1;
+                                    tracing::error!(
+                                        "Failed to rename {}: {}",
+                                        old_path.display(),
+                                        e
+                                    );
+                                }
+                            }
                         }
-                        Err(e) => {
-                            tracing::error!("Failed to rename {}: {}", old_path.display(), e);
-                        }
-                    }
+                        (ok_count, err_count)
+                    })
+                    .await;
 
-                    // Update progress
-                    let progress = (i + 1) as f32 / total as f32;
+                if failed > 0 {
                     progress_engine
-                        .update_progress(job_id, progress, (i + 1) as u64, total as u64)
+                        .fail_job(
+                            job_id,
+                            format!(
+                                "Bulk rename finished: {} succeeded, {} failed",
+                                succeeded, failed
+                            ),
+                        )
                         .await;
+                } else {
+                    progress_engine.complete_job(job_id).await;
                 }
-
-                progress_engine.complete_job(job_id).await;
 
                 // Refresh the view
                 this_weak
                     .update(&mut async_cx, |this, cx| {
                         this.refresh(cx);
+                        if failed > 0 || skipped_invalid > 0 {
+                            this.push_toast(
+                                format!(
+                                    "Bulk rename: {} renamed, {} failed/skipped",
+                                    succeeded,
+                                    failed + skipped_invalid
+                                ),
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
                     })
                     .ok();
             })
@@ -3098,7 +3183,7 @@ impl AppWindow {
         let ext = p.extension().and_then(|e| e.to_str());
         for counter in 2..=9999 {
             let candidate = match ext {
-                Some(e) if !e.is_empty() && desired_name.starts_with('.') == false => {
+                Some(e) if !e.is_empty() && !desired_name.starts_with('.') => {
                     format!("{} ({}).{}", stem, counter, e)
                 }
                 _ => format!("{} ({})", desired_name, counter),
@@ -3170,8 +3255,8 @@ impl AppWindow {
         replace_existing: bool,
         cx: &mut Context<Self>,
     ) {
-        if replace_existing && std::fs::symlink_metadata(&new_path).is_ok() {
-            if let Err(e) = trash::delete(&new_path) {
+        if replace_existing && std::fs::symlink_metadata(&new_path).is_ok()
+            && let Err(e) = trash::delete(&new_path) {
                 tracing::error!("Failed to trash existing item before replace rename {:?}: {}", new_path, e);
                 self.state.status_center.push_notification(
                     "Rename Failed".to_string(),
@@ -3182,7 +3267,6 @@ impl AppWindow {
                 cx.notify();
                 return;
             }
-        }
 
         let action = crate::core::undo_redo::RenameAction {
             old_path: FilesPath::new(old_path.clone()),
@@ -3202,7 +3286,25 @@ impl AppWindow {
 
         let new_fp = FilesPath::new(new_path.clone());
         let view = self.state.pane_view_mut(pane_focus);
-        if let Some(item) = view.items.get_mut(idx) {
+        if replace_existing {
+            // Remove any displaced existing item before updating `old_path` -> `new_fp`.
+            let old_target = old_path.as_path();
+            view.items
+                .retain(|it| it.path.as_path() == old_target || it.path.as_path() != new_path.as_path());
+            view.tree_top_items
+                .retain(|it| it.path.as_path() == old_target || it.path.as_path() != new_path.as_path());
+            for children in view.tree_children_cache.values_mut() {
+                children.retain(|it| {
+                    it.path.as_path() == old_target || it.path.as_path() != new_path.as_path()
+                });
+            }
+        }
+        let target_idx = view
+            .items
+            .iter()
+            .position(|it| it.path.as_path() == old_path.as_path())
+            .unwrap_or(idx);
+        if let Some(item) = view.items.get_mut(target_idx) {
             item.name = new_name.clone();
             item.path = new_fp.clone();
         }
@@ -3220,16 +3322,6 @@ impl AppWindow {
                     item.path = new_fp.clone();
                 }
             }
-        }
-        if replace_existing {
-            // Remove the displaced existing item (other than the renamed row itself)
-            let mut cur_pos = 0usize;
-            view.items.retain(|it| {
-                let keep = cur_pos == idx || it.path.as_path() != new_path.as_path();
-                cur_pos += 1;
-                keep
-            });
-            view.tree_top_items.retain(|it| it.path.as_path() != new_path.as_path() || it.name == new_name);
         }
         view.bump_items_revision();
         let updated_items = view.items.clone();
@@ -3462,8 +3554,8 @@ impl AppWindow {
         }
 
         let current_sort = self.state.main_view.sort.column.clone();
-        let current_group = self.state.main_view.group_by.clone();
-        let is_pinned_to_sidebar = selected_path.as_ref().map_or(false, |p| {
+        let current_group = self.state.main_view.group_by;
+        let is_pinned_to_sidebar = selected_path.as_ref().is_some_and(|p| {
             self.state.sidebar.sections.iter().any(|sec| {
                 sec.items.iter().any(|item| {
                     if let crate::ui::components::sidebar_state::SidebarItemId::Pinned(ref path) = item.id {
@@ -3603,42 +3695,59 @@ impl AppWindow {
         let mut async_app = cx.to_async();
         let task = cx.spawn(
             move |weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
-                // Phase 1: labels/states only (no icon extraction, ~50ms) so
-                // the flyout renders instantly; phase 2 fills in real icons.
-                let fast =
-                    crate::platform::windows::classic_menu::enumerate_classic_labels(
-                        &paths, &dir,
-                    );
+                // Phase 1: labels/states only on background thread (no UI-thread COM block).
+                let p1_paths = paths.clone();
+                let p1_dir = dir.clone();
+                let fast = async_app
+                    .background_executor()
+                    .spawn(async move {
+                        crate::platform::windows::classic_menu::enumerate_classic_labels(
+                            &p1_paths, &p1_dir,
+                        )
+                    })
+                    .await;
+                let expected_paths = paths.clone();
+                let expected_dir = dir.clone();
                 weak.update(&mut async_app, |this, cx| {
                     if let Some(
                         crate::ui::components::dialogs::DialogType::ContextMenu {
+                            selected_paths: cur_paths,
+                            current_dir: cur_dir,
                             classic,
                             ..
                         },
                     ) = this.state.active_dialog.as_mut()
-                    {
-                        *classic = Some(fast);
-                        cx.notify();
-                    }
+                        && *cur_paths == expected_paths && *cur_dir == expected_dir {
+                            *classic = Some(fast);
+                            cx.notify();
+                        }
                 })
                 .ok();
-                let full =
-                    crate::platform::windows::classic_menu::enumerate_classic_menu(
-                        &paths, &dir,
-                    );
+                let p2_paths = paths.clone();
+                let p2_dir = dir.clone();
+                let full = async_app
+                    .background_executor()
+                    .spawn(async move {
+                        crate::platform::windows::classic_menu::enumerate_classic_menu(
+                            &p2_paths, &p2_dir,
+                        )
+                    })
+                    .await;
                 weak.update(&mut async_app, |this, cx| {
                     if let Some(
                         crate::ui::components::dialogs::DialogType::ContextMenu {
+                            selected_paths: cur_paths,
+                            current_dir: cur_dir,
                             classic,
                             classic_loading,
                             ..
                         },
                     ) = this.state.active_dialog.as_mut()
-                    {
-                        *classic = Some(full);
-                        *classic_loading = false;
-                        cx.notify();
-                    }
+                        && *cur_paths == paths && *cur_dir == dir {
+                            *classic = Some(full);
+                            *classic_loading = false;
+                            cx.notify();
+                        }
                 })
                 .ok();
             },
@@ -3655,12 +3764,10 @@ impl AppWindow {
             classic_open,
             ..
         }) = self.state.active_dialog.as_mut()
-        {
-            if *classic_open != path {
+            && *classic_open != path {
                 *classic_open = path;
                 cx.notify();
             }
-        }
     }
 
     /// Invalidate any pending submenu grace-close (cursor re-entered).
@@ -3806,17 +3913,28 @@ impl AppWindow {
     ) {
         self.close_dialog(cx);
         let mut async_app = cx.to_async();
-        let task = cx.spawn(
-            move |_weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
-            if let Err(e) = crate::platform::windows::classic_menu::invoke_classic_verb(
-                &paths,
-                &dir,
-                offset,
-                &label,
-            ) {
-                tracing::warn!("Classic verb invoke failed: {:#}", e);
-            }
-            let _ = &mut async_app;
+        let task = cx.spawn(move |weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
+            let res = async_app
+                .background_executor()
+                .spawn(async move {
+                    crate::platform::windows::classic_menu::invoke_classic_verb(
+                        &paths, &dir, offset, &label,
+                    )
+                })
+                .await;
+            weak.update(&mut async_app, |this, cx| {
+                if let Err(e) = res {
+                    tracing::warn!("Classic verb invoke failed: {:#}", e);
+                    this.push_toast(
+                        format!("Shell action failed: {}", e),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    );
+                } else {
+                    this.refresh(cx);
+                }
+            })
+            .ok();
         });
         self.menu_task = Some(task);
     }
@@ -3991,21 +4109,7 @@ impl AppWindow {
 
     pub fn reorder_tab(&mut self, from_idx: usize, to_idx: usize, cx: &mut Context<Self>) {
         self.state.navigation.update(cx, |nav, _cx| {
-            if from_idx < nav.tabs.tabs.len() && to_idx < nav.tabs.tabs.len() {
-                let tab = nav.tabs.tabs.remove(from_idx);
-                nav.tabs.tabs.insert(to_idx, tab);
-                if nav.tabs.active_tab_index == from_idx {
-                    nav.tabs.active_tab_index = to_idx;
-                } else if from_idx < nav.tabs.active_tab_index
-                    && to_idx >= nav.tabs.active_tab_index
-                {
-                    nav.tabs.active_tab_index -= 1;
-                } else if from_idx > nav.tabs.active_tab_index
-                    && to_idx <= nav.tabs.active_tab_index
-                {
-                    nav.tabs.active_tab_index += 1;
-                }
-            }
+            nav.tabs.reorder_tab(from_idx, to_idx);
         });
         self.save_session(cx);
         cx.notify();
@@ -4026,14 +4130,14 @@ impl AppWindow {
     }
 
     pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        let old_mode = self.state.main_view.view_mode.clone();
+        let old_mode = self.state.main_view.view_mode;
         let current_zoom = self.state.main_view.zoom_level;
         let new_zoom = self.state.navigation.update(cx, |nav, _cx| {
             let tab = nav.tabs.active_tab_mut();
             // Save the old mode's zoom level
-            tab.per_view_zoom_levels.insert(old_mode.clone(), current_zoom);
+            tab.per_view_zoom_levels.insert(old_mode, current_zoom);
             // Switch to the new view mode
-            tab.view_mode = mode.clone();
+            tab.view_mode = mode;
             // Restore the new mode's saved zoom, or keep current zoom as default
             let mode_zoom = tab
                 .per_view_zoom_levels
@@ -4043,9 +4147,9 @@ impl AppWindow {
             tab.zoom_level = mode_zoom;
             mode_zoom
         });
-        self.state.main_view.view_mode = mode.clone();
+        self.state.main_view.view_mode = mode;
         self.state.main_view.zoom_level = new_zoom;
-        self.state.secondary_view.view_mode = mode.clone();
+        self.state.secondary_view.view_mode = mode;
         self.state.secondary_view.zoom_level = new_zoom;
 
         if matches!(mode, ViewMode::Tree) {
@@ -4067,7 +4171,7 @@ impl AppWindow {
         }) = self.state.active_dialog
         {
             *current_zoom = new_zoom;
-            *current_mode = mode.clone();
+            *current_mode = mode;
         }
 
         // Save last used view mode (always) + per-directory preferences if lock is enabled
@@ -4077,7 +4181,7 @@ impl AppWindow {
         let settings = self.state.settings.clone();
         settings.update(cx, move |s, _cx| {
             // Always persist as the global "last used" view mode
-            s.config.view.last_view_mode = mode.clone();
+            s.config.view.last_view_mode = mode;
             s.config.view.last_zoom_level = zoom_level;
 
             // Save to per-directory preferences if lock is enabled
@@ -4229,8 +4333,6 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Toggle the per-directory view/zoom lock on/off
-
     pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.state.active_settings_tab = tab;
         if matches!(tab, SettingsTab::Advanced | SettingsTab::DevTools) {
@@ -4240,19 +4342,36 @@ impl AppWindow {
     }
 
     pub fn restore_recycle_bin_item(&mut self, index: usize, cx: &mut Context<Self>) {
-        let items = &self.state.main_view.recycle_bin_items.clone();
-        if let Some(item) = items.get(index) {
-            let path = std::path::PathBuf::from(&item.original_path);
+        let pane = self.state.active_pane_focus();
+        if let Some(item) = self.state.pane_view(pane).recycle_bin_items.get(index) {
+            let orig_path_str = item.original_path.clone();
+            let path = std::path::PathBuf::from(&orig_path_str);
             let service = RecycleBinService::new();
             let mut async_cx = cx.to_async();
             let this_weak = cx.weak_entity();
             cx.foreground_executor()
                 .spawn(async move {
-                    let _ = service.restore_item(&path).await;
+                    let res = async_cx
+                        .background_executor()
+                        .spawn(async move { service.restore_item(&path).await })
+                        .await;
                     this_weak
                         .update(&mut async_cx, |this, cx| {
-                            if index < this.state.main_view.recycle_bin_items.len() {
-                                this.state.main_view.recycle_bin_items.remove(index);
+                            match res {
+                                Ok(_) => {
+                                    let view = this.state.pane_view_mut(pane);
+                                    view.recycle_bin_items
+                                        .retain(|it| it.original_path != orig_path_str);
+                                    view.selected_indices
+                                        .retain(|&i| i < view.recycle_bin_items.len());
+                                }
+                                Err(e) => {
+                                    this.push_toast(
+                                        format!("Could not restore item: {}", e),
+                                        crate::ui::components::status_center::ToastSeverity::Warning,
+                                        cx,
+                                    );
+                                }
                             }
                             cx.notify();
                         })
@@ -4263,15 +4382,32 @@ impl AppWindow {
     }
 
     pub fn empty_recycle_bin(&mut self, cx: &mut Context<Self>) {
+        let pane = self.state.active_pane_focus();
         let service = RecycleBinService::new();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
-                let _ = service.empty().await;
+                let res = async_cx
+                    .background_executor()
+                    .spawn(async move { service.empty().await })
+                    .await;
                 this_weak
                     .update(&mut async_cx, |this, cx| {
-                        this.state.main_view.recycle_bin_items.clear();
+                        match res {
+                            Ok(_) => {
+                                let view = this.state.pane_view_mut(pane);
+                                view.recycle_bin_items.clear();
+                                view.selected_indices.clear();
+                            }
+                            Err(e) => {
+                                this.push_toast(
+                                    format!("Could not empty Recycle Bin: {}", e),
+                                    crate::ui::components::status_center::ToastSeverity::Warning,
+                                    cx,
+                                );
+                            }
+                        }
                         cx.notify();
                     })
                     .ok();
@@ -4280,15 +4416,32 @@ impl AppWindow {
     }
 
     pub fn restore_all_recycle_bin(&mut self, cx: &mut Context<Self>) {
+        let pane = self.state.active_pane_focus();
         let service = RecycleBinService::new();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
-                let _ = service.restore_all().await;
+                let res = async_cx
+                    .background_executor()
+                    .spawn(async move { service.restore_all().await })
+                    .await;
                 this_weak
                     .update(&mut async_cx, |this, cx| {
-                        this.state.main_view.recycle_bin_items.clear();
+                        match res {
+                            Ok(_) => {
+                                let view = this.state.pane_view_mut(pane);
+                                view.recycle_bin_items.clear();
+                                view.selected_indices.clear();
+                            }
+                            Err(e) => {
+                                this.push_toast(
+                                    format!("Could not restore all items: {}", e),
+                                    crate::ui::components::status_center::ToastSeverity::Warning,
+                                    cx,
+                                );
+                            }
+                        }
                         cx.notify();
                     })
                     .ok();
@@ -4297,21 +4450,37 @@ impl AppWindow {
     }
 
     pub fn delete_recycle_bin_item(&mut self, index: usize, cx: &mut Context<Self>) {
-        let items = self.state.main_view.recycle_bin_items.clone();
-        if let Some(item) = items.get(index) {
-            let path = std::path::PathBuf::from(&item.original_path);
+        let pane = self.state.active_pane_focus();
+        if let Some(item) = self.state.pane_view(pane).recycle_bin_items.get(index) {
+            let orig_path_str = item.original_path.clone();
+            let path = std::path::PathBuf::from(&orig_path_str);
             let service = RecycleBinService::new();
             let mut async_cx = cx.to_async();
             let this_weak = cx.weak_entity();
             cx.foreground_executor()
                 .spawn(async move {
-                    let _ = service.delete_item(&path).await;
+                    let res = async_cx
+                        .background_executor()
+                        .spawn(async move { service.delete_item(&path).await })
+                        .await;
                     this_weak
                         .update(&mut async_cx, |this, cx| {
-                            if index < this.state.main_view.recycle_bin_items.len() {
-                                this.state.main_view.recycle_bin_items.remove(index);
+                            match res {
+                                Ok(_) => {
+                                    let view = this.state.pane_view_mut(pane);
+                                    view.recycle_bin_items
+                                        .retain(|it| it.original_path != orig_path_str);
+                                    view.selected_indices
+                                        .retain(|&i| i < view.recycle_bin_items.len());
+                                }
+                                Err(e) => {
+                                    this.push_toast(
+                                        format!("Could not delete Recycle Bin item: {}", e),
+                                        crate::ui::components::status_center::ToastSeverity::Warning,
+                                        cx,
+                                    );
+                                }
                             }
-                            this.state.main_view.selected_indices.remove(&index);
                             cx.notify();
                         })
                         .ok();
@@ -4321,44 +4490,53 @@ impl AppWindow {
     }
 
     pub fn restore_selected_recycle_bin(&mut self, cx: &mut Context<Self>) {
-        let mut indices: Vec<usize> = self
-            .state
-            .main_view
+        let pane = self.state.active_pane_focus();
+        let view = self.state.pane_view(pane);
+        let paths: Vec<String> = view
             .selected_indices
             .iter()
-            .copied()
+            .filter_map(|&idx| view.recycle_bin_items.get(idx).map(|it| it.original_path.clone()))
             .collect();
-        if indices.is_empty() {
+        if paths.is_empty() {
             return;
         }
-        indices.sort_unstable_by(|a, b| b.cmp(a));
-        let paths: Vec<(usize, std::path::PathBuf)> = indices
-            .into_iter()
-            .filter_map(|idx| {
-                self.state
-                    .main_view
-                    .recycle_bin_items
-                    .get(idx)
-                    .map(|it| (idx, std::path::PathBuf::from(&it.original_path)))
-            })
-            .collect();
 
         let service = RecycleBinService::new();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
-                for (_, p) in &paths {
-                    let _ = service.restore_item(p).await;
-                }
-                this_weak
-                    .update(&mut async_cx, |this, cx| {
-                        for (idx, _) in &paths {
-                            if *idx < this.state.main_view.recycle_bin_items.len() {
-                                this.state.main_view.recycle_bin_items.remove(*idx);
+                let (succeeded, failed) = async_cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut ok_paths = std::collections::HashSet::new();
+                        let mut errs = 0usize;
+                        for p_str in paths {
+                            let p = std::path::PathBuf::from(&p_str);
+                            if service.restore_item(&p).await.is_ok() {
+                                ok_paths.insert(p_str);
+                            } else {
+                                errs += 1;
                             }
                         }
-                        this.state.main_view.selected_indices.clear();
+                        (ok_paths, errs)
+                    })
+                    .await;
+                this_weak
+                    .update(&mut async_cx, |this, cx| {
+                        let view = this.state.pane_view_mut(pane);
+                        if !succeeded.is_empty() {
+                            view.recycle_bin_items
+                                .retain(|it| !succeeded.contains(&it.original_path));
+                        }
+                        view.selected_indices.clear();
+                        if failed > 0 {
+                            this.push_toast(
+                                format!("Failed to restore {} item(s)", failed),
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
                         cx.notify();
                     })
                     .ok();
@@ -4367,44 +4545,53 @@ impl AppWindow {
     }
 
     pub fn delete_selected_recycle_bin(&mut self, cx: &mut Context<Self>) {
-        let mut indices: Vec<usize> = self
-            .state
-            .main_view
+        let pane = self.state.active_pane_focus();
+        let view = self.state.pane_view(pane);
+        let paths: Vec<String> = view
             .selected_indices
             .iter()
-            .copied()
+            .filter_map(|&idx| view.recycle_bin_items.get(idx).map(|it| it.original_path.clone()))
             .collect();
-        if indices.is_empty() {
+        if paths.is_empty() {
             return;
         }
-        indices.sort_unstable_by(|a, b| b.cmp(a));
-        let paths: Vec<(usize, std::path::PathBuf)> = indices
-            .into_iter()
-            .filter_map(|idx| {
-                self.state
-                    .main_view
-                    .recycle_bin_items
-                    .get(idx)
-                    .map(|it| (idx, std::path::PathBuf::from(&it.original_path)))
-            })
-            .collect();
 
         let service = RecycleBinService::new();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
-                for (_, p) in &paths {
-                    let _ = service.delete_item(p).await;
-                }
-                this_weak
-                    .update(&mut async_cx, |this, cx| {
-                        for (idx, _) in &paths {
-                            if *idx < this.state.main_view.recycle_bin_items.len() {
-                                this.state.main_view.recycle_bin_items.remove(*idx);
+                let (succeeded, failed) = async_cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut ok_paths = std::collections::HashSet::new();
+                        let mut errs = 0usize;
+                        for p_str in paths {
+                            let p = std::path::PathBuf::from(&p_str);
+                            if service.delete_item(&p).await.is_ok() {
+                                ok_paths.insert(p_str);
+                            } else {
+                                errs += 1;
                             }
                         }
-                        this.state.main_view.selected_indices.clear();
+                        (ok_paths, errs)
+                    })
+                    .await;
+                this_weak
+                    .update(&mut async_cx, |this, cx| {
+                        let view = this.state.pane_view_mut(pane);
+                        if !succeeded.is_empty() {
+                            view.recycle_bin_items
+                                .retain(|it| !succeeded.contains(&it.original_path));
+                        }
+                        view.selected_indices.clear();
+                        if failed > 0 {
+                            this.push_toast(
+                                format!("Failed to delete {} item(s)", failed),
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
                         cx.notify();
                     })
                     .ok();
@@ -4462,6 +4649,7 @@ impl AppWindow {
 
         if let Some(layout_str) = new_pane_layout {
             use crate::core::navigation_manager::PaneLayout;
+            use crate::ui::views::main_view::{DualPaneSplit, PaneType};
             let layout = match layout_str.as_str() {
                 "vertical" => PaneLayout::DualVertical,
                 "horizontal" => PaneLayout::DualHorizontal,
@@ -4470,11 +4658,20 @@ impl AppWindow {
             self.state.navigation.update(cx, |nav, _cx| {
                 nav.pane_layout = layout;
             });
-            self.state.main_view.pane_type = match layout {
-                PaneLayout::Single => crate::ui::views::main_view::PaneType::Single,
-                _ => crate::ui::views::main_view::PaneType::Dual,
-            };
-            if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+            match layout {
+                PaneLayout::Single => {
+                    self.state.main_view.pane_type = PaneType::Single;
+                }
+                PaneLayout::DualHorizontal | PaneLayout::Horizontal => {
+                    self.state.main_view.pane_type = PaneType::Dual;
+                    self.state.main_view.dual_pane_split = DualPaneSplit::Horizontal;
+                }
+                PaneLayout::DualVertical | PaneLayout::Vertical => {
+                    self.state.main_view.pane_type = PaneType::Dual;
+                    self.state.main_view.dual_pane_split = DualPaneSplit::Vertical;
+                }
+            }
+            if self.state.main_view.pane_type == PaneType::Dual {
                 self.sync_secondary_pane_on_split(cx);
             }
         }
@@ -4596,12 +4793,11 @@ impl AppWindow {
 
     pub fn commit_keybinding_recorder(&mut self, cx: &mut Context<Self>) {
         if let Some(rec) = self.state.settings_ui.recorder.take() {
-            if let Some(combo) = rec.recorded_combo {
-                if !combo.is_empty() {
+            if let Some(combo) = rec.recorded_combo
+                && !combo.is_empty() {
                     self.state.action_registry.rebind(rec.action, combo);
                     self.persist_action_bindings(cx);
                 }
-            }
             cx.notify();
         }
     }
@@ -4633,11 +4829,10 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         self.state.action_registry.unbind(action);
-        if let Some(ref rec) = self.state.settings_ui.recorder {
-            if rec.action == action {
+        if let Some(ref rec) = self.state.settings_ui.recorder
+            && rec.action == action {
                 self.state.settings_ui.recorder = None;
             }
-        }
         self.persist_action_bindings(cx);
         cx.notify();
     }
@@ -4766,8 +4961,8 @@ impl AppWindow {
             .unwrap_or_else(|| std::path::PathBuf::from("."))
             .join("files-rs-settings-backup.json");
         let cfg = self.state.settings.read(cx).config.clone();
-        if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-            if std::fs::write(&backup_path, json).is_ok() {
+        if let Ok(json) = serde_json::to_string_pretty(&cfg)
+            && std::fs::write(&backup_path, json).is_ok() {
                 self.state.status_center.push_notification(
                     "Settings Exported".to_string(),
                     format!("Saved backup to {}", backup_path.display()),
@@ -4775,7 +4970,6 @@ impl AppWindow {
                     None,
                 );
             }
-        }
         cx.notify();
     }
 
@@ -4784,8 +4978,8 @@ impl AppWindow {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| std::path::PathBuf::from("."))
             .join("files-rs-settings-backup.json");
-        if let Ok(content) = std::fs::read_to_string(&backup_path) {
-            if let Ok(imported) = serde_json::from_str::<crate::config::config::AppConfig>(&content)
+        if let Ok(content) = std::fs::read_to_string(&backup_path)
+            && let Ok(imported) = serde_json::from_str::<crate::config::config::AppConfig>(&content)
             {
                 let settings = self.state.settings.clone();
                 settings.update(cx, move |s, _cx| {
@@ -4799,7 +4993,6 @@ impl AppWindow {
                     None,
                 );
             }
-        }
         cx.notify();
     }
 
@@ -4975,9 +5168,9 @@ impl AppWindow {
 
     pub fn extract_selected_archive(&mut self, cx: &mut Context<Self>) {
         // Check if user selected an archive item first
-        if let Some(&idx) = self.state.active_view().selected_indices.iter().next() {
-            if let Some(item) = self.state.active_view().items.get(idx) {
-                if item.path.as_path().is_file()
+        if let Some(&idx) = self.state.active_view().selected_indices.iter().next()
+            && let Some(item) = self.state.active_view().items.get(idx)
+                && item.path.as_path().is_file()
                     && crate::storage::archive_service::ArchiveService::is_supported_archive(
                         item.path.as_path(),
                     )
@@ -4987,8 +5180,6 @@ impl AppWindow {
                     self.open_decompress_dialog_for_path(archive_path, current_dir, cx);
                     return;
                 }
-            }
-        }
 
         // Also support clicking Extract while browsing inside an archive
         let cur_path = self.state.active_view().primary_path.as_path().to_path_buf();
@@ -5054,11 +5245,10 @@ impl AppWindow {
                                     .iter()
                                     .enumerate()
                                     .map(|(idx, e)| {
-                                        if let Some(top) = e.relative_path.split('/').next() {
-                                            if !top.is_empty() {
+                                        if let Some(top) = e.relative_path.split('/').next()
+                                            && !top.is_empty() {
                                                 top_names.insert(top.to_string());
                                             }
-                                        }
                                         ArchiveEntry {
                                             index: idx,
                                             path: e.relative_path.clone(),
@@ -5442,15 +5632,14 @@ impl AppWindow {
                     });
                     if let Some(new_frame) = frame_task.await {
                         let _ = this_weak.update(&mut async_cx, |this, cx| {
-                            if this.state.main_view.preview_request_id == req_id {
-                                if let crate::ui::views::main_view::PreviewContent::Video(
+                            if this.state.main_view.preview_request_id == req_id
+                                && let crate::ui::views::main_view::PreviewContent::Video(
                                     ref mut info,
                                 ) = this.state.main_view.preview_content
                                 {
                                     info.poster_path = Some(new_frame);
                                     cx.notify();
                                 }
-                            }
                         });
                     }
                 }
@@ -5506,15 +5695,14 @@ impl AppWindow {
                 if let Some(frame_path) = bg.await {
                     this_weak
                         .update(&mut async_cx, |this, cx| {
-                            if this.state.main_view.preview_request_id == req_id {
-                                if let crate::ui::views::main_view::PreviewContent::Video(
+                            if this.state.main_view.preview_request_id == req_id
+                                && let crate::ui::views::main_view::PreviewContent::Video(
                                     ref mut info,
                                 ) = this.state.main_view.preview_content
                                 {
                                     info.poster_path = Some(frame_path);
                                     cx.notify();
                                 }
-                            }
                         })
                         .ok();
                 }
@@ -5582,23 +5770,19 @@ impl AppWindow {
     pub fn pdf_prev_page(&mut self, cx: &mut Context<Self>) {
         if let crate::ui::views::main_view::PreviewContent::Pdf(ref info) =
             self.state.main_view.preview_content
-        {
-            if info.current_page > 1 {
+            && info.current_page > 1 {
                 let target = info.current_page - 1;
                 self.pdf_select_page(target, cx);
             }
-        }
     }
 
     pub fn pdf_next_page(&mut self, cx: &mut Context<Self>) {
         if let crate::ui::views::main_view::PreviewContent::Pdf(ref info) =
             self.state.main_view.preview_content
-        {
-            if info.current_page < info.page_count {
+            && info.current_page < info.page_count {
                 let target = info.current_page + 1;
                 self.pdf_select_page(target, cx);
             }
-        }
     }
 
     /// Switch the active sheet tab (`.xlsx`/`.ods`), slide (`.pptx`/`.odp`), or page (`.docx`/`.odt`/`.epub`).

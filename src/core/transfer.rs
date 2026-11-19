@@ -152,32 +152,47 @@ pub fn scan_tree(paths: &[PathBuf]) -> (u64, u64) {
     (files, bytes)
 }
 
-/// Unique destination when `dst` exists: "name (2).ext", "name (3).ext", ...
-pub fn unique_dest(mut dst: PathBuf) -> PathBuf {
-    if !dst.exists() {
+/// Unique destination when `dst` exists (or is a broken symlink): "name (2).ext", ...
+pub fn unique_dest(dst: PathBuf) -> PathBuf {
+    if dst.symlink_metadata().is_err() {
         return dst;
     }
-    let stem = dst
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let ext = dst
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
+    let name = dst
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "item".to_string());
+    let (stem, ext) = if dst.is_dir() {
+        (name, String::new())
+    } else {
+        match name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{}", e)),
+            _ => (name, String::new()),
+        }
+    };
     let parent = dst.parent().map(|p| p.to_path_buf());
-    for i in 2u32..10000 {
-        let name = format!("{} ({}){}", stem, i, ext);
+    for i in 2u32..100_000 {
+        let cand_name = format!("{} ({}){}", stem, i, ext);
         let cand = match &parent {
-            Some(p) => p.join(&name),
-            None => PathBuf::from(&name),
+            Some(p) => p.join(&cand_name),
+            None => PathBuf::from(&cand_name),
         };
-        if !cand.exists() {
+        if cand.symlink_metadata().is_err() {
             return cand;
         }
     }
-    dst.set_file_name(format!("{} (copy){}", stem, ext));
-    dst
+    let fallback = format!(
+        "{} ({}){}",
+        stem,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0),
+        ext
+    );
+    match parent {
+        Some(p) => p.join(fallback),
+        None => PathBuf::from(fallback),
+    }
 }
 
 struct Reporter<'a> {
@@ -242,13 +257,28 @@ async fn wait_if_paused(engine: &ProgressEngine, job: uuid::Uuid) -> bool {
     cflag.load(Ordering::SeqCst)
 }
 
-/// Stream-copy one file with progress, pause/resume, and cancellation.
+fn is_same_or_descendant(src: &Path, dst: &Path) -> bool {
+    let Ok(c_src) = std::fs::canonicalize(src) else {
+        return false;
+    };
+    if let Ok(c_dst) = std::fs::canonicalize(dst) {
+        return c_dst == c_src || c_dst.starts_with(&c_src);
+    }
+    if let Some(parent) = dst.parent()
+        && let Ok(c_parent) = std::fs::canonicalize(parent) {
+            return c_parent == c_src || c_parent.starts_with(&c_src);
+        }
+    false
+}
+
+/// Stream-copy one file with progress, pause/resume, cancellation, and cleanup on failure.
 async fn copy_file(
     src: &Path,
     dst: &Path,
     engine: &ProgressEngine,
     job: uuid::Uuid,
     rep: &mut Reporter<'_>,
+    buf: &mut [u8],
 ) -> anyhow::Result<()> {
     if let Some(parent) = dst.parent() {
         tokio::fs::create_dir_all(parent)
@@ -261,20 +291,43 @@ async fn copy_file(
     let mut wr = tokio::fs::File::create(dst)
         .await
         .with_context(|| format!("create {}", dst.display()))?;
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        if wait_if_paused(engine, job).await {
-            anyhow::bail!("cancelled");
+    let res: anyhow::Result<()> = async {
+        loop {
+            if wait_if_paused(engine, job).await {
+                anyhow::bail!("cancelled");
+            }
+            let n = rd.read(buf).await?;
+            if n == 0 {
+                break;
+            }
+            wr.write_all(&buf[..n]).await?;
+            rep.tick(n as u64).await;
         }
-        let n = rd.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        wr.write_all(&buf[..n]).await?;
-        rep.tick(n as u64).await;
+        wr.flush().await?;
+        Ok(())
     }
-    wr.flush().await?;
-    Ok(())
+    .await;
+    drop(wr);
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(dst).await;
+    }
+    res
+}
+
+fn replicate_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let target = std::fs::read_link(src)?;
+    #[cfg(windows)]
+    {
+        if std::fs::metadata(src).map(|m| m.is_dir()).unwrap_or(false) {
+            std::os::windows::fs::symlink_dir(&target, dst)
+        } else {
+            std::os::windows::fs::symlink_file(&target, dst)
+        }
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, dst)
+    }
 }
 
 /// Iterative deep copy (explicit stack — no recursion, no boxing).
@@ -286,18 +339,43 @@ async fn copy_tree_stack(
     errors: &mut Vec<String>,
 ) {
     let mut stack = roots;
+    let mut buf = vec![0u8; CHUNK];
     while let Some((src, dst)) = stack.pop() {
         if wait_if_paused(engine, job).await {
             return;
         }
-        let Ok(md) = tokio::fs::symlink_metadata(&src).await else {
-            continue;
+        let md = match tokio::fs::symlink_metadata(&src).await {
+            Ok(md) => md,
+            Err(e) => {
+                errors.push(format!("stat {}: {}", src.display(), e));
+                continue;
+            }
         };
         if md.file_type().is_symlink() {
+            let dst = unique_dest(dst);
+            if let Some(parent) = dst.parent()
+                && let Err(e) = tokio::fs::create_dir_all(parent).await {
+                    errors.push(format!("create dir {}: {}", parent.display(), e));
+                    continue;
+                }
+            if let Err(e) = replicate_symlink(&src, &dst) {
+                errors.push(format!("symlink {}: {}", src.display(), e));
+            }
+            rep.file_done().await;
             continue;
         }
         if md.is_dir() {
-            let _ = tokio::fs::create_dir_all(&dst).await;
+            if is_same_or_descendant(&src, &dst) {
+                errors.push(format!(
+                    "cannot copy/move directory into itself: {}",
+                    src.display()
+                ));
+                continue;
+            }
+            if let Err(e) = tokio::fs::create_dir_all(&dst).await {
+                errors.push(format!("create dir {}: {}", dst.display(), e));
+                continue;
+            }
             let Ok(mut rd) = tokio::fs::read_dir(&src).await else {
                 errors.push(format!("cannot list {}", src.display()));
                 continue;
@@ -311,7 +389,7 @@ async fn copy_tree_stack(
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let dst = unique_dest(dst);
-            match copy_file(&src, &dst, engine, job, rep).await {
+            match copy_file(&src, &dst, engine, job, rep, &mut buf).await {
                 Ok(_) => {}
                 Err(e) if e.to_string() == "cancelled" => return,
                 Err(e) => errors.push(format!("{}: {:#}", src.display(), e)),
@@ -381,9 +459,18 @@ pub async fn run_copy_job_recorded(
             copied.push((src.clone(), dst));
         }
     }
-    engine
-        .report_with_items(job, rep.total_bytes, rep.total_bytes, rep.total_items, rep.total_items, "")
-        .await;
+    if errors.is_empty() {
+        engine
+            .report_with_items(
+                job,
+                rep.total_bytes,
+                rep.total_bytes,
+                rep.total_items,
+                rep.total_items,
+                "",
+            )
+            .await;
+    }
     let outcome = if errors.is_empty() {
         TransferOutcome::Done
     } else {
@@ -482,9 +569,18 @@ pub async fn run_move_job_recorded(
             return (TransferOutcome::Cancelled, moved);
         }
     }
-    engine
-        .report_with_items(job, rep.total_bytes, rep.total_bytes, rep.total_items, rep.total_items, "")
-        .await;
+    if errors.is_empty() {
+        engine
+            .report_with_items(
+                job,
+                rep.total_bytes,
+                rep.total_bytes,
+                rep.total_items,
+                rep.total_items,
+                "",
+            )
+            .await;
+    }
     let outcome = if errors.is_empty() {
         TransferOutcome::Done
     } else {

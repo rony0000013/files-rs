@@ -696,8 +696,8 @@ impl MainView {
 
     /// Render the translucent rubber-band lasso selection box inside a list/grid container.
     pub fn render_lasso_box(state: &MainViewState) -> AnyElement {
-        if let Some(ref lasso) = state.lasso_state {
-            if lasso.has_exceeded_threshold() {
+        if let Some(ref lasso) = state.lasso_state
+            && lasso.has_exceeded_threshold() {
                 let rect = lasso.rect();
                 return div()
                     .absolute()
@@ -711,7 +711,6 @@ impl MainView {
                     .rounded(px(2.0))
                     .into_any_element();
             }
-        }
         div().into_any_element()
     }
 

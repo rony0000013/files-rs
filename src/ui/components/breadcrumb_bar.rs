@@ -87,11 +87,10 @@ impl NavigationMemory {
     /// Record current position before navigating to a new path.
     pub fn record_position(&mut self, path: PathBuf, item_index: usize, item_name: String) {
         // Avoid duplicate consecutive entries
-        if let Some(last) = self.entries.last() {
-            if last.path == path && last.last_item_index == item_index {
+        if let Some(last) = self.entries.last()
+            && last.path == path && last.last_item_index == item_index {
                 return;
             }
-        }
 
         self.entries
             .push(NavigationMemoryEntry::new(path, item_index, item_name));
@@ -209,7 +208,7 @@ impl BreadcrumbBarService {
                     .unwrap_or(false);
 
             // Stop at root (Unix or Windows)
-            if parent == PathBuf::from("/") || parent_is_windows_root {
+            if parent == *"/" || parent_is_windows_root {
                 break;
             }
 
@@ -307,9 +306,7 @@ impl BreadcrumbBarService {
 
             // Add remaining from the end
             let start_idx = segments.len() - (segments_to_show - 2);
-            for i in start_idx..segments.len() {
-                visible.push(segments[i].clone());
-            }
+            visible.extend(segments[start_idx..].iter().cloned());
 
             BreadcrumbDisplayResult {
                 visible_segments: visible,
@@ -351,8 +348,14 @@ impl BreadcrumbBarService {
     }
 
     /// Get the drop position indicator.
-    pub fn get_drop_indicator(&self, target_path: &PathBuf) -> DropIndicator {
+    pub fn get_drop_indicator(&self, _target_path: &PathBuf) -> DropIndicator {
         DropIndicator::Below
+    }
+}
+
+impl Default for BreadcrumbBarService {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

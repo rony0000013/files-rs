@@ -3,13 +3,10 @@
 //! Uses File Reference Numbers (FRN) for robust tracking across renames/moves.
 
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
-
-/// ADS stream name for tag storage
-const TAG_STREAM_NAME: &str = ":files";
 
 /// A tag with metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,10 +75,10 @@ impl TagService {
     #[cfg(windows)]
     pub fn get_file_frn(path: &FilesPath) -> Result<Option<u64>> {
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::Storage::FileSystem::{
-            CreateFileW, GetFileInformationByHandle, FILE_BASIC_INFO, FILE_FLAGS_AND_ATTRIBUTES,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_MODE,
+            CreateFileW, FILE_FLAGS_AND_ATTRIBUTES,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_MODE,
             FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
         };
 
@@ -160,7 +157,7 @@ impl TagService {
 
         let file = fs::File::open(tags_path)?;
         let reader = BufReader::new(file);
-        let tags: Vec<String> = reader.lines().filter_map(|line| line.ok()).collect();
+        let tags: Vec<String> = reader.lines().map_while(Result::ok).collect();
 
         Ok(tags)
     }
@@ -240,6 +237,9 @@ impl TagService {
 
     /// Rename a tag (updates all file associations)
     pub fn rename_tag(&self, old_name: &str, new_name: &str) -> Result<()> {
+        if old_name == new_name {
+            return Ok(());
+        }
         let conn = self.conn.lock().unwrap();
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM tags WHERE name = ?1)",
@@ -425,7 +425,7 @@ impl TagService {
             let mut stmt = conn.prepare("SELECT DISTINCT path FROM file_tags")?;
             let mut rows = stmt.query([])?;
             let mut paths = Vec::new();
-            while let Ok(Some(row)) = rows.next().map(|r| r) {
+            while let Ok(Some(row)) = rows.next() {
                 // Use a block to ensure we get an owned String
                 let path_str: String = row.get(0)?;
                 paths.push(path_str);
@@ -478,7 +478,10 @@ mod tests {
         // ADS operations are Windows-specific
         #[cfg(windows)]
         {
-            let path = FilesPath::from("C:\\test.txt");
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("ads_test.txt");
+            std::fs::write(&file, "test").unwrap();
+            let path = FilesPath::new(&file);
             let tags = vec!["tag1".to_string(), "tag2".to_string()];
             TagService::write_tags_to_ads(&path, &tags).unwrap();
             let read_tags = TagService::read_tags_from_ads(&path).unwrap();

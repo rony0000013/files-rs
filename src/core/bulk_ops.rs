@@ -5,12 +5,30 @@ use std::fs;
 pub struct BulkRenameService;
 
 impl BulkRenameService {
+    fn validate_new_name(new_name: &str) -> Result<()> {
+        if new_name.is_empty()
+            || new_name == "."
+            || new_name == ".."
+            || new_name.contains('/')
+            || new_name.contains('\\')
+        {
+            anyhow::bail!("Invalid renamed filename: {:?}", new_name);
+        }
+        Ok(())
+    }
+
     pub async fn rename_with_pattern(
         items: &[FilesPath],
         pattern: &str,
         replacement: &str,
     ) -> Result<Vec<(FilesPath, FilesPath)>> {
-        let mut results = Vec::new();
+        if pattern.is_empty() {
+            anyhow::bail!("Rename pattern must not be empty");
+        }
+        let mut plan: Vec<(FilesPath, FilesPath)> = Vec::new();
+        let mut planned_dests: std::collections::HashSet<std::path::PathBuf> =
+            std::collections::HashSet::new();
+
         for item in items {
             let old_name = item
                 .as_path()
@@ -20,15 +38,33 @@ impl BulkRenameService {
 
             if old_name.contains(pattern) {
                 let new_name = old_name.replace(pattern, replacement);
+                Self::validate_new_name(&new_name)?;
+                if new_name == old_name.as_ref() {
+                    continue;
+                }
                 let mut new_path = item.as_path().to_path_buf();
-                new_path.set_file_name(new_name);
-                let new_files_path = FilesPath::new(new_path);
-
-                fs::rename(item.as_path(), new_files_path.as_path())?;
-                results.push((item.clone(), new_files_path));
+                new_path.set_file_name(&new_name);
+                if !planned_dests.insert(new_path.clone()) {
+                    anyhow::bail!("Bulk rename collision for destination {:?}", new_path);
+                }
+                if new_path.symlink_metadata().is_ok() {
+                    anyhow::bail!("Destination already exists: {:?}", new_path);
+                }
+                plan.push((item.clone(), FilesPath::new(new_path)));
             }
         }
-        Ok(results)
+
+        let mut completed: Vec<(FilesPath, FilesPath)> = Vec::with_capacity(plan.len());
+        for (old_fp, new_fp) in plan {
+            if let Err(e) = fs::rename(old_fp.as_path(), new_fp.as_path()) {
+                for (prev_old, prev_new) in completed.into_iter().rev() {
+                    let _ = fs::rename(prev_new.as_path(), prev_old.as_path());
+                }
+                return Err(e.into());
+            }
+            completed.push((old_fp, new_fp));
+        }
+        Ok(completed)
     }
 
     /// Renames a single file with pattern replacement
@@ -37,6 +73,9 @@ impl BulkRenameService {
         pattern: &str,
         replacement: &str,
     ) -> Result<FilesPath> {
+        if pattern.is_empty() {
+            anyhow::bail!("Rename pattern must not be empty");
+        }
         let old_name = path
             .as_path()
             .file_name()
@@ -44,8 +83,15 @@ impl BulkRenameService {
             .to_string_lossy();
 
         let new_name = old_name.replace(pattern, replacement);
+        Self::validate_new_name(&new_name)?;
+        if new_name == old_name.as_ref() {
+            return Ok(path.clone());
+        }
         let mut new_path = path.as_path().to_path_buf();
         new_path.set_file_name(new_name);
+        if new_path.symlink_metadata().is_ok() {
+            anyhow::bail!("Destination already exists: {:?}", new_path);
+        }
 
         fs::rename(path.as_path(), &new_path)?;
         Ok(FilesPath::new(new_path))
@@ -119,7 +165,7 @@ mod tests {
         // Create multiple test files
         let file1 = dir.path().join("doc_old.txt");
         let file2 = dir.path().join("report_old.txt");
-        let file3 = dir.path().join("doc_new.txt"); // This one should NOT be renamed (no "old" after replace)
+        let file3 = dir.path().join("keep_me.txt"); // This one should NOT be renamed
 
         std::fs::write(&file1, "content1")?;
         std::fs::write(&file2, "content2")?;

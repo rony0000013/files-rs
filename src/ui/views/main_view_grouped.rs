@@ -139,10 +139,10 @@ impl MainViewState {
         if matches!(item.file_type, FileType::Directory) {
             return (0, "Folders".to_string());
         }
-        let ext = item
-            .name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
+        let ext = std::path::Path::new(&item.name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
         match ext.as_str() {
             "pdf" | "doc" | "docx" | "odt" | "rtf" | "txt" | "md" | "markdown" | "epub" => {
@@ -154,7 +154,7 @@ impl MainViewState {
             | "avif" | "heic" | "heif" | "raw" | "psd" | "tga" | "hdr" => {
                 (4, "Images & Graphics".to_string())
             }
-            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "flv" | "ts" => {
+            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "flv" => {
                 (5, "Videos".to_string())
             }
             "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "wma" => {
@@ -196,11 +196,10 @@ impl MainViewState {
         // Keyed by `(rank, group_key)` so Date/Size/Type groups preserve their natural bucket order!
         let mut groups: BTreeMap<(i64, String), Vec<usize>> = BTreeMap::new();
         for &idx in visible {
-            if let Some(item) = self.items.get(idx) {
-                if let Some((rank, key)) = self.get_group_key_and_rank(item) {
+            if let Some(item) = self.items.get(idx)
+                && let Some((rank, key)) = self.get_group_key_and_rank(item) {
                     groups.entry((rank, key)).or_default().push(idx);
                 }
-            }
         }
 
         let mut ordered: Vec<((i64, String), Vec<usize>)> = groups.into_iter().collect();
@@ -267,10 +266,7 @@ impl MainViewState {
             return false;
         };
         let source_key = self.items.get(dragged_idx).and_then(|it| self.get_group_key(it));
-        if source_key.as_ref() == Some(&target_key) && insert_pos.is_none() {
-            return false;
-        }
-        true
+        !(source_key.as_ref() == Some(&target_key) && insert_pos.is_none())
     }
 
     pub fn cancel_group_drag(&mut self) {
@@ -672,8 +668,8 @@ impl MainView {
             );
         }
 
-        for i in first_idx..last_idx {
-            let h = item_heights[i].max(1.0);
+        for (i, raw_h) in item_heights.iter().enumerate().take(last_idx).skip(first_idx) {
+            let h = raw_h.max(1.0);
             children.push(
                 div()
                     .w_full()

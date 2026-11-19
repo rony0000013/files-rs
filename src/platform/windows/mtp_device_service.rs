@@ -84,34 +84,31 @@ impl MtpDeviceService {
         if let Ok(wpd_key) = hklm.open_subkey("SOFTWARE\\Microsoft\\Windows Portable Devices") {
             // Read device list
             for name_result in wpd_key.enum_keys() {
-                if let Ok(device_id) = name_result {
-                    if let Ok(device_info) =
+                if let Ok(device_id) = name_result
+                    && let Ok(device_info) =
                         Self::get_device_info_from_registry(&wpd_key, &device_id)
                     {
                         devices.push(device_info);
                     }
-                }
             }
         }
 
         // Also check USB device tree for MTP devices
         if let Ok(usb_key) = hklm.open_subkey("SYSTEM\\CurrentControlSet\\Enum\\USB") {
             for vid_result in usb_key.enum_keys() {
-                if let Ok(vid) = vid_result {
-                    if let Ok(pid_key) = usb_key.open_subkey(&vid) {
+                if let Ok(vid) = vid_result
+                    && let Ok(pid_key) = usb_key.open_subkey(&vid) {
                         for pid_result in pid_key.enum_keys() {
-                            if let Ok(pid) = pid_result {
-                                if let Some(device) = Self::check_usb_for_mtp(&pid_key, &vid, &pid)
+                            if let Ok(pid) = pid_result
+                                && let Some(device) = Self::check_usb_for_mtp(&pid_key, &vid, &pid)
                                 {
                                     // Avoid duplicates
                                     if !devices.iter().any(|d| d.serial == device.serial) {
                                         devices.push(device);
                                     }
                                 }
-                            }
                         }
                     }
-                }
             }
         }
 
@@ -171,7 +168,7 @@ impl MtpDeviceService {
     /// Check USB device for MTP capability
     #[cfg(windows)]
     fn check_usb_for_mtp(parent_key: &RegKey, vid: &str, pid: &str) -> Option<MtpDeviceInfo> {
-        use winreg::enums::*;
+        
 
         if let Ok(device_key) = parent_key.open_subkey(pid) {
             // Check DeviceDesc or FriendlyName for MTP indicators
@@ -255,9 +252,9 @@ impl MtpDeviceService {
     /// Resolve an MTP device shell path to a FilesPath
     #[cfg(windows)]
     pub fn resolve_shell_path(device_id: &str) -> Result<FilesPath> {
-        use std::os::windows::ffi::OsStrExt;
+        
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-        use windows::Win32::UI::Shell::{SHGetFolderPathW, CSIDL_PROFILE};
+        
 
         // MTP devices appear under the Devices namespace in Windows Explorer
         // The full path is: ::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\\{DEVICE_ID}
@@ -271,7 +268,7 @@ impl MtpDeviceService {
 
             // Build the MTP device path
             let device_path = format!("\\\\?\\{}#{}", computer_guid, device_id);
-            let wide_path: Vec<u16> = device_path
+            let _wide_path: Vec<u16> = device_path
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();

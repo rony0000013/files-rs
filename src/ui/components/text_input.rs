@@ -14,8 +14,10 @@ use std::sync::{Arc, Mutex};
 
 /// Operating mode of a `TextInput` widget.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub enum TextInputMode {
     /// Single horizontal scrollable row (`Enter` submits).
+    #[default]
     SingleLine,
     /// Multi-row / textarea capable of soft word/delimiter wrapping, explicit `\n` lines
     /// (when `allow_newlines == true`), optional max line cap, and optional centering.
@@ -26,11 +28,6 @@ pub enum TextInputMode {
     },
 }
 
-impl Default for TextInputMode {
-    fn default() -> Self {
-        Self::SingleLine
-    }
-}
 
 /// Visual styling for `render_text_input`.
 #[derive(Debug, Clone)]
@@ -827,7 +824,7 @@ impl TextInputState {
         self.completion_index = None;
     }
 
-    pub fn move_cursor(&mut self, new_pos: usize, shift: bool, collapse_to_start: bool) {
+    pub fn move_cursor(&mut self, new_pos: usize, shift: bool, _collapse_to_start: bool) {
         let len = self.len_chars();
         let clamped_new = new_pos.min(len);
         self.preferred_col = None;
@@ -840,9 +837,6 @@ impl TextInputState {
             if self.selection_anchor == Some(self.cursor) {
                 self.selection_anchor = None;
             }
-        } else if let Some((start, end)) = self.selection_range() {
-            self.cursor = if collapse_to_start { start } else { end };
-            self.selection_anchor = None;
         } else {
             self.cursor = clamped_new;
             self.selection_anchor = None;
@@ -850,10 +844,11 @@ impl TextInputState {
     }
 
     pub fn move_left(&mut self, shift: bool, word: bool) {
-        if !shift && self.has_selection() {
-            self.move_cursor(self.cursor, false, true);
-            return;
-        }
+        if !shift && !word
+            && let Some((start, _)) = self.selection_range() {
+                self.move_cursor(start, false, true);
+                return;
+            }
         let target = if word {
             prev_word_boundary(&self.text, self.cursor)
         } else {
@@ -863,10 +858,11 @@ impl TextInputState {
     }
 
     pub fn move_right(&mut self, shift: bool, word: bool) {
-        if !shift && self.has_selection() {
-            self.move_cursor(self.cursor, false, false);
-            return;
-        }
+        if !shift && !word
+            && let Some((_, end)) = self.selection_range() {
+                self.move_cursor(end, false, false);
+                return;
+            }
         let len = self.len_chars();
         let target = if word {
             next_word_boundary(&self.text, self.cursor)
@@ -909,14 +905,8 @@ impl TextInputState {
                 .position(|c| !c.is_whitespace())
                 .map(|rel| line_start + rel)
                 .unwrap_or(line_start);
-            if cur > first_non_ws || cur == line_start {
-                if cur == line_start && first_non_ws > line_start {
-                    first_non_ws
-                } else if cur > first_non_ws {
-                    first_non_ws
-                } else {
-                    line_start
-                }
+            if cur > first_non_ws || (cur == line_start && first_non_ws > line_start) {
+                first_non_ws
             } else {
                 line_start
             }
@@ -1198,15 +1188,20 @@ impl TextInputState {
         let mut total_delta: isize = 0;
         let mut first_delta: isize = 0;
 
-        for idx in first_idx..=last_idx {
+        for (idx, line) in lines_vec
+            .iter_mut()
+            .enumerate()
+            .take(last_idx + 1)
+            .skip(first_idx)
+        {
             if outdent {
                 let mut removed = 0usize;
-                if lines_vec[idx].starts_with('\t') {
-                    lines_vec[idx].remove(0);
+                if line.starts_with('\t') {
+                    line.remove(0);
                     removed = 1;
                 } else {
-                    while removed < 4 && lines_vec[idx].starts_with(' ') {
-                        lines_vec[idx].remove(0);
+                    while removed < 4 && line.starts_with(' ') {
+                        line.remove(0);
                         removed += 1;
                     }
                 }
@@ -1219,7 +1214,7 @@ impl TextInputState {
                     total_delta += d;
                 }
             } else {
-                lines_vec[idx].insert_str(0, "    ");
+                line.insert_str(0, "    ");
                 changed = true;
                 if idx == first_idx {
                     first_delta = 4;
@@ -1395,7 +1390,7 @@ impl TextInputState {
             return TextInputKeyOutcome::Ignored;
         }
 
-        if is_ctrl {
+        if is_ctrl && !is_alt {
             match key_lower.as_str() {
                 "z" => {
                     let changed = if is_shift { self.redo() } else { self.undo() };
@@ -1531,11 +1526,10 @@ impl TextInputState {
                 }
             }
             "tab" => {
-                if opts.tab_autocomplete && !is_shift && self.ghost_completion().is_some() {
-                    if self.accept_autocomplete() {
+                if opts.tab_autocomplete && !is_shift && self.ghost_completion().is_some()
+                    && self.accept_autocomplete() {
                         return TextInputKeyOutcome::AutocompleteAccepted;
                     }
-                }
                 if allow_nl && opts.allow_tab_indent {
                     return if self.indent_lines(is_shift) {
                         TextInputKeyOutcome::Changed
@@ -1599,13 +1593,11 @@ impl TextInputState {
                 let typed_str = keystroke.key_char.as_deref().unwrap_or(key);
                 if typed_str.chars().count() == 1 || key.chars().count() == 1 {
                     let mut clean = Self::filter_inserted_text(typed_str, opts);
-                    if is_shift {
-                        if let Some(ch) = clean.chars().next() {
-                            if ch.is_ascii_lowercase() && clean.chars().count() == 1 {
+                    if is_shift
+                        && let Some(ch) = clean.chars().next()
+                            && ch.is_ascii_lowercase() && clean.chars().count() == 1 {
                                 clean = ch.to_ascii_uppercase().to_string();
                             }
-                        }
-                    }
                     if !clean.is_empty() {
                         self.replace_selection(&clean);
                         return TextInputKeyOutcome::Changed;
@@ -2085,8 +2077,8 @@ pub fn render_text_input(
             let style_ref = style_for_move.clone();
             let acc = access_move.clone();
             view_move.update(cx, |this, cx| {
-                if let Some(ti) = acc(this) {
-                    if ti.dragging {
+                if let Some(ti) = acc(this)
+                    && ti.dragging {
                         if !pressed_left {
                             ti.dragging = false;
                             if ti.selection_anchor == Some(ti.cursor) {
@@ -2098,14 +2090,13 @@ pub fn render_text_input(
                             cx.notify();
                         }
                     }
-                }
             });
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| {
             let acc = access_up.clone();
             view_up.update(cx, |this, cx| {
-                if let Some(ti) = acc(this) {
-                    if ti.dragging {
+                if let Some(ti) = acc(this)
+                    && ti.dragging {
                         cx.stop_propagation();
                         ti.dragging = false;
                         if ti.selection_anchor == Some(ti.cursor) {
@@ -2113,7 +2104,6 @@ pub fn render_text_input(
                         }
                         cx.notify();
                     }
-                }
             });
         });
 
@@ -2382,8 +2372,8 @@ pub fn render_text_input(
                     }),
             );
 
-            if is_last_line {
-                if let Some(ref ghost) = inline_ghost {
+            if is_last_line
+                && let Some(ref ghost) = inline_ghost {
                     text_block = text_block.child(
                         div()
                             .text_size(px(style.font_size))
@@ -2394,7 +2384,6 @@ pub fn render_text_input(
                             .child(ghost.clone()),
                     );
                 }
-            }
 
             if focused && is_active_line {
                 let col = clamped_pos

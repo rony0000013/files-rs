@@ -3,7 +3,6 @@
 
 use crate::core::path_util::FilesPath;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// Type of network location
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,8 +131,11 @@ impl NetworkLocationsService {
                 // A local drive will resolve to itself, a network drive won't
                 if let Ok(canonical) = std::fs::canonicalize(&drive_str) {
                     let canonical_str = canonical.to_string_lossy();
-                    // If canonical path is on a different drive, it's likely network
-                    if canonical_str.starts_with("\\\\?\\") || canonical_str.starts_with("\\\\") {
+                    // On Windows canonicalize() returns "\\?\C:\..." for local drives and
+                    // "\\?\UNC\server\share" for UNC/mapped network drives.
+                    if canonical_str.starts_with(r"\\?\UNC\")
+                        || (canonical_str.starts_with(r"\\") && !canonical_str.starts_with(r"\\?\"))
+                    {
                         let location = NetworkLocation::new(
                             &drive_str,
                             &format!("Network Drive ({}:)", letter as char),
@@ -147,12 +149,12 @@ impl NetworkLocationsService {
         }
     }
 
-    /// Enumerate SMB shares using Windows APIs
-    #[cfg(windows)]
-    fn enumerate_smb_shares(&mut self) {
-        #[cfg(test)]
-        return;
+    #[cfg(all(windows, test))]
+    fn enumerate_smb_shares(&mut self) {}
 
+    /// Enumerate SMB shares using Windows APIs
+    #[cfg(all(windows, not(test)))]
+    fn enumerate_smb_shares(&mut self) {
         use std::process::Command;
 
         // Use net view to enumerate shares on the local network
@@ -177,7 +179,7 @@ impl NetworkLocationsService {
     }
 
     /// Enumerate shares for a specific SMB server
-    #[cfg(windows)]
+    #[cfg(all(windows, not(test)))]
     fn enumerate_shares_for_server(&mut self, server: &str) {
         use std::process::Command;
 
@@ -191,9 +193,10 @@ impl NetworkLocationsService {
                 let line = line.trim();
                 if !line.is_empty()
                     && !line.starts_with("Share name")
-                    && !line.starts_with("-")
-                    && !line.contains("Disk")
-                    && !line.contains("IPC")
+                    && !line.starts_with('-')
+                    && !line.starts_with("The command completed")
+                    && !line.contains("IPC$")
+                    && !line.contains("ADMIN$")
                 {
                     let parts: Vec<&str> = line.split_whitespace().collect();
                     if let Some(share_name) = parts.first() {
@@ -328,28 +331,22 @@ impl NetworkLocationsService {
                 let drive_path = format!("{}:", drive_letter);
                 if let Ok(canonical) = std::fs::canonicalize(&drive_path) {
                     let canonical_str = canonical.to_string_lossy();
-                    return canonical_str.starts_with("\\\\")
-                        || canonical_str.starts_with("\\\\?\\");
+                    return canonical_str.starts_with(r"\\?\UNC\")
+                        || (canonical_str.starts_with(r"\\")
+                            && !canonical_str.starts_with(r"\\?\"));
                 }
             }
         }
 
         // Check for known network protocols
-        if path_str.starts_with("smb://")
-            || path_str.starts_with("nfs://")
-            || path_str.starts_with("ftp://")
-        {
-            return true;
-        }
-
-        false
+        path_str.starts_with("smb://")
+            || path_str.starts_with("nfs://") || path_str.starts_with("ftp://")
     }
 
     /// Get share info from a UNC path
     pub fn parse_unc_path(path: &str) -> Option<(String, String)> {
         // Parse \\server\share format
-        if path.starts_with("\\\\") {
-            let rest = &path[2..];
+        if let Some(rest) = path.strip_prefix("\\\\") {
             let parts: Vec<&str> = rest.split('\\').collect();
             if parts.len() >= 2 {
                 return Some((parts[0].to_string(), parts[1].to_string()));
@@ -364,6 +361,32 @@ impl NetworkLocationsService {
 impl Default for NetworkLocationsService {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl NetworkLocationType {
+    /// Human-readable description
+    pub fn description(&self) -> &'static str {
+        match self {
+            NetworkLocationType::SmbShare => "SMB Share",
+            NetworkLocationType::WebDav => "WebDAV",
+            NetworkLocationType::Ftp => "FTP/SFTP",
+            NetworkLocationType::MappedDrive => "Mapped Drive",
+            NetworkLocationType::Unknown => "Unknown",
+        }
+    }
+}
+
+impl NetworkStatus {
+    /// Human-readable description
+    pub fn description(&self) -> &'static str {
+        match self {
+            NetworkStatus::Available => "Available",
+            NetworkStatus::Disconnected => "Disconnected",
+            NetworkStatus::Connecting => "Connecting",
+            NetworkStatus::AuthRequired => "Authentication Required",
+            NetworkStatus::Unknown => "Unknown",
+        }
     }
 }
 
@@ -441,7 +464,7 @@ mod tests {
         let path = FilesPath::from(temp_dir.path().to_str().unwrap());
         // Local paths should not be detected as network paths
         // (unless they're on a network drive, which temp dirs aren't)
-        let is_network = NetworkLocationsService::is_network_path(&path);
+        let _is_network = NetworkLocationsService::is_network_path(&path);
         // This may return true or false depending on the system
         // The function is designed to be conservative
     }
@@ -510,31 +533,5 @@ mod tests {
         // Should work via Default trait
         let locations = service.enumerate();
         assert!(locations.is_empty() || !locations.is_empty()); // Platform-dependent
-    }
-}
-
-impl NetworkLocationType {
-    /// Human-readable description
-    pub fn description(&self) -> &'static str {
-        match self {
-            NetworkLocationType::SmbShare => "SMB Share",
-            NetworkLocationType::WebDav => "WebDAV",
-            NetworkLocationType::Ftp => "FTP/SFTP",
-            NetworkLocationType::MappedDrive => "Mapped Drive",
-            NetworkLocationType::Unknown => "Unknown",
-        }
-    }
-}
-
-impl NetworkStatus {
-    /// Human-readable description
-    pub fn description(&self) -> &'static str {
-        match self {
-            NetworkStatus::Available => "Available",
-            NetworkStatus::Disconnected => "Disconnected",
-            NetworkStatus::Connecting => "Connecting",
-            NetworkStatus::AuthRequired => "Authentication Required",
-            NetworkStatus::Unknown => "Unknown",
-        }
     }
 }

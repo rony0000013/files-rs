@@ -3,9 +3,6 @@ use crate::platform::windows::windows_interop::ComThread;
 use anyhow::{anyhow, Result};
 use std::sync::{Arc, Mutex};
 
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum ShellCommand {
@@ -422,18 +419,18 @@ pub fn stage_hdrop_clipboard_files(paths: &[FilesPath], is_move: bool) -> Result
 
         // 1. Set CF_HDROP data — Windows takes ownership of hmem on success
         let hdrop = HANDLE(hmem.0);
-        let set_result = SetClipboardData(CF_HDROP, Some(hdrop));
-        if set_result.is_err() {
+        if let Err(e) = SetClipboardData(CF_HDROP, Some(hdrop)) {
             let _ = GlobalFree(Some(hmem));
-            tracing::warn!("SetClipboardData(CF_HDROP) failed — HDROP memory freed");
+            let _ = CloseClipboard();
+            anyhow::bail!("SetClipboardData(CF_HDROP) failed: {}", e);
         }
 
         // 2. Set preferred drop effect so paste handler knows whether to delete source
         let format_name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
         let cf_drop_effect =
             RegisterClipboardFormatW(windows::core::PCWSTR(format_name.as_ptr()));
-        if cf_drop_effect != 0 {
-            if let Ok(effect_hmem) =
+        if cf_drop_effect != 0
+            && let Ok(effect_hmem) =
                 GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, std::mem::size_of::<u32>())
             {
                 let effect_ptr = GlobalLock(effect_hmem) as *mut u32;
@@ -441,12 +438,13 @@ pub fn stage_hdrop_clipboard_files(paths: &[FilesPath], is_move: bool) -> Result
                     // DROPEFFECT_MOVE = 2, DROPEFFECT_COPY = 1
                     *effect_ptr = if is_move { 2 } else { 1 };
                     let _ = GlobalUnlock(effect_hmem);
-                    let _ = SetClipboardData(cf_drop_effect, Some(HANDLE(effect_hmem.0)));
+                    if SetClipboardData(cf_drop_effect, Some(HANDLE(effect_hmem.0))).is_err() {
+                        let _ = GlobalFree(Some(effect_hmem));
+                    }
                 } else {
                     let _ = GlobalFree(Some(effect_hmem));
                 }
             }
-        }
 
         // 3. Set CF_UNICODETEXT with newline-separated paths so text editors, browsers, and terminals receive paths
         let text_paths = paths
@@ -461,7 +459,9 @@ pub fn stage_hdrop_clipboard_files(paths: &[FilesPath], is_move: bool) -> Result
             if !text_ptr.is_null() {
                 std::ptr::copy_nonoverlapping(text_wide.as_ptr(), text_ptr, text_wide.len());
                 let _ = GlobalUnlock(text_hmem);
-                let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(text_hmem.0)));
+                if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(text_hmem.0))).is_err() {
+                    let _ = GlobalFree(Some(text_hmem));
+                }
             } else {
                 let _ = GlobalFree(Some(text_hmem));
             }
@@ -480,7 +480,7 @@ pub fn stage_hdrop_clipboard_files(paths: &[FilesPath], is_move: bool) -> Result
 /// Read file paths from the OS clipboard (CF_HDROP) along with Preferred DropEffect (is_move).
 #[cfg(windows)]
 pub fn get_hdrop_clipboard_files() -> Option<(Vec<std::path::PathBuf>, bool)> {
-    use windows::Win32::Foundation::HANDLE;
+    
     use windows::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
         RegisterClipboardFormatW,
@@ -538,17 +538,21 @@ pub fn get_hdrop_clipboard_files() -> Option<(Vec<std::path::PathBuf>, bool)> {
         let mut is_move = false;
         let format_name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
         let cf_drop_effect = RegisterClipboardFormatW(windows::core::PCWSTR(format_name.as_ptr()));
-        if cf_drop_effect != 0 && IsClipboardFormatAvailable(cf_drop_effect).is_ok() {
-            if let Ok(effect_handle) = GetClipboardData(cf_drop_effect) {
-                let ptr = GlobalLock(windows::Win32::Foundation::HGLOBAL(effect_handle.0));
-                if !ptr.is_null() {
-                    let effect = *(ptr as *const u32);
-                    let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(effect_handle.0));
-                    // DROPEFFECT_MOVE = 2
-                    is_move = (effect & 2) != 0;
+        if cf_drop_effect != 0 && IsClipboardFormatAvailable(cf_drop_effect).is_ok()
+            && let Ok(effect_handle) = GetClipboardData(cf_drop_effect) {
+                let hglob = windows::Win32::Foundation::HGLOBAL(effect_handle.0);
+                if windows::Win32::System::Memory::GlobalSize(hglob)
+                    >= std::mem::size_of::<u32>()
+                {
+                    let ptr = GlobalLock(hglob);
+                    if !ptr.is_null() {
+                        let effect = *(ptr as *const u32);
+                        let _ = GlobalUnlock(hglob);
+                        // DROPEFFECT_MOVE = 2
+                        is_move = (effect & 2) != 0;
+                    }
                 }
             }
-        }
 
         let _ = CloseClipboard();
 
@@ -584,7 +588,7 @@ pub struct MenuItem {
 
 /// Extended context menu support
 pub struct ExtendedContextMenu {
-    host: ContextMenuHost,
+    _host: ContextMenuHost,
     extended_items: Vec<ExtendedMenuItem>,
 }
 
@@ -608,7 +612,7 @@ pub enum MenuPosition {
 impl ExtendedContextMenu {
     pub fn new(host: ContextMenuHost) -> Self {
         Self {
-            host,
+            _host: host,
             extended_items: Vec::new(),
         }
     }
@@ -1000,11 +1004,6 @@ impl ShellProperties {
     fn is_leap_year(year: i64) -> bool {
         (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
     }
-
-    /// Get the relevant property keys for a file extension
-    fn relevant_keys_for_extension(_ext: &str) -> Vec<&'static str> {
-        Vec::new()
-    }
 }
 
 /// Summary of shell properties for a file
@@ -1021,7 +1020,6 @@ pub struct ShellPropertySummary {
     pub comment: Option<String>,
 }
 
-#[cfg(windows)]
 impl std::fmt::Display for ShellPropertySummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut parts = Vec::new();
@@ -1354,9 +1352,9 @@ unsafe fn create_shell_data_object(
     }
 
     // 2. Multi-folder or fallback path: Desktop PIDL + full PIDLs (or empty Shell DataObject + SetData CF_HDROP)
-    if data_obj_opt.is_none() {
-        if let Ok(desktop) = unsafe { SHGetDesktopFolder() } {
-            if let Ok(desktop_pidl) = unsafe { SHGetIDListFromObject(&desktop) } {
+    if data_obj_opt.is_none()
+        && let Ok(desktop) = unsafe { SHGetDesktopFolder() }
+            && let Ok(desktop_pidl) = unsafe { SHGetIDListFromObject(&desktop) } {
                 let mut full_pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(normalized.len());
                 for p in &normalized {
                     let pw: Vec<u16> = p
@@ -1372,8 +1370,8 @@ unsafe fn create_shell_data_object(
                         full_pidls.push(full as *const ITEMIDLIST);
                     }
                 }
-                if !full_pidls.is_empty() {
-                    if let Ok(obj) = unsafe {
+                if !full_pidls.is_empty()
+                    && let Ok(obj) = unsafe {
                         SHCreateDataObject::<_, IDataObject>(
                             Some(desktop_pidl as *const ITEMIDLIST),
                             Some(&full_pidls),
@@ -1382,9 +1380,8 @@ unsafe fn create_shell_data_object(
                     } {
                         data_obj_opt = Some(obj);
                     }
-                }
-                if data_obj_opt.is_none() {
-                    if let Ok(obj) = unsafe {
+                if data_obj_opt.is_none()
+                    && let Ok(obj) = unsafe {
                         SHCreateDataObject::<_, IDataObject>(
                             Some(desktop_pidl as *const ITEMIDLIST),
                             None,
@@ -1393,14 +1390,11 @@ unsafe fn create_shell_data_object(
                     } {
                         data_obj_opt = Some(obj);
                     }
-                }
                 for pidl in full_pidls {
                     unsafe { CoTaskMemFree(Some(pidl as *const _ as _)) };
                 }
                 unsafe { CoTaskMemFree(Some(desktop_pidl as *const _ as _)) };
             }
-        }
-    }
 
     let inner =
         data_obj_opt.ok_or_else(|| anyhow!("SHCreateDataObject failed to create IDataObject"))?;
@@ -1430,8 +1424,8 @@ unsafe fn create_shell_data_object(
     if is_copy {
         let format_name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
         let cf_drop_effect = unsafe { RegisterClipboardFormatW(PCWSTR(format_name.as_ptr())) };
-        if cf_drop_effect != 0 {
-            if let Ok(effect_hmem) =
+        if cf_drop_effect != 0
+            && let Ok(effect_hmem) =
                 unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, std::mem::size_of::<u32>()) }
             {
                 let effect_ptr = unsafe { GlobalLock(effect_hmem) } as *mut u32;
@@ -1459,7 +1453,6 @@ unsafe fn create_shell_data_object(
                     let _ = unsafe { GlobalFree(Some(effect_hmem)) };
                 }
             }
-        }
     }
 
     let wrapped: IDataObject = DraggableShellDataObject {
@@ -1866,7 +1859,7 @@ mod shell_property_tests {
         );
         assert_ne!(
             locked,
-            medium.u.hGlobal.0,
+            unsafe { medium.u.hGlobal.0 },
             "GMEM_MOVEABLE HGLOBAL handle must differ from its locked pointer"
         );
 
@@ -1907,7 +1900,7 @@ mod shell_property_tests {
         unsafe {
             let ole_ok = OleInitialize(None).is_ok();
 
-            let obj_single = create_shell_data_object(&[file_a.clone()], false)
+            let obj_single = create_shell_data_object(std::slice::from_ref(&file_a), false)
                 .expect("single file IDataObject failed");
             let got_single = extract_hdrop_paths_from_data_object(&obj_single);
             assert_eq!(got_single, vec![dunce::simplified(&file_a).to_path_buf()]);
@@ -1995,7 +1988,7 @@ mod shell_property_tests {
             let ole_ok = OleInitialize(None).is_ok();
 
             let data_obj =
-                create_shell_data_object(&[file_a.clone()], false).expect("create_shell_data_object failed");
+                create_shell_data_object(std::slice::from_ref(&file_a), false).expect("create_shell_data_object failed");
 
             // 1. Verify EnumFormatEtc lists CF_HDROP (15)
             let enum_fmt = data_obj
@@ -2061,7 +2054,7 @@ mod shell_property_tests {
                 .expect("CoMarshalInterThreadInterfaceInStream(IDataObject) failed");
             let stream_raw = windows::core::Interface::into_raw(stream) as usize;
 
-            let join = std::thread::spawn(move || unsafe {
+            let join = std::thread::spawn(move || {
                 let ole2 = OleInitialize(None).is_ok();
                 let stream: std::mem::ManuallyDrop<windows::Win32::System::Com::IStream> =
                     std::mem::ManuallyDrop::new(windows::core::Interface::from_raw(

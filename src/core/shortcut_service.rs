@@ -3,7 +3,6 @@
 
 use crate::core::path_util::FilesPath;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 /// Shortcut creation options
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,17 +83,14 @@ impl ShortcutOptions {
 
 /// Window style for shortcuts
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum WindowStyle {
+    #[default]
     Normal,
     Minimized,
     Maximized,
 }
 
-impl Default for WindowStyle {
-    fn default() -> Self {
-        WindowStyle::Normal
-    }
-}
 
 /// Result of shortcut creation
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,7 +128,9 @@ impl ShortcutService {
     /// Windows implementation of shortcut creation
     #[cfg(windows)]
     fn create_shortcut_impl(options: ShortcutOptions) -> ShortcutResult {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let target_path = options.target_path.as_path().to_string_lossy();
         let shortcut_path = options.shortcut_path.as_path().to_string_lossy();
@@ -147,15 +145,32 @@ impl ShortcutService {
         let ps_script = Self::build_powershell_script(&options);
 
         let output = Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
             .output();
 
         match output {
-            Ok(out) if out.status.success() => ShortcutResult {
-                success: true,
-                shortcut_path: options.shortcut_path,
-                error: None,
-            },
+            Ok(out) if out.status.success() => {
+                if options.run_as_admin {
+                    // Set SLDF_RUNAS_USER bit (0x2000 -> byte offset 0x15 bit 0x20 in ShellLinkHeader)
+                    if let Ok(mut bytes) = std::fs::read(options.shortcut_path.as_path())
+                        && bytes.len() > 0x15 {
+                            bytes[0x15] |= 0x20;
+                            if let Err(e) = std::fs::write(options.shortcut_path.as_path(), &bytes) {
+                                return ShortcutResult {
+                                    success: false,
+                                    shortcut_path: options.shortcut_path,
+                                    error: Some(format!("Failed to set RunAsAdmin flag: {}", e)),
+                                };
+                            }
+                        }
+                }
+                ShortcutResult {
+                    success: true,
+                    shortcut_path: options.shortcut_path,
+                    error: None,
+                }
+            }
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 ShortcutResult {
@@ -228,9 +243,7 @@ impl ShortcutService {
         script.push_str(&format!("$sc.WindowStyle = {}; ", window_style));
 
         // Save
-        script.push_str(&format!(
-            "$sc.Save(); Write-Host 'Shortcut created successfully';"
-        ));
+        script.push_str("$sc.Save(); Write-Host 'Shortcut created successfully';");
 
         script
     }
@@ -256,7 +269,13 @@ impl ShortcutService {
     /// Delete a shortcut
     pub fn delete(shortcut_path: &FilesPath) -> Result<(), String> {
         let path = shortcut_path.as_path();
-        if path.exists() && path.extension().map(|e| e == "lnk").unwrap_or(false) {
+        if path.exists()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("lnk"))
+                .unwrap_or(false)
+        {
             std::fs::remove_file(path).map_err(|e| format!("Failed to delete shortcut: {}", e))
         } else {
             Err("File does not exist or is not a shortcut".to_string())
@@ -267,15 +286,20 @@ impl ShortcutService {
     pub fn is_shortcut(path: &FilesPath) -> bool {
         path.as_path()
             .extension()
-            .map(|e| e.to_ascii_lowercase() == "lnk")
+            .map(|e| e.eq_ignore_ascii_case("lnk"))
             .unwrap_or(false)
     }
 
     /// Get the target of a shortcut (using PowerShell)
     pub fn get_target(shortcut_path: &FilesPath) -> Result<FilesPath, String> {
+        if !shortcut_path.as_path().exists() {
+            return Err("Shortcut file does not exist".to_string());
+        }
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
             use std::process::Command;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
             let path_str = shortcut_path.as_path().to_string_lossy().replace("'", "''");
 
@@ -285,6 +309,7 @@ impl ShortcutService {
             );
 
             let output = Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
                 .args(["-NoProfile", "-NonInteractive", "-Command", &ps_command])
                 .output()
                 .map_err(|e| format!("Failed to execute PowerShell: {}", e))?;
@@ -307,7 +332,7 @@ impl ShortcutService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::{TempDir, TempPath};
+    use tempfile::TempDir;
 
     #[test]
     fn test_shortcut_options_new() {

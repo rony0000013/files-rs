@@ -34,9 +34,11 @@ const SMOOTH_SCROLL_SPEED: f32 = 24.0;
 const INITIAL_STEP_FRACTION: f32 = 0.34;
 
 /// Rubber-band resistance.
+#[allow(dead_code)]
 pub(crate) const RUBBER_BAND_RESISTANCE: f32 = 30.0;
 
 /// Hard cap on overscroll distance.
+#[allow(dead_code)]
 pub(crate) const MAX_OVERSCROLL: f32 = 48.0;
 
 /// Velocity below which spring animation stops.
@@ -46,9 +48,11 @@ const SETTLE_VELOCITY: f32 = 1.0;
 const SETTLE_OFFSET: f32 = 0.45;
 
 /// Legacy constant kept for compatibility.
+#[allow(dead_code)]
 pub(crate) const MOMENTUM_GRACE_TICKS: u32 = 1;
 
 /// Velocity blending factor.
+#[allow(dead_code)]
 pub(crate) const VELOCITY_BLEND_HISTORY: f32 = 0.80;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -316,14 +320,14 @@ impl BouncyScrollState {
                 self.post_settle_cooldown = 4;
                 return false;
             }
-            return true;
+            true
         } else {
             self.offset = self.target_offset;
             self.velocity = 0.0;
             self.animating = false;
             self.is_active = false;
             self.post_settle_cooldown = 4;
-            return false;
+            false
         }
     }
 
@@ -390,8 +394,8 @@ pub fn rubber_band_clamp(overscroll: f32, resistance: f32, max_stretch: f32) -> 
 // Container builder
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub fn bouncy_scroll_content<'a>(
-    state: &'a BouncyScrollState,
+pub fn bouncy_scroll_content(
+    state: &BouncyScrollState,
     content: impl IntoIterator<Item = impl IntoElement>,
 ) -> impl IntoElement {
     let offset = state.display_offset();
@@ -747,8 +751,8 @@ where
 }
 
 /// Wrapper for UniformList-backed views (keeps content strictly at 0 overscroll).
-pub fn bouncy_overscroll_content<'a>(
-    _state: &'a BouncyScrollState,
+pub fn bouncy_overscroll_content(
+    _state: &BouncyScrollState,
     content: impl IntoIterator<Item = impl IntoElement>,
 ) -> impl IntoElement {
     div()

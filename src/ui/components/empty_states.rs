@@ -6,7 +6,6 @@
 //! - Sidebar when empty
 //! - Other panels that may need empty state indicators
 
-use crate::ui::constants::UiConstants;
 
 /// Represents which theme variant to use for empty state icons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -166,15 +165,12 @@ mod tests {
 
     #[test]
     fn test_empty_state_service_new() {
-        let service = EmptyStateService::new();
-        // Should not panic
-        drop(service);
+        let _service = EmptyStateService::new();
     }
 
     #[test]
     fn test_empty_state_service_default() {
-        let service = EmptyStateService::default();
-        drop(service);
+        let _service = EmptyStateService;
     }
 
     #[test]
@@ -287,14 +283,12 @@ mod tests {
 
     #[test]
     fn test_empty_state_target_variants() {
-        let targets = vec![
-            EmptyStateTarget::Shelf,
+        let targets = [EmptyStateTarget::Shelf,
             EmptyStateTarget::Sidebar,
             EmptyStateTarget::Folder,
             EmptyStateTarget::SearchResults,
             EmptyStateTarget::RecycleBin,
-            EmptyStateTarget::Generic,
-        ];
+            EmptyStateTarget::Generic];
         assert_eq!(targets.len(), 6);
     }
 

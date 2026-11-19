@@ -322,8 +322,14 @@ pub fn sanitize_archive_rel_path(raw: &str, policy: &ArchiveSafetyPolicy) -> Res
         if seg == ".." {
             bail!("Path traversal ('..') detected in archive entry '{}'", raw);
         }
-        if parts.is_empty() && seg.len() >= 2 && seg.as_bytes()[1] == b':' {
-            bail!("Drive prefix rejected in archive entry '{}'", raw);
+        if seg.contains(':') {
+            bail!("Drive prefix or ADS colon rejected in archive entry '{}'", raw);
+        }
+        if seg.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*') || c.is_control()) {
+            bail!("Invalid filename character rejected in archive entry '{}'", raw);
+        }
+        if cfg!(windows) && (seg.ends_with('.') || seg.ends_with(' ')) {
+            bail!("Trailing dot/space rejected in archive entry '{}'", raw);
         }
         if is_windows_reserved_name(seg) {
             bail!("Reserved filename '{}' rejected in archive entry '{}'", seg, raw);
@@ -371,11 +377,11 @@ fn is_windows_reserved_name(segment: &str) -> bool {
 }
 
 fn ensure_within_root(dest_root: &Path, candidate: &Path) -> Result<()> {
-    let canonical_root = std::fs::canonicalize(dest_root).unwrap_or_else(|_| dest_root.to_path_buf());
-    // Canonicalize deepest existing ancestor so non-existent child targets can be validated
+    let canonical_root = std::fs::canonicalize(dest_root)?;
+    // Walk up non-existent components using symlink_metadata so dangling symlinks are detected
     let mut probe = candidate.to_path_buf();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    while !probe.exists() {
+    while std::fs::symlink_metadata(&probe).is_err() {
         if let Some(name) = probe.file_name() {
             tail.push(name.to_os_string());
         } else {
@@ -385,7 +391,14 @@ fn ensure_within_root(dest_root: &Path, candidate: &Path) -> Result<()> {
             break;
         }
     }
-    let mut resolved = std::fs::canonicalize(&probe).unwrap_or(probe);
+    if let Ok(md) = std::fs::symlink_metadata(&probe)
+        && md.file_type().is_symlink() {
+            bail!(
+                "Symlink target rejected inside extraction root: '{}'",
+                probe.display()
+            );
+        }
+    let mut resolved = std::fs::canonicalize(&probe)?;
     for seg in tail.into_iter().rev() {
         resolved.push(seg);
     }
@@ -543,11 +556,10 @@ where
             if let Some(s) = p.get("size").and_then(|v| v.parse::<u64>().ok()) {
                 size = s;
             }
-        } else if let Some(s) = pax_global.get("size").and_then(|v| v.parse::<u64>().ok()) {
-            if size == 0 {
+        } else if let Some(s) = pax_global.get("size").and_then(|v| v.parse::<u64>().ok())
+            && size == 0 {
                 size = s;
             }
-        }
 
         let raw_name = if let Some(p_name) = pax.as_ref().and_then(|p| p.get("path")).cloned() {
             gnu_longname = None;
@@ -556,7 +568,12 @@ where
             long
         } else {
             let name_part = cstr(&header[0..100]);
-            let prefix_part = cstr(&header[345..500]);
+            let is_ustar = &header[257..262] == b"ustar";
+            let prefix_part = if is_ustar {
+                cstr(&header[345..500])
+            } else {
+                String::new()
+            };
             if prefix_part.is_empty() {
                 name_part
             } else {
@@ -566,7 +583,7 @@ where
 
         let mtime_secs = parse_tar_number(&header[136..148]);
         let mtime = if mtime_secs > 0 {
-            Some(UNIX_EPOCH + Duration::from_secs(mtime_secs))
+            UNIX_EPOCH.checked_add(Duration::from_secs(mtime_secs))
         } else {
             None
         };
@@ -705,24 +722,19 @@ fn copy_bounded_entry<R: Read, W: Write>(
 }
 
 fn single_stream_inner_name(path: &Path, format: ArchiveFormat) -> String {
-    if format == ArchiveFormat::Gzip {
-        if let Ok(file) = File::open(path) {
+    if format == ArchiveFormat::Gzip
+        && let Ok(file) = File::open(path) {
             let dec = MultiGzDecoder::new(BufReader::new(file));
-            if let Some(hdr) = dec.header() {
-                if let Some(fname) = hdr.filename() {
+            if let Some(hdr) = dec.header()
+                && let Some(fname) = hdr.filename() {
                     let s = String::from_utf8_lossy(fname).trim().to_string();
                     if let Ok(clean) = sanitize_archive_rel_path(&s, &ArchiveSafetyPolicy::default())
-                    {
-                        if let Some(base) = clean.rsplit('/').next() {
-                            if !base.is_empty() {
+                        && let Some(base) = clean.rsplit('/').next()
+                            && !base.is_empty() {
                                 return base.to_string();
                             }
-                        }
-                    }
                 }
-            }
         }
-    }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -743,16 +755,16 @@ fn dos_datetime_to_system_time(dt: Option<zip::DateTime>) -> Option<SystemTime> 
     let ndt = date.and_time(time);
     let secs = ndt.and_utc().timestamp();
     if secs >= 0 {
-        Some(UNIX_EPOCH + Duration::from_secs(secs as u64))
+        UNIX_EPOCH.checked_add(Duration::from_secs(secs as u64))
     } else {
         None
     }
 }
 
 fn filetime_to_system_time(ft: sevenz_rust::nt_time::FileTime) -> Option<SystemTime> {
-    let unix_secs = i64::try_from(ft.to_unix_time()).ok()?;
+    let unix_secs = ft.to_unix_time();
     if unix_secs >= 0 {
-        Some(UNIX_EPOCH + Duration::from_secs(unix_secs as u64))
+        UNIX_EPOCH.checked_add(Duration::from_secs(unix_secs as u64))
     } else {
         None
     }
@@ -835,13 +847,11 @@ impl ArchiveService {
         };
 
         // Only serve from cache when no custom password was supplied (or unencrypted)
-        if password.is_none() {
-            if let Ok(mut cache) = index_cache().lock() {
-                if let Some(hit) = cache.get(&cache_key) {
+        if password.is_none()
+            && let Ok(mut cache) = index_cache().lock()
+                && let Some(hit) = cache.get(&cache_key) {
                     return Ok(hit.clone());
                 }
-            }
-        }
 
         let policy = ArchiveSafetyPolicy::default();
         let cancel = AtomicBool::new(false);
@@ -883,9 +893,10 @@ impl ArchiveService {
             }
         };
 
-        if let Ok(mut cache) = index_cache().lock() {
-            cache.put(cache_key, inventory.clone());
-        }
+        if password.is_none()
+            && let Ok(mut cache) = index_cache().lock() {
+                cache.put(cache_key, inventory.clone());
+            }
         Ok(inventory)
     }
 
@@ -1224,7 +1235,7 @@ impl ArchiveService {
 
         let cancel = AtomicBool::new(false);
         let total_read = AtomicU64::new(0);
-        let compressed_read = Arc::new(AtomicU64::new(meta.len().min(1024)));
+        let compressed_read = Arc::new(AtomicU64::new(meta.len().max(1)));
 
         match format {
             ArchiveFormat::Zip => {
@@ -1255,7 +1266,7 @@ impl ArchiveService {
                         let csize = zf.compressed_size().max(1);
                         let compressed_atomic = Arc::new(AtomicU64::new(csize));
                         let mut out = File::create(&out_path)?;
-                        copy_bounded_entry(
+                        if let Err(e) = copy_bounded_entry(
                             &mut zf,
                             &mut out,
                             max_bytes,
@@ -1263,7 +1274,11 @@ impl ArchiveService {
                             &compressed_atomic,
                             &policy,
                             &cancel,
-                        )?;
+                        ) {
+                            drop(out);
+                            let _ = std::fs::remove_file(&out_path);
+                            return Err(e);
+                        }
                         return Ok(out_path);
                     }
                 }
@@ -1330,7 +1345,6 @@ impl ArchiveService {
                     c_atomic.clone(),
                     &total_read,
                     ArchiveSafetyPolicy {
-                        max_single_file_bytes: max_bytes,
                         max_total_uncompressed_bytes: policy.max_total_uncompressed_bytes.max(512 * 1024 * 1024),
                         ..ArchiveSafetyPolicy::default()
                     },
@@ -1341,7 +1355,15 @@ impl ArchiveService {
                     if entry.rel_path == clean_target && entry.is_regular_file {
                         found = true;
                         let mut out = File::create(&out_path)?;
-                        let n = std::io::copy(&mut payload.take(max_bytes + 1), &mut out)?;
+                        let copy_res = std::io::copy(&mut payload.take(max_bytes + 1), &mut out);
+                        drop(out);
+                        let n = match copy_res {
+                            Ok(n) => n,
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&out_path);
+                                return Err(e.into());
+                            }
+                        };
                         if n > max_bytes {
                             let _ = std::fs::remove_file(&out_path);
                             bail!("Entry exceeds {} MB safety preview limit", max_bytes / (1024 * 1024));
@@ -1449,15 +1471,14 @@ impl ArchiveService {
             | ArchiveFormat::Xz
             | ArchiveFormat::Zstd => {
                 let inner_name = single_stream_inner_name(&opts.archive_path, format);
-                if let Some(ref sel) = opts.selected_entries {
-                    if !sel.is_empty() && !sel.contains(&inner_name) {
+                if let Some(ref sel) = opts.selected_entries
+                    && !sel.is_empty() && !sel.contains(&inner_name) {
                         return Ok(ExtractReport {
                             final_destination: final_dest,
                             extracted_files: 0,
                             extracted_bytes: 0,
                         });
                     }
-                }
                 let out_path = final_dest.join(&inner_name);
                 ensure_within_root(&final_dest, &out_path)?;
                 if out_path.exists() && !opts.overwrite {
@@ -1537,6 +1558,7 @@ impl ArchiveService {
 
         let mut extracted_files = 0usize;
         let mut extracted_bytes = 0u64;
+        let comp_atomic = Arc::new(AtomicU64::new(0));
 
         for i in 0..total_entries {
             if cancel.load(Ordering::Relaxed) {
@@ -1565,7 +1587,7 @@ impl ArchiveService {
                 if let Some(p) = outpath.parent() {
                     std::fs::create_dir_all(p)?;
                 }
-                let mut zf = if let Some(ref pwd) = opts.password.as_ref().filter(|s| !s.is_empty())
+                let mut zf = if let Some(pwd) = opts.password.as_ref().filter(|s| !s.is_empty())
                 {
                     archive
                         .by_index_decrypt(i, pwd.as_bytes())
@@ -1582,7 +1604,7 @@ impl ArchiveService {
                     }
                 };
 
-                let comp_atomic = Arc::new(AtomicU64::new(csize.max(1)));
+                comp_atomic.fetch_add(csize.max(1), Ordering::Relaxed);
                 let mut outfile = File::create(&outpath)?;
                 let written = match copy_bounded_entry(
                     &mut zf,
@@ -1595,6 +1617,7 @@ impl ArchiveService {
                 ) {
                     Ok(n) => n,
                     Err(e) => {
+                        drop(outfile);
                         let _ = std::fs::remove_file(&outpath);
                         return Err(e);
                     }
@@ -1714,7 +1737,7 @@ impl ArchiveService {
                         }
                     }
                 }
-                if entries_done % 8 == 0 || entries_done == entries_total {
+                if entries_done.is_multiple_of(8) || entries_done == entries_total {
                     on_progress(ExtractProgress {
                         current_item: rel,
                         entries_done,
@@ -1786,7 +1809,7 @@ impl ArchiveService {
                 extracted_bytes = extracted_bytes.saturating_add(n);
             }
 
-            if entries_done % 16 == 0 {
+            if entries_done.is_multiple_of(16) {
                 on_progress(ExtractProgress {
                     current_item: entry.rel_path,
                     entries_done,
@@ -1829,24 +1852,33 @@ impl ArchiveService {
                     .into_iter()
                     .filter_map(|e| e.ok());
                 for entry in walk {
-                    let path = entry.path();
-                    let name = path
+                    let entry_path = entry.path();
+                    if entry_path == path {
+                        continue;
+                    }
+                    let rel = entry_path
                         .strip_prefix(item_path)
                         .map_err(|e| anyhow!("Failed to strip prefix: {}", e))?;
+                    let zip_name = rel.to_string_lossy().replace('\\', "/");
+                    if zip_name.is_empty() {
+                        continue;
+                    }
 
-                    if path.is_dir() {
-                        zip.add_directory(name.to_string_lossy(), options.clone())?;
+                    if entry_path.is_dir() {
+                        zip.add_directory(zip_name, options)?;
                     } else {
-                        zip.start_file(name.to_string_lossy(), options.clone())?;
-                        let mut f = std::fs::File::open(path)?;
+                        zip.start_file(zip_name, options)?;
+                        let mut f = std::fs::File::open(&entry_path)?;
                         std::io::copy(&mut f, &mut zip)?;
                     }
                 }
             } else {
-                zip.start_file(
-                    item_path.file_name().unwrap().to_string_lossy(),
-                    options.clone(),
-                )?;
+                let file_name = item_path
+                    .file_name()
+                    .ok_or_else(|| anyhow!("Source path has no filename: {:?}", item_path))?
+                    .to_string_lossy()
+                    .into_owned();
+                zip.start_file(file_name, options)?;
                 let mut f = std::fs::File::open(item_path)?;
                 std::io::copy(&mut f, &mut zip)?;
             }

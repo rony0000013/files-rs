@@ -13,19 +13,19 @@ A fast, memory-efficient, cross-platform, idiomatic Rust port of the `Files` (`F
 
 ## Core Stack (Rust 2024 Edition)
 
-- **UI & GPU Pipeline:** `gpui = "0.2.2"` (DirectX / Metal / Vulkan / Blade hardware-accelerated rendering, `uniform_list` viewport virtualization).
-- **Window Vibrancy:** `window-vibrancy = "0.7.1"` (`apply_tabbed` for Mica Alt, `apply_mica` for standard Mica) paired with GPUI `WindowBackgroundAppearance::MicaAltBackdrop` / `MicaBackdrop`.
-- **Async & Parallel Runtime:** `tokio = "1.53"`, `rayon = "1.11"`, `jwalk = "0.8"`.
-- **Database & Caching:** `rusqlite = "0.40"` (bundled SQLite for tags/indexing, with automatic `:memory:` fallback), `lru = "0.18"` (strictly bounded in-memory caches).
-- **Windows Shell Interop (`[target.'cfg(windows)'.dependencies]`):** `windows = "0.62"`, `winreg = "0.56"`.
+- **UI & GPU Pipeline:** `gpui = "0.2.2"` (DirectX / Metal / Vulkan / Blade hardware-accelerated rendering, `uniform_list` for flat views, `render_virtualized_grouped_list` for variable-height grouped views).
+- **Window Vibrancy & Mica:** `window-vibrancy = "0.8.1"` (`apply_tabbed` for Mica Alt, `apply_mica` for standard Mica) paired with `WindowBackgroundAppearance::Opaque` (or `Transparent` when `transparent_window` is enabled) and in-app `wallpaper_mica` compositing.
+- **Async & Parallel Runtime:** `tokio = "1.53"`, `rayon = "1.12"`, `jwalk = "0.9.0"`.
+- **Database & Caching:** `rusqlite = "0.40"` (bundled SQLite for `tags.db`, with automatic `:memory:` fallback), `lru = "0.18"` (strictly bounded in-memory caches).
+- **Windows Shell Interop (`[target.'cfg(windows)'.dependencies]`):** `windows = "0.62"`, `windows-core = "0.62"`, `winreg = "0.56"`.
 
 ## Non-Negotiable Engineering Invariants
 
-1. **Zero Main-Thread Blocking:** Never run uncached `std::fs`, `git2`, or Shell COM calls on the UI thread during `render()`. Use `cx.background_executor()` and `CancelGuard` (`nav_cancel_guard`) to abort stale loads on rapid navigation.
-2. **Strict Viewport Virtualization:** Every flat and grouped file view (`details_view`, `grid_view`, `columns_view`) must use GPUI's `uniform_list` so layout and GPU cost remain $O(\text{viewport rows})$.
-3. **Bounded Memory Caches:** Never allocate unbounded `HashMap` or multi-million-entry caches for bitmaps. Raw RGBA bitmaps in `ThumbnailService` are capped at `128` entries (`<= 32 MB`), and path-level `ThumbnailCache` is capped at `4,096` entries.
+1. **Zero Main-Thread Blocking:** Never run uncached `std::fs`, `git2`, or Shell COM calls on the UI thread during `render()`. Use `cx.background_executor()` and `CancelGuard` (`nav_cancel_guard` / `nav_cancel_guard_secondary`) to abort stale loads on rapid navigation.
+2. **Strict Viewport Virtualization:** Every flat view (`Details`, `List`, `Cards`, `Grid`, `Columns`, `Tree`) must use GPUI's `uniform_list`, and variable-height grouped views must use windowed `render_virtualized_grouped_list` (`main_view_grouped.rs`), so layout and GPU cost remain $O(\text{viewport rows})$.
+3. **Bounded Memory Caches:** Never allocate unbounded `HashMap` or multi-million-entry caches for bitmaps. Raw RGBA bitmaps in `ThumbnailService` are capped at `128` entries (`<= 32 MB`), path-level `ThumbnailCache` at `4,096` entries, `AppState::icon_cache` at `8,192` entries, and `tab_thumbnail_cache` at `256` entries.
 4. **Single-Clock Animation Physics:** Drive scroll momentum and spring physics exclusively from `AppWindow::render()` (`tick_bouncy_scrolls`) at the monitor's native VSync rate. Never spawn detached `8ms` timer loops that fight the render loop.
-5. **Cross-Platform `#[cfg(windows)]` Hygiene:** Keep `windows` and `winreg` under `[target.'cfg(windows)'.dependencies]` and never hide core UI components (`SidebarView`, `StatusBarView`, `NavigationBarView`) behind `#[cfg(windows)]`.
+5. **Cross-Platform `#[cfg(windows)]` Hygiene:** Keep `windows`, `windows-core`, and `winreg` under `[target.'cfg(windows)'.dependencies]` and never hide core UI components (`SidebarView`, `StatusBarView`, `NavigationBarView`) behind `#[cfg(windows)]`.
 
 ## Behavioral Guidelines
 

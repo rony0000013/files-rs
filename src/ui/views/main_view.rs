@@ -1,19 +1,12 @@
 use crate::core::path_util::FilesPath;
 use crate::platform::windows::office_preview_host::OfficePreviewHost;
-use crate::platform::windows::recycle_bin_service::RecycleBinItem;
 use crate::ui::components::bouncy_scroll::{
-    bouncy_overscroll_content, bouncy_scroll_content, bouncy_scroll_handler,
-    bouncy_scroll_handler_with_handle, smooth_scroll_handle_wheel, start_bouncy_animation,
-    uniform_list_scrollbar, uniformlist_scroll_info, BouncyScrollState, MAX_OVERSCROLL,
-    VELOCITY_BLEND_HISTORY,
+    bouncy_overscroll_content,
+    bouncy_scroll_handler_with_handle, smooth_scroll_handle_wheel,
+    uniform_list_scrollbar, BouncyScrollState,
 };
-use crate::ui::components::dialogs::{DialogType, SettingsTab};
-use crate::ui::components::icon_renderer::{is_thumbnail_image, IconRenderer, ThumbnailRenderer};
 use gpui::*;
-use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::collections::HashSet;
 
 // Re-export types and helpers from their dedicated modules (code splitting)
 pub use super::helpers::*;
@@ -130,7 +123,7 @@ impl MainViewState {
 
     /// Update zoom level and derive view mode
     pub fn set_zoom_with_mode(&mut self, zoom: f32) {
-        self.zoom_level = zoom.max(0.0).min(1.0);
+        self.zoom_level = zoom.clamp(0.0, 1.0);
         self.view_mode = view_mode_for_zoom(self.zoom_level);
     }
 
@@ -144,11 +137,10 @@ impl MainViewState {
     /// or fallback to `item.tags`.
     pub fn item_tags<'a>(&'a self, item: &'a FileItem) -> Option<&'a [String]> {
         let path_str = item.path.to_string_lossy();
-        if let Some(tags) = self.tags_cache.get(path_str.as_ref()) {
-            if !tags.is_empty() {
+        if let Some(tags) = self.tags_cache.get(path_str.as_ref())
+            && !tags.is_empty() {
                 return Some(tags.as_slice());
             }
-        }
         let joined = format!(
             "{}/{}",
             self.primary_path
@@ -156,11 +148,10 @@ impl MainViewState {
                 .trim_end_matches(['/', '\\']),
             item.name
         );
-        if let Some(tags) = self.tags_cache.get(&joined) {
-            if !tags.is_empty() {
+        if let Some(tags) = self.tags_cache.get(&joined)
+            && !tags.is_empty() {
                 return Some(tags.as_slice());
             }
-        }
         if !item.tags.is_empty() {
             return Some(item.tags.as_slice());
         }
@@ -213,11 +204,10 @@ impl MainViewState {
             is_tree_mode: matches!(self.view_mode, ViewMode::Tree),
         };
 
-        if let Some((cached_key, cached_rc)) = self.visible_cache.borrow().as_ref() {
-            if *cached_key == key {
+        if let Some((cached_key, cached_rc)) = self.visible_cache.borrow().as_ref()
+            && *cached_key == key {
                 return cached_rc.clone();
             }
-        }
 
         let has_filter = !self.filter_text.is_empty();
         let mut indices: Vec<usize> = self
@@ -344,7 +334,6 @@ impl MainViewState {
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                 a_time.cmp(&b_time).then_with(|| natural_cmp(&ia.name, &ib.name))
             }
-            _ => natural_cmp(&ia.name, &ib.name),
         };
         if self.sort.ascending {
             ord
@@ -427,13 +416,11 @@ impl MainViewState {
                 if matches!(item.file_type, FileType::Directory)
                     && depth < 32
                     && state.tree_expanded_paths.contains(item.path.as_path())
-                {
-                    if let Some(children) = state.tree_children_cache.get(item.path.as_path()) {
+                    && let Some(children) = state.tree_children_cache.get(item.path.as_path()) {
                         let mut sorted_children = children.clone();
                         sorted_children.sort_unstable_by(|a, b| state.compare_file_items(a, b));
                         push_subtree(state, &sorted_children, depth + 1, flat_items, flat_depths);
                     }
-                }
             }
         }
 
@@ -475,9 +462,10 @@ impl MainViewState {
     pub fn display_name<'a>(&self, item: &'a FileItem) -> std::borrow::Cow<'a, str> {
         if !self.show_extensions && matches!(item.file_type, FileType::File) {
             let name = &item.name;
-            if let Some(pos) = name.rfind('.') {
-                return std::borrow::Cow::Owned(name[..pos].to_string());
-            }
+            if let Some(pos) = name.rfind('.')
+                && pos > 0 {
+                    return std::borrow::Cow::Owned(name[..pos].to_string());
+                }
         }
         std::borrow::Cow::Borrowed(&item.name)
     }
@@ -491,19 +479,12 @@ impl MainViewState {
 /// This is required by the GPUI uniform_list pattern: closures must read from a DIFFERENT
 /// entity than the one being rendered to avoid "cannot read while already being updated" panics.
 #[derive(Debug, Clone)]
+#[derive(Default)]
 pub struct FileItems {
     pub items: Vec<FileItem>,
     pub selected_indices: HashSet<usize>,
 }
 
-impl Default for FileItems {
-    fn default() -> Self {
-        Self {
-            items: Vec::new(),
-            selected_indices: HashSet::new(),
-        }
-    }
-}
 
 pub struct MainView;
 
@@ -810,7 +791,6 @@ impl MainView {
         let v_up = view.clone();
         let v_orient = view.clone();
         let v_close = view.clone();
-        let v_peek_expand = view.clone();
 
         div()
             .flex()
@@ -1482,8 +1462,11 @@ impl MainView {
         }
 
         let content: gpui::AnyElement = if is_settings {
-            let data = settings_data.expect("Settings data required for Settings view");
-            Self::render_settings_view(state, data, view.clone()).into_any_element()
+            if let Some(data) = settings_data {
+                Self::render_settings_view(state, data, view.clone()).into_any_element()
+            } else {
+                div().into_any_element()
+            }
         } else if is_recycle_bin {
             Self::render_recycle_bin_view(state, view.clone()).into_any_element()
         } else if is_home {
@@ -2201,21 +2184,18 @@ mod tests {
 
         // Select items in the first row (items 0-5) using a rectangle
         // Grid layout: item_width=180, item_height=200, gap=12, padding=16
-        // First row at y=16 to y=216
+        // First row spans x=16..1156, y=16..216
         let visible = state.visible_items();
         state.select_rect(
-            point(16.0, 16.0),   // Start: top-left of first item
-            point(200.0, 216.0), // End: bottom-right area of first row
-            false,               // Don't add to selection, replace
+            point(16.0, 16.0),    // Start: top-left of first item
+            point(1200.0, 216.0), // End: bottom-right covering all 6 items in first row
+            false,                // Don't add to selection, replace
         );
 
-        // Items in first row should be selected
-        assert!(state.selected_indices.contains(&0));
-        assert!(state.selected_indices.contains(&1));
-        assert!(state.selected_indices.contains(&2));
-        assert!(state.selected_indices.contains(&3));
-        assert!(state.selected_indices.contains(&4));
-        assert!(state.selected_indices.contains(&5));
+        // First 6 visible items in first row should be selected
+        for &idx in &visible[0..6] {
+            assert!(state.selected_indices.contains(&idx));
+        }
     }
 
     #[test]
@@ -2240,8 +2220,8 @@ mod tests {
         // Original items should still be selected
         assert!(state.selected_indices.contains(&10));
         assert!(state.selected_indices.contains(&11));
-        // New items should also be selected
-        assert!(state.selected_indices.contains(&0));
+        // First visible item covered by rect should also be selected
+        assert!(state.selected_indices.contains(&visible[0]));
     }
 
     #[test]

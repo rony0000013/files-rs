@@ -1,5 +1,5 @@
-/// UI Constants for cohesive design and easy maintenance.
-/// Aligned with Files Community (WinUI 3) design specifications.
+//! UI Constants for cohesive design and easy maintenance.
+//! Aligned with Files Community (WinUI 3) design specifications.
 
 pub struct UiConstants;
 

@@ -75,11 +75,10 @@ impl IconRenderer {
         let key = format!("{:?}_{}", icon, size);
 
         // Check cache first
-        if let Ok(mut cache) = ICON_CACHE.lock() {
-            if let Some(data) = cache.get(&key) {
+        if let Ok(mut cache) = ICON_CACHE.lock()
+            && let Some(data) = cache.get(&key) {
                 return data.clone();
             }
-        }
 
         // Get SVG data from lucide-rs
         let svg_data = icon.to_string();

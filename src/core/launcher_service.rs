@@ -21,20 +21,17 @@ use std::path::PathBuf;
 
 /// Actions that can be requested via command-line or protocol launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum LaunchAction {
     /// Open the specified path in the existing window
     Open,
     /// Open the specified path in a new window
     NewWindow,
     /// Just show the application (no specific action)
+    #[default]
     Show,
 }
 
-impl Default for LaunchAction {
-    fn default() -> Self {
-        Self::Show
-    }
-}
 
 /// Parsed result from a protocol URL or command-line arguments.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,11 +182,21 @@ impl LauncherService {
     /// - A bare path (no flag) — Open in existing window
     /// - `files-rs://...` URL — Parse as protocol URL
     pub fn parse_command_line(args: &[String]) -> LaunchRequest {
-        let mut iter = args.iter().peekable();
+        // Standard argv starts with the executable name at index 0 unless the caller
+        // already stripped it and passed a flag or protocol URL directly.
+        let start = if args
+            .first()
+            .is_some_and(|a| a.starts_with("files-rs:") || a.starts_with('-') || a == "/?")
+        {
+            0
+        } else {
+            1
+        };
+        let mut iter = args.get(start..).unwrap_or(&[]).iter().peekable();
 
         // Check if first arg is a protocol URL
-        if let Some(first) = iter.peek() {
-            if first.starts_with("files-rs://") || first.starts_with("files-rs:") {
+        if let Some(first) = iter.peek()
+            && (first.starts_with("files-rs://") || first.starts_with("files-rs:")) {
                 return Self::parse_protocol_url(first).unwrap_or_else(|e| {
                     tracing::warn!("Failed to parse protocol URL from args: {}", e);
                     LaunchRequest {
@@ -199,7 +206,6 @@ impl LauncherService {
                     }
                 });
             }
-        }
 
         while let Some(arg) = iter.next() {
             match arg.as_str() {
@@ -230,8 +236,11 @@ impl LauncherService {
                     };
                 }
                 flag if flag.starts_with("--") || flag.starts_with('-') => {
-                    // Unknown flag — warn and continue
+                    // Unknown flag — skip optional flag value and warn
                     tracing::warn!("Unknown command-line flag: {}", flag);
+                    if iter.peek().is_some_and(|v| !v.starts_with('-') && *v != "/?") {
+                        let _ = iter.next();
+                    }
                 }
                 bare_path => {
                     // Bare path (no flag) — open it
@@ -262,7 +271,7 @@ impl LauncherService {
     /// Windows implementation of protocol registration.
     #[cfg(windows)]
     fn register_protocol_impl() -> ProtocolRegistrationResult {
-        use winreg::enums::{HKEY_CLASSES_ROOT, KEY_ALL_ACCESS};
+        use winreg::enums::HKEY_CLASSES_ROOT;
         use winreg::RegKey;
 
         let exe_path = match Self::get_exe_path() {
@@ -422,12 +431,11 @@ impl LauncherService {
         while let Some(c) = chars.next() {
             if c == '%' {
                 let hex: String = chars.by_ref().take(2).collect();
-                if hex.len() == 2 {
-                    if let Ok(byte) = u8::from_str_radix(&hex, 16) {
+                if hex.len() == 2
+                    && let Ok(byte) = u8::from_str_radix(&hex, 16) {
                         bytes.push(byte);
                         continue;
                     }
-                }
                 // Invalid percent encoding — keep as-is
                 bytes.push(b'%');
                 bytes.extend_from_slice(hex.as_bytes());
@@ -441,12 +449,12 @@ impl LauncherService {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    /// Basic path unescaping (currently just returns as-is).
+    /// Remove surrounding matching quotes if present.
     fn unescape_path(path: &str) -> String {
-        // Remove surrounding quotes if present
         let trimmed = path.trim();
-        if (trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+        if trimmed.len() >= 2
+            && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+                || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
         {
             trimmed[1..trimmed.len() - 1].to_string()
         } else {
@@ -696,6 +704,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "mutates live HKCR protocol registration")]
     fn test_register_protocol_non_windows() {
         #[cfg(not(windows))]
         {
@@ -705,14 +714,13 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            // On Windows, registration may fail or succeed depending on permissions
             let result = LauncherService::register_protocol();
-            // Just verify it doesn't panic
             let _ = result;
         }
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "mutates live HKCR protocol registration")]
     fn test_unregister_protocol_non_windows() {
         #[cfg(not(windows))]
         {

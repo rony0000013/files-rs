@@ -38,29 +38,51 @@ impl CreateFolderWithSelectionService {
         folder_name: &str,
         items_to_move: &[FilesPath],
     ) -> Result<CreateFolderWithSelectionResult> {
-        // Create the new folder path
-        let mut new_folder_path = destination_parent.to_path_buf();
-        new_folder_path.push(folder_name);
+        let trimmed = folder_name.trim();
+        if trimmed.is_empty()
+            || trimmed == "."
+            || trimmed == ".."
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || Path::new(trimmed).components().count() != 1
+        {
+            anyhow::bail!("Invalid folder name: {:?}", folder_name);
+        }
+        if !destination_parent.exists() {
+            anyhow::bail!(
+                "Destination parent does not exist: {:?}",
+                destination_parent
+            );
+        }
 
-        // Create the directory
-        std::fs::create_dir_all(&new_folder_path)
-            .context(format!("Failed to create folder: {:?}", new_folder_path))?;
+        // Create only the immediate folder under destination_parent
+        let new_folder_path = destination_parent.join(trimmed);
+        if !new_folder_path.exists() {
+            std::fs::create_dir(&new_folder_path)
+                .context(format!("Failed to create folder: {:?}", new_folder_path))?;
+        }
 
         let new_folder_files_path = FilesPath::new(&new_folder_path);
         let mut items_moved = 0u32;
 
-        // Move each item into the new folder
+        // Move each item into the new folder without overwriting or moving folder into itself
         for item in items_to_move {
-            let item_name = item
-                .as_path()
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown");
+            if item.as_path() == new_folder_path {
+                continue;
+            }
+            let Some(item_name) = item.as_path().file_name() else {
+                continue;
+            };
+            let target_path = new_folder_path.join(item_name);
+            if target_path.symlink_metadata().is_ok() {
+                tracing::warn!(
+                    "Skipping move of {:?} because target {:?} already exists",
+                    item.as_path(),
+                    target_path
+                );
+                continue;
+            }
 
-            let mut target_path = new_folder_path.clone();
-            target_path.push(item_name);
-
-            // Use rename to move the item
             match std::fs::rename(item.as_path(), &target_path) {
                 Ok(_) => {
                     items_moved += 1;
@@ -68,7 +90,6 @@ impl CreateFolderWithSelectionService {
                 }
                 Err(e) => {
                     tracing::warn!("Failed to move {:?}: {}", item.as_path(), e);
-                    // Continue with other items even if one fails
                 }
             }
         }
@@ -81,14 +102,23 @@ impl CreateFolderWithSelectionService {
 
     /// Generates a unique folder name if the requested name already exists
     pub fn generate_unique_folder_name(base_name: &str, existing_names: &[String]) -> String {
-        if !existing_names.contains(&base_name.to_string()) {
+        let matches = |candidate: &str| -> bool {
+            existing_names.iter().any(|n| {
+                if cfg!(any(windows, target_os = "macos")) {
+                    n.eq_ignore_ascii_case(candidate)
+                } else {
+                    n == candidate
+                }
+            })
+        };
+        if !matches(base_name) {
             return base_name.to_string();
         }
 
         let mut counter = 1;
         loop {
             let new_name = format!("{} ({})", base_name, counter);
-            if !existing_names.contains(&new_name) {
+            if !matches(&new_name) {
                 return new_name;
             }
             counter += 1;
@@ -188,16 +218,16 @@ mod tests {
 
     #[tokio::test]
     async fn test_execute_handles_nonexistent_parent() -> Result<()> {
+        let temp_dir = tempdir()?;
         let service = CreateFolderWithSelectionService::new();
-        let nonexistent_parent = Path::new("/nonexistent/path");
+        let nonexistent_parent = temp_dir.path().join("does_not_exist").join("nested");
         let items: Vec<FilesPath> = vec![];
 
         let result = service
-            .execute(nonexistent_parent, "TestFolder", &items)
+            .execute(&nonexistent_parent, "TestFolder", &items)
             .await;
 
-        // Should fail gracefully
-        assert!(result.is_err() || result.unwrap().folder_path.as_path().exists());
+        assert!(result.is_err());
 
         Ok(())
     }
@@ -234,11 +264,12 @@ mod tests {
 
     #[test]
     fn test_service_creation() {
-        let service = CreateFolderWithSelectionService::new();
-        let default_service = CreateFolderWithSelectionService::default();
-        assert!(true); // Both created without panic
-        let _ = default_service;
-        let _ = service;
+        let _service = CreateFolderWithSelectionService::new();
+        let _default_service = CreateFolderWithSelectionService;
+        assert_eq!(
+            CreateFolderWithSelectionService::generate_unique_folder_name("A", &[]),
+            "A"
+        );
     }
 
     #[test]

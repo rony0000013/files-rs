@@ -68,13 +68,38 @@ impl LocalizationManager {
     }
 
     pub fn load_locale(&mut self, lang: &str) {
+        if lang.is_empty()
+            || !lang
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            tracing::warn!("Rejecting invalid locale identifier: {:?}", lang);
+            return;
+        }
         let path = format!("locales/{}/messages.ftl", lang);
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            if let Ok(res) = FluentResource::try_new(content) {
-                let mut bundle = FluentBundle::new(vec![]);
-                if let Ok(_) = bundle.add_resource(res) {
+        let embedded = match lang {
+            "en" => Some(include_str!("../../locales/en/messages.ftl").to_string()),
+            "es" => Some(include_str!("../../locales/es/messages.ftl").to_string()),
+            "fr" => Some(include_str!("../../locales/fr/messages.ftl").to_string()),
+            _ => None,
+        };
+        let content = std::fs::read_to_string(&path).ok().or(embedded);
+        if let Some(content) = content {
+            match FluentResource::try_new(content) {
+                Ok(res) => {
+                    let langids = lang
+                        .parse::<unic_langid::LanguageIdentifier>()
+                        .map(|id| vec![id])
+                        .unwrap_or_default();
+                    let mut bundle = FluentBundle::new(langids);
+                    if let Err(errs) = bundle.add_resource(res) {
+                        tracing::warn!("Fluent resource errors for '{}': {:?}", lang, errs);
+                    }
                     self.bundles.insert(lang.to_string(), bundle);
                     tracing::info!("Loaded locale: {}", lang);
+                }
+                Err((_partial, errs)) => {
+                    tracing::warn!("Failed to parse locale '{}': {:?}", lang, errs);
                 }
             }
         } else {
@@ -98,26 +123,28 @@ impl LocalizationManager {
         self.format_message(key, Some(&fluent_args))
     }
 
-    /// Format a message with the given key and optional arguments.
+    /// Format a message with the given key and optional arguments (with "en" fallback).
     fn format_message(&mut self, key: &str, args: Option<&FluentArgs>) -> String {
-        let bundle = match self.bundles.get_mut(&self.current_lang) {
-            Some(b) => b,
-            None => return key.to_string(),
+        let mut selected: Option<(&FluentBundle<FluentResource>, fluent::FluentMessage<'_>)> = None;
+        if let Some(bundle) = self.bundles.get(&self.current_lang)
+            && let Some(msg) = bundle.get_message(key) {
+                selected = Some((bundle, msg));
+            }
+        if selected.is_none() && self.current_lang != "en"
+            && let Some(bundle) = self.bundles.get("en")
+                && let Some(msg) = bundle.get_message(key) {
+                    selected = Some((bundle, msg));
+                }
+
+        let Some((bundle, message)) = selected else {
+            return key.to_string();
         };
 
-        // Get the message from the bundle
-        let message = match bundle.get_message(key) {
-            Some(msg) => msg,
-            None => return key.to_string(),
-        };
-
-        // Get the pattern from the message
         let pattern = match message.value() {
             Some(p) => p,
             None => return key.to_string(),
         };
 
-        // Format the message with arguments
         let mut errors = Vec::new();
         let result = bundle.format_pattern(pattern, args, &mut errors);
 
@@ -131,7 +158,7 @@ impl LocalizationManager {
     /// Create a LocalizedString for later formatting with arguments.
     /// This is useful when you want to pass a localized string around
     /// and format it later with specific values.
-    pub fn create_localized(&mut self, key: &str) -> LocalizedString {
+    pub fn create_localized(&mut self, key: &str) -> LocalizedString<'_> {
         LocalizedString::new(key)
     }
 
@@ -150,6 +177,12 @@ impl LocalizationManager {
     pub fn message_count(&self) -> usize {
         // FluentBundle doesn't expose message count directly; return 1 if bundle exists
         if self.bundles.contains_key(&self.current_lang) { 1 } else { 0 }
+    }
+}
+
+impl Default for LocalizationManager {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -181,7 +214,7 @@ mod tests {
 
     #[test]
     fn test_available_languages() {
-        let mut manager = LocalizationManager::new();
+        let manager = LocalizationManager::new();
         let langs = manager.available_languages();
         assert!(langs.contains(&"en"));
     }

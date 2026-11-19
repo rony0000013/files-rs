@@ -16,7 +16,7 @@ fn local_datetime_from_system_time(timestamp: SystemTime) -> (u32, u32, u32) {
     // For production, use platform-specific APIs for accurate local time
     let total_secs = duration_since_epoch.as_secs();
     let days_since_epoch = total_secs / 86400;
-    let secs_of_day = total_secs % 86400;
+    let _secs_of_day = total_secs % 86400;
 
     // Calculate year, month, day using civil_from_days algorithm (Zeller-like)
     // This is a simplified version that assumes Gregorian calendar
@@ -126,12 +126,11 @@ impl RelativeDateFormatter {
         };
 
         // Less than 1 minute -> "Just now" (if enabled) or "X minutes ago"
-        if diff < Duration::from_secs(60) {
-            if self.config.show_just_now {
+        if diff < Duration::from_secs(60)
+            && self.config.show_just_now {
                 return RelativeTimeResult::JustNow;
             }
             // show_just_now=false: fall through to minutes calculation
-        }
 
         // Less than 1 hour -> "X minutes ago"
         if diff < Duration::from_secs(3600) {

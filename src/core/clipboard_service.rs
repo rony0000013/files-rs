@@ -61,23 +61,71 @@ impl ClipboardService {
     }
 
     fn set_clipboard_text(text: &str) -> Result<()> {
-        // Pipe text to clip.exe via stdin — clip reads from stdin, not args
         use std::io::Write;
         use std::process::Stdio;
-        let mut child = Command::new("clip")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // clip.exe expects UTF-16LE encoded text
-            let wide: Vec<u16> = text.encode_utf16().collect();
-            let bytes: Vec<u8> = wide.iter().flat_map(|w| w.to_le_bytes()).collect();
-            stdin.write_all(&bytes)?;
-            drop(stdin); // Close stdin to signal EOF
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut child = Command::new("clip")
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                // Prepend UTF-16LE BOM (0xFF, 0xFE) so clip.exe decodes Unicode instead of ANSI
+                let mut bytes = Vec::with_capacity(2 + text.len() * 2);
+                bytes.extend_from_slice(&[0xFF, 0xFE]);
+                for w in text.encode_utf16() {
+                    bytes.extend_from_slice(&w.to_le_bytes());
+                }
+                stdin.write_all(&bytes)?;
+                drop(stdin);
+            }
+            let status = child.wait()?;
+            if !status.success() {
+                anyhow::bail!("clip.exe exited with status: {:?}", status.code());
+            }
+            Ok(())
         }
-        child.wait()?;
-        Ok(())
+        #[cfg(target_os = "macos")]
+        {
+            let mut child = Command::new("pbcopy")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(text.as_bytes())?;
+            }
+            child.wait()?;
+            return Ok(());
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let tools: &[(&str, &[&str])] = &[
+                ("wl-copy", &[]),
+                ("xclip", &["-selection", "clipboard"]),
+                ("xsel", &["--clipboard", "--input"]),
+            ];
+            for (cmd, args) in tools {
+                if let Ok(mut child) = Command::new(cmd)
+                    .args(*args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(text.as_bytes());
+                    }
+                    let _ = child.wait();
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("No clipboard helper (wl-copy/xclip/xsel) found")
+        }
     }
 }
 

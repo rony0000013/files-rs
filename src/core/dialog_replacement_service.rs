@@ -39,6 +39,7 @@ pub enum DialogType {
 
 /// Result from a dialog operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct DialogResult {
     /// The selected file/folder path, if any
     pub path: Option<String>,
@@ -48,15 +49,6 @@ pub struct DialogResult {
     pub filter_index: usize,
 }
 
-impl Default for DialogResult {
-    fn default() -> Self {
-        Self {
-            path: None,
-            confirmed: false,
-            filter_index: 0,
-        }
-    }
-}
 
 /// File filter specification for open/save dialogs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -521,6 +513,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "windows", ignore = "writes live HKCU registry key")]
     fn test_register_on_windows() {
         let mut svc = DialogReplacementService::new();
         #[cfg(not(target_os = "windows"))]
@@ -539,10 +532,10 @@ mod tests {
 
     #[test]
     fn test_unregister_when_not_registered() {
-        let svc = DialogReplacementService::new();
+        let _svc = DialogReplacementService::new();
         // Should be a no-op, not an error
         #[cfg(not(target_os = "windows"))]
-        assert!(svc.unregister().is_ok());
+        assert!(_svc.unregister().is_ok());
     }
 
     #[test]
@@ -558,7 +551,7 @@ mod tests {
 
     #[test]
     fn test_dialog_result_with_path() {
-        let mut result = DialogResult {
+        let result = DialogResult {
             path: Some(r"C:\Users\file.txt".to_string()),
             confirmed: true,
             filter_index: 1,

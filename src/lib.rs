@@ -1,4 +1,6 @@
 #![recursion_limit = "256"]
+// Intentional builder-style `Default::default()` + field assignment pattern in UI/dialog services.
+#![allow(clippy::field_reassign_with_default)]
 
 pub mod app;
 mod app_actions;

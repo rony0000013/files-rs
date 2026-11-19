@@ -35,11 +35,15 @@ impl BenchResult {
 
 /// Time how long it takes to enumerate a directory using jwalk.
 pub fn bench_jwalk(path: &Path) -> Result<BenchResult, String> {
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
     let start = Instant::now();
     let mut count = 0;
-    for entry in jwalk::WalkDir::new(path).max_depth(1).into_iter() {
-        if entry.is_ok() {
-            count += 1;
+    for entry in jwalk::WalkDir::new(path).min_depth(1).max_depth(1) {
+        match entry {
+            Ok(_) => count += 1,
+            Err(e) => return Err(e.to_string()),
         }
     }
     let duration = start.elapsed();
@@ -50,11 +54,10 @@ pub fn bench_jwalk(path: &Path) -> Result<BenchResult, String> {
 pub fn bench_std_fs(path: &Path) -> Result<BenchResult, String> {
     let start = Instant::now();
     let mut count = 0;
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries {
-            if entry.is_ok() {
-                count += 1;
-            }
+    let entries = std::fs::read_dir(path).map_err(|e| e.to_string())?;
+    for entry in entries {
+        if entry.is_ok() {
+            count += 1;
         }
     }
     let duration = start.elapsed();
@@ -105,7 +108,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let result = bench_jwalk(tmp.path()).unwrap();
         assert_eq!(result.method, "jwalk");
-        assert!(result.file_count >= 0);
+        let _ = result.file_count;
         assert!(result.duration.as_secs_f64() >= 0.0);
     }
 

@@ -10,7 +10,7 @@
 //! so tracking is instant, and wallpaper changes rebuild the blur.
 
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
 /// Current backdrop path for the renderer (cheap read, called per frame).
@@ -61,21 +61,75 @@ pub fn main_hwnd_set() -> bool {
     MAIN_HWND.get().is_some()
 }
 
-/// Query the OS directly for whether the main window is currently maximized.
-/// Keeps caption button state in sync across native Aero Snap / drag-restore.
-pub fn is_main_hwnd_maximized() -> Option<bool> {
+fn resolve_hwnd(hwnd: isize) -> Option<isize> {
+    if hwnd != 0 {
+        Some(hwnd)
+    } else {
+        MAIN_HWND.get().copied()
+    }
+}
+
+/// Query the OS directly for whether a specific window handle is maximized
+/// (falling back to the main window when `hwnd == 0`).
+pub fn is_hwnd_maximized(hwnd: isize) -> Option<bool> {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::IsZoomed;
-        if let Some(&h) = MAIN_HWND.get() {
-            return Some(unsafe { IsZoomed(HWND(h as *mut core::ffi::c_void)).as_bool() });
-        }
-        None
+        let h = resolve_hwnd(hwnd)?;
+        Some(unsafe { IsZoomed(HWND(h as *mut core::ffi::c_void)).as_bool() })
     }
     #[cfg(not(windows))]
     {
+        let _ = hwnd;
         None
+    }
+}
+
+/// Query the OS directly for whether the main window is currently maximized.
+/// Keeps caption button state in sync across native Aero Snap / drag-restore.
+pub fn is_main_hwnd_maximized() -> Option<bool> {
+    is_hwnd_maximized(0)
+}
+
+/// Synchronize GPUI's internal `window.viewport_size` with the OS client rect
+/// by posting an asynchronous `WM_SIZE` message to a specific window handle
+/// (falling back to the main window when `hwnd == 0`).
+pub fn sync_window_size_for(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, IsIconic, IsZoomed, PostMessageW, SIZE_MAXIMIZED, SIZE_RESTORED, WM_SIZE,
+        };
+        if let Some(h) = resolve_hwnd(hwnd) {
+            unsafe {
+                let win_hwnd = HWND(h as *mut core::ffi::c_void);
+                if !IsIconic(win_hwnd).as_bool() {
+                    let mut rc = RECT::default();
+                    if GetClientRect(win_hwnd, &mut rc).is_ok() {
+                        let w = (rc.right - rc.left).max(1) as usize;
+                        let h_px = (rc.bottom - rc.top).max(1) as usize;
+                        let wparam = if IsZoomed(win_hwnd).as_bool() {
+                            SIZE_MAXIMIZED as usize
+                        } else {
+                            SIZE_RESTORED as usize
+                        };
+                        let lparam = ((h_px & 0xFFFF) << 16) | (w & 0xFFFF);
+                        let _ = PostMessageW(
+                            Some(win_hwnd),
+                            WM_SIZE,
+                            WPARAM(wparam),
+                            LPARAM(lparam as isize),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
     }
 }
 
@@ -90,50 +144,18 @@ pub fn is_main_hwnd_maximized() -> Option<bool> {
 /// remained stuck at the pre-drag size. Posting `WM_SIZE` once the borrow is
 /// released drives `handle_size_msg` -> `on_resize` -> `window.bounds_changed(cx)`.
 pub fn sync_window_size() {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetClientRect, IsIconic, IsZoomed, PostMessageW, SIZE_MAXIMIZED, SIZE_RESTORED, WM_SIZE,
-        };
-        if let Some(&h) = MAIN_HWND.get() {
-            unsafe {
-                let hwnd = HWND(h as *mut core::ffi::c_void);
-                if !IsIconic(hwnd).as_bool() {
-                    let mut rc = RECT::default();
-                    if GetClientRect(hwnd, &mut rc).is_ok() {
-                        let w = (rc.right - rc.left).max(1) as usize;
-                        let h_px = (rc.bottom - rc.top).max(1) as usize;
-                        let wparam = if IsZoomed(hwnd).as_bool() {
-                            SIZE_MAXIMIZED as usize
-                        } else {
-                            SIZE_RESTORED as usize
-                        };
-                        let lparam = ((h_px & 0xFFFF) << 16) | (w & 0xFFFF);
-                        let _ = PostMessageW(
-                            Some(hwnd),
-                            WM_SIZE,
-                            WPARAM(wparam),
-                            LPARAM(lparam as isize),
-                        );
-                    }
-                }
-            }
-        }
-    }
+    sync_window_size_for(0);
 }
 
-/// Force the OS to repaint the window, bypassing GPUI's dirty tracking.
-/// Used after geometry settles: if a mid-drag frame is stuck on screen,
-/// a real WM_PAINT heals what notify/pump-wake could not.
-pub fn force_repaint() {
+/// Force the OS to repaint a specific window handle (falling back to the main window).
+pub fn force_repaint_for(hwnd: isize) {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::Graphics::Gdi::{
             RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
         };
-        if let Some(&h) = MAIN_HWND.get() {
+        if let Some(h) = resolve_hwnd(hwnd) {
             unsafe {
                 let _ = RedrawWindow(
                     Some(HWND(h as *mut core::ffi::c_void)),
@@ -144,6 +166,17 @@ pub fn force_repaint() {
             }
         }
     }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Force the OS to repaint the window, bypassing GPUI's dirty tracking.
+/// Used after geometry settles: if a mid-drag frame is stuck on screen,
+/// a real WM_PAINT heals what notify/pump-wake could not.
+pub fn force_repaint() {
+    force_repaint_for(0);
 }
 
 /// Placement of the full-screen blur for one frame (all logical px).
@@ -172,20 +205,21 @@ fn newest_full() -> Option<(PathBuf, i32, i32)> {
     let mut best: Option<(PathBuf, i32, i32, std::time::SystemTime)> = None;
     for e in std::fs::read_dir(&dir).ok()?.flatten() {
         let p = e.path();
-        let name = p.file_name()?.to_str()?.to_string();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
         if !name.starts_with("mica2_") || !name.ends_with(".jpg") {
             continue;
         }
-        let dims = name.trim_start_matches("mica2_").trim_end_matches(".jpg");
-        let (ws, hs) = dims.split_once('x')?;
-        let (tagpos, _) = hs.split_once('_').unwrap_or((hs, ""));
-        let _ = tagpos;
-        let vw: i32 = ws.parse().ok()?;
-        // name is mica2_{vw}x{vh}_{tag}: split tail for vh.
-        let rest = dims.split_once('x')?.1;
-        let (vh_s, _) = rest.split_once('_')?;
-        let vh: i32 = vh_s.parse().ok()?;
-        let mt = std::fs::metadata(&p).ok()?.modified().ok()?;
+        let Some((vw, vh)) = dims_of(&p) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::metadata(&p) else {
+            continue;
+        };
+        let Ok(mt) = meta.modified() else {
+            continue;
+        };
         if best.as_ref().map(|b| mt > b.3).unwrap_or(true) {
             best = Some((p, vw, vh, mt));
         }
@@ -215,17 +249,13 @@ pub fn prime() {
             let _ = std::fs::remove_file(old);
         }
     }
-    if let Some((p, _, _)) = newest_full() {
-        let v = virtual_screen();
-        // Re-derive dims from the filename when possible; fall back to the
-        // live screen (same thing unless monitors changed mid-session).
-        let dims = dims_of(&p).unwrap_or((v.w, v.h));
-        set_full(p, dims.0, dims.1);
+    if let Some((p, vw, vh)) = newest_full() {
+        set_full(p, vw, vh);
     }
 }
 
 /// Screen dims baked into a `mica2_{vw}x{vh}_{tag}.jpg` filename.
-fn dims_of(p: &PathBuf) -> Option<(i32, i32)> {
+fn dims_of(p: &Path) -> Option<(i32, i32)> {
     let name = p.file_name()?.to_str()?;
     let dims = name.trim_start_matches("mica2_").trim_end_matches(".jpg");
     let (ws, rest) = dims.split_once('x')?;
@@ -243,11 +273,10 @@ pub fn ensure_async() {
         None => return,
     };
     let v = virtual_screen();
-    if let Some(p) = render_full_cover(&src, &v) {
-        if current().is_none() {
+    if let Some(p) = render_full_cover(&src, &v)
+        && current().is_none() {
             set_full(p, v.w, v.h);
         }
-    }
 }
 
 /// Per-frame placement: slide the full-screen blur under the live window
@@ -438,12 +467,39 @@ fn render_full_cover(src: &Wallpaper, v: &ScreenRect) -> Option<PathBuf> {
     let blurred = image::DynamicImage::ImageRgba8(small).blur(12.0);
     let dir = cache_dir()?;
     let _ = std::fs::create_dir_all(&dir);
-    let tag = hash_tag(&[src.mtime_ns, src.len, v.w as u64, v.h as u64]);
+    let path_hash = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        src.path.hash(&mut h);
+        h.finish()
+    };
+    let tag = hash_tag(&[
+        path_hash,
+        src.style as u64,
+        src.mtime_ns,
+        src.len,
+        v.x as u64,
+        v.y as u64,
+        v.w as u64,
+        v.h as u64,
+    ]);
     let path = dir.join(format!("mica2_{}x{}_{}.jpg", v.w, v.h, tag));
     if !path.is_file() {
+        let tmp_path = dir.join(format!(
+            "mica2_{}x{}_{}.{}.tmp",
+            v.w,
+            v.h,
+            tag,
+            std::process::id()
+        ));
         blurred
-            .save_with_format(&path, image::ImageFormat::Jpeg)
+            .save_with_format(&tmp_path, image::ImageFormat::Jpeg)
             .ok()?;
+        if std::fs::rename(&tmp_path, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            if !path.is_file() {
+                return None;
+            }
+        }
         prune(&dir);
     }
     Some(path)
@@ -486,28 +542,39 @@ fn prune(dir: &PathBuf) {
 /// Position tracking needs no work here — the renderer slides the blur
 /// per-frame from the live window bounds.
 pub fn watch_source() {
-    let mut last = (0u64, 0u64, 0i32, 0i32, 0i32, 0i32);
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(2000));
-        let v = virtual_screen();
-        let src = match current_wallpaper() {
-            Some(s) => s,
-            None => continue,
-        };
-        let id = (src.mtime_ns, src.len, v.x, v.y, v.w, v.h);
-        if id != last {
-            if let Some(p) = render_full_cover(&src, &v) {
-                set_full(p, v.w, v.h);
-                last = id;
-            }
-        } else if current().is_none() {
-            if let Some((p, vw, vh)) = newest_full() {
-                set_full(p, vw, vh);
-            }
+    #[cfg(not(windows))]
+    {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut last: Option<(PathBuf, u8, u64, u64, i32, i32, i32, i32)> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            let v = virtual_screen();
+            let src = match current_wallpaper() {
+                Some(s) => s,
+                None => continue,
+            };
+            let id = (
+                src.path.clone(),
+                src.style as u8,
+                src.mtime_ns,
+                src.len,
+                v.x,
+                v.y,
+                v.w,
+                v.h,
+            );
+            if last.as_ref() != Some(&id) {
+                if let Some(p) = render_full_cover(&src, &v) {
+                    set_full(p, v.w, v.h);
+                    last = Some(id);
+                }
+            } else if current().is_none()
+                && let Some((p, vw, vh)) = newest_full() {
+                    set_full(p, vw, vh);
+                }
         }
     }
 }
-
-/// Non-Windows stub (keeps main.rs cfg-simple).
-#[cfg(not(windows))]
-pub fn track_window(_hwnd: isize) {}

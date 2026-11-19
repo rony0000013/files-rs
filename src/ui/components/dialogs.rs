@@ -397,12 +397,49 @@ impl DialogsView {
         let action_pairs = state.action_registry.iter();
         let all_actions = state.action_registry.all_entries();
         let tb = &state.main_view.toolbar_customization;
-        let tag_counts = state
-            .tag_service
-            .get_all_tags()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        // Read tag counts from in-memory cache; refresh asynchronously when empty or >3s old
+        // instead of executing synchronous SQLite queries at 120+ FPS inside render().
+        let (tag_counts, needs_tag_refresh) = {
+            if let Ok(mut guard) = state.cached_tag_counts.lock() {
+                let expired = guard
+                    .1
+                    .map(|t| t.elapsed() > std::time::Duration::from_secs(3))
+                    .unwrap_or(true);
+                let trigger = expired && !guard.0;
+                if trigger {
+                    guard.0 = true;
+                }
+                (guard.2.clone(), trigger)
+            } else {
+                (std::collections::HashMap::new(), false)
+            }
+        };
+        if needs_tag_refresh {
+            let tag_service = state.tag_service.clone();
+            let cache_arc = state.cached_tag_counts.clone();
+            let weak = cx.weak_entity();
+            let mut async_cx = cx.to_async();
+            cx.foreground_executor()
+                .spawn(async move {
+                    let counts: std::collections::HashMap<String, i64> = async_cx
+                        .background_executor()
+                        .spawn(async move {
+                            tag_service
+                                .get_all_tags()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .collect()
+                        })
+                        .await;
+                    if let Ok(mut guard) = cache_arc.lock() {
+                        guard.0 = false;
+                        guard.1 = Some(std::time::Instant::now());
+                        guard.2 = counts;
+                    }
+                    let _ = weak.update(&mut async_cx, |_, cx| cx.notify());
+                })
+                .detach();
+        }
         let cached_icon_count = state
             .icon_cache
             .lock()
@@ -451,7 +488,7 @@ impl DialogsView {
         dialog: &DialogType,
         view: Entity<crate::app::AppWindow>,
         cx: &mut Context<crate::app::AppWindow>,
-        settings_data: Option<SettingsPreReadData>,
+        _settings_data: Option<SettingsPreReadData>,
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
     ) -> impl IntoElement {
         let content = match dialog {
@@ -545,7 +582,7 @@ impl DialogsView {
                 *win_h,
                 *scroll_offset,
                 current_sort.clone(),
-                current_group.clone(),
+                *current_group,
                 *is_pinned_to_sidebar,
                 available_tags.clone(),
                 item_tags.clone(),
@@ -1245,7 +1282,7 @@ impl DialogsView {
                         })
                         .border_1()
                         .border_color(if checked {
-                            rgb(0x4CC2FF).into()
+                            rgb(0x4CC2FF)
                         } else {
                             rgba(0xFFFFFF38u32)
                         })
@@ -1698,7 +1735,7 @@ impl DialogsView {
                                                                             })
                                                                             .border_1()
                                                                             .border_color(if checked_bg {
-                                                                                rgb(0x4CC2FF).into()
+                                                                                rgb(0x4CC2FF)
                                                                             } else {
                                                                                 rgba(0xFFFFFF35u32)
                                                                             })
@@ -2307,7 +2344,7 @@ impl DialogsView {
             if !include {
                 continue;
             }
-            let is_exp = expanded.iter().any(|e| *e == job.id);
+            let is_exp = expanded.contains(&job.id);
             let is_sel = card_ordinal == selected_index;
             card_ordinal += 1;
             cards.push(Self::status_card(job, is_exp, is_sel, view.clone()).into_any_element());
@@ -2632,9 +2669,7 @@ impl DialogsView {
                             .child(notif.message.clone()),
                     ),
             )
-            .children(if let Some(target) = dest {
-                Some(
-                    div()
+            .children(dest.map(|target| div()
                         .px(px(8.0))
                         .py(px(4.0))
                         .rounded(px(4.0))
@@ -2656,11 +2691,7 @@ impl DialogsView {
                                 this.navigate(dir, cx);
                             });
                         })
-                        .child("Open"),
-                )
-            } else {
-                None
-            })
+                        .child("Open")))
             .child(
                 div()
                     .w(px(28.0))
@@ -3436,7 +3467,7 @@ impl DialogsView {
     }
 
     fn build_command_palette_dialog(view: Entity<crate::app::AppWindow>) -> impl IntoElement {
-        let v_close = view.clone();
+        let _v_close = view.clone();
 
         div()
             .flex_col()
@@ -3537,7 +3568,7 @@ impl DialogsView {
     fn build_zoom_slider(
         current_zoom: f32,
         current_mode: crate::config::config::ViewMode,
-        is_locked: bool,
+        _is_locked: bool,
         view: Entity<crate::app::AppWindow>,
         _cx: &mut Context<crate::app::AppWindow>,
     ) -> impl IntoElement {
@@ -3667,7 +3698,7 @@ impl DialogsView {
                                         })
                                     })
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        let mode = mode.clone();
+                                        let mode = mode;
                                         v_btn.update(cx, |this, cx| {
                                             this.set_view_mode(mode, cx);
                                         });
@@ -3679,7 +3710,7 @@ impl DialogsView {
                                             .text_color(if is_active {
                                                 rgb(0xFFFFFF)
                                             } else {
-                                                rgba(UiConstants::TEXT_SECONDARY_RGBA).into()
+                                                rgba(UiConstants::TEXT_SECONDARY_RGBA)
                                             })
                                             .child(item.icon),
                                     )
@@ -3694,7 +3725,7 @@ impl DialogsView {
                                             .text_color(if is_active {
                                                 rgb(0xFFFFFF)
                                             } else {
-                                                rgba(UiConstants::TEXT_PRIMARY_RGBA).into()
+                                                rgba(UiConstants::TEXT_PRIMARY_RGBA)
                                             })
                                             .child(item.name),
                                     ),
@@ -3799,13 +3830,11 @@ impl DialogsView {
         ];
 
         // Define shown buttons (current toolbar state)
-        let shown_buttons = vec![
-            ("New", "\u{E710}"),
+        let shown_buttons = [("New", "\u{E710}"),
             ("Cut", "\u{E8C6}"),
             ("Copy", "\u{E8C8}"),
             ("Paste", "\u{E77F}"),
-            ("View Toggle", "\u{E8A9}"),
-        ];
+            ("View Toggle", "\u{E8A9}")];
 
         div()
             .flex_col()
@@ -3976,14 +4005,12 @@ impl DialogsView {
         let v_remove = view.clone();
 
         // Mock sidebar items for demonstration
-        let items = vec![
-            ("Quick Access", "\u{E8B7}"),
+        let items = [("Quick Access", "\u{E8B7}"),
             ("Desktop", "\u{E8FC}"),
             ("Documents", "\u{E8B5}"),
             ("Downloads", "\u{E896}"),
             ("Pictures", "\u{E91B}"),
-            ("This PC", "\u{E8EE}"),
-        ];
+            ("This PC", "\u{E8EE}")];
 
         div()
             .flex_col()
@@ -4026,16 +4053,16 @@ impl DialogsView {
                     .flex_col()
                     .gap(px(4.0))
                     .p(px(8.0))
-                    .bg(rgba(0x0AFFFFFFu32))
+                    .bg(rgba(0xFFFFFF0Au32))
                     .rounded(px(6.0))
                     .children(items.iter().enumerate().map(|(idx, (name, icon))| {
                         let is_first = idx == 0;
                         let is_last = idx == items.len() - 1;
-                        let item_idx = idx;
+                        let _item_idx = idx;
                         let v_up_clone = v_up.clone();
                         let v_down_clone = v_down.clone();
                         let v_remove_clone = v_remove.clone();
-                        let v_close_clone = v_close3.clone();
+                        let _v_close_clone = v_close3.clone();
 
                         div()
                             .flex()
@@ -4164,7 +4191,7 @@ impl DialogsView {
         last_path: &str,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
-        use crate::app::AppWindow;
+        
         let v_restore = view.clone();
         let v_new = view.clone();
 

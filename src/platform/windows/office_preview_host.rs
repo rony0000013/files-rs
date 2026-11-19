@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(windows)]
 use windows::core::GUID;
 
 /// Which pane region the host element is painting into.
@@ -33,9 +34,12 @@ pub struct HostBounds {
 }
 
 struct Inner {
+    #[cfg(windows)]
     child: Option<windows::Win32::Foundation::HWND>,
+    #[cfg(windows)]
     handler: Option<windows::Win32::UI::Shell::IPreviewHandler>,
     path: Option<PathBuf>,
+    #[cfg(windows)]
     parent: Option<windows::Win32::Foundation::HWND>,
     last_rect: Option<(i32, i32, i32, i32)>,
     visible: bool,
@@ -69,6 +73,7 @@ impl Default for OfficePreviewHost {
 }
 
 impl OfficePreviewHost {
+    #[allow(clippy::arc_with_non_send_sync)]
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -105,13 +110,11 @@ impl OfficePreviewHost {
             "8895b1c6-b41f-4c1c-a562-0d564af7f68d",
         ] {
             let path = format!(".{}\\shellex\\{{{}}}", ext, key);
-            if let Ok(k) = hkcr.open_subkey(&path) {
-                if let Ok(clsid) = k.get_value::<String, _>("") {
-                    if let Some(g) = parse_guid(&clsid) {
+            if let Ok(k) = hkcr.open_subkey(&path)
+                && let Ok(clsid) = k.get_value::<String, _>("")
+                    && let Some(g) = parse_guid(&clsid) {
                         return Some(g);
                     }
-                }
-            }
         }
         None
     }
@@ -124,35 +127,40 @@ impl OfficePreviewHost {
             EnumWindows, GetClassNameW, IsWindowVisible,
         };
         let pid = std::process::id();
-        let found = std::sync::Arc::new(std::sync::Mutex::new(None::<HWND>));
-        let found_cb = found.clone();
+        let mut found: Option<HWND> = None;
+        struct SearchCtx<'a> {
+            pid: u32,
+            found: &'a mut Option<HWND>,
+        }
         unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
-            let ctx = &*(lparam.0 as *const (u32, std::sync::Arc<std::sync::Mutex<Option<HWND>>>));
-            let mut got = 0u32;
-            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, Some(&mut got));
-            if got != ctx.0 || IsWindowVisible(hwnd).as_bool() == false {
-                return true.into();
-            }
-            let mut cls = [0u16; 64];
-            let n = GetClassNameW(hwnd, &mut cls);
-            if n > 0 {
-                let name = String::from_utf16_lossy(&cls[..n as usize]);
-                if name == "Zed::Window" {
-                    if let Ok(mut f) = ctx.1.lock() {
-                        if f.is_none() {
-                            *f = Some(hwnd);
-                        }
+            unsafe {
+                let ctx = &mut *(lparam.0 as *mut SearchCtx<'_>);
+                let mut got = 0u32;
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    hwnd,
+                    Some(&mut got),
+                );
+                if got != ctx.pid || !IsWindowVisible(hwnd).as_bool() {
+                    return true.into();
+                }
+                let mut cls = [0u16; 64];
+                let n = GetClassNameW(hwnd, &mut cls);
+                if n > 0 {
+                    let name = String::from_utf16_lossy(&cls[..n as usize]);
+                    if name == "Zed::Window" && ctx.found.is_none() {
+                        *ctx.found = Some(hwnd);
+                        return false.into();
                     }
                 }
+                true.into()
             }
-            true.into()
         }
-        let ctx = Box::new((pid, found_cb));
-        let raw = Box::into_raw(ctx);
-        let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(raw as isize)) };
-        let _ctx = unsafe { Box::from_raw(raw) };
-        drop(_ctx);
-        found.lock().ok()?.clone()
+        let mut ctx = SearchCtx {
+            pid,
+            found: &mut found,
+        };
+        let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut _ as isize)) };
+        found
     }
 
     /// Show the OS preview for `path` (same file: just ensure visible).
@@ -189,7 +197,8 @@ impl OfficePreviewHost {
         };
         let ok = unsafe { self.create_locked(&mut inner, &clsid, path, parent) };
         if ok {
-            inner.visible = true;
+            // Leave `visible = false` so the next `sync()` shows the WS_CHILD window once bounds are set.
+            inner.visible = false;
         }
         ok
     }
@@ -202,65 +211,66 @@ impl OfficePreviewHost {
         path: &Path,
         parent: windows::Win32::Foundation::HWND,
     ) -> bool {
-        use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
-        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-        use windows::core::Interface;
-        use windows::Win32::UI::Shell::IPreviewHandler;
-        use windows::Win32::UI::Shell::PropertiesSystem::IInitializeWithFile;
-        use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
-        };
-        use windows::core::{w, HSTRING};
+        unsafe {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::System::Com::{
+                CoCreateInstance, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
+            };
+            use windows::core::Interface;
+            use windows::Win32::UI::Shell::IPreviewHandler;
+            use windows::Win32::UI::Shell::PropertiesSystem::IInitializeWithFile;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
+            };
+            use windows::core::{w, HSTRING};
 
-        let handler: IPreviewHandler =
-            match CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER) {
+            let handler: IPreviewHandler =
+                match CoCreateInstance(clsid, None, CLSCTX_LOCAL_SERVER | CLSCTX_INPROC_SERVER) {
+                    Ok(h) => h,
+                    Err(_) => return false,
+                };
+            let init: IInitializeWithFile = match handler.cast() {
+                Ok(i) => i,
+                Err(_) => return false,
+            };
+            let hpath = HSTRING::from(path.as_os_str());
+            if init.Initialize(&hpath, 0).is_err() {
+                return false;
+            }
+            let child = match CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("files-rs-office-preview"),
+                WINDOW_STYLE(WS_CHILD.0),
+                0,
+                0,
+                16,
+                16,
+                Some(parent),
+                None,
+                None,
+                None,
+            ) {
                 Ok(h) => h,
                 Err(_) => return false,
             };
-        let init: IInitializeWithFile = match handler.cast() {
-            Ok(i) => i,
-            Err(_) => return false,
-        };
-        let hpath = HSTRING::from(path.as_os_str());
-        // STGM_READ = 0
-        if init.Initialize(&hpath, 0).is_err() {
-            return false;
+            let rect = RECT { left: 0, top: 0, right: 16, bottom: 16 };
+            if handler.SetWindow(child, &rect).is_err() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(child);
+                return false;
+            }
+            if handler.DoPreview().is_err() {
+                let _ = handler.Unload();
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(child);
+                return false;
+            }
+            inner.child = Some(child);
+            inner.handler = Some(handler);
+            inner.path = Some(path.to_path_buf());
+            inner.parent = Some(parent);
+            inner.last_rect = None;
+            true
         }
-        let child = match CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("STATIC"),
-            w!("files-rs-office-preview"),
-            WINDOW_STYLE(WS_CHILD.0),
-            0,
-            0,
-            16,
-            16,
-            Some(parent),
-            None,
-            None,
-            None,
-        ) {
-            Ok(h) => h,
-            Err(_) => return false,
-        };
-        let rect = RECT { left: 0, top: 0, right: 16, bottom: 16 };
-        if handler.SetWindow(child, &rect).is_err() {
-            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(child);
-            return false;
-        }
-        if handler.DoPreview().is_err() {
-            let _ = handler.Unload();
-            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(child);
-            return false;
-        }
-        let _ = HINSTANCE;
-        let _ = HWND;
-        inner.child = Some(child);
-        inner.handler = Some(handler);
-        inner.path = Some(path.to_path_buf());
-        inner.parent = Some(parent);
-        inner.last_rect = None;
-        true
     }
 
     #[cfg(windows)]
@@ -361,6 +371,7 @@ impl OfficePreviewHost {
     }
 }
 
+#[cfg(windows)]
 fn parse_guid(s: &str) -> Option<GUID> {
     let hex: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
     if hex.len() != 32 {

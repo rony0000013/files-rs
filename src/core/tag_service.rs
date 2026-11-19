@@ -86,6 +86,9 @@ impl TagService {
     }
 
     pub fn rename_tag(&self, old_tag: &str, new_tag: &str) -> anyhow::Result<()> {
+        if old_tag == new_tag {
+            return Ok(());
+        }
         let conn = self.db.get_conn();
         let conn = conn
             .lock()
@@ -94,6 +97,7 @@ impl TagService {
             "UPDATE OR IGNORE file_tags SET tag = ?2 WHERE tag = ?1",
             params![old_tag, new_tag],
         )?;
+        conn.execute("DELETE FROM file_tags WHERE tag = ?1", params![old_tag])?;
         Ok(())
     }
 
@@ -222,11 +226,9 @@ mod tests {
         assert!(tags_c.contains(&"work".to_string()));
 
         // Simulate All state: all selected files have the tag
-        let selected_tags = vec![
-            (0, tags_a.clone()),
+        let selected_tags = [(0, tags_a.clone()),
             (1, tags_b.clone()),
-            (2, tags_c.clone()),
-        ];
+            (2, tags_c.clone())];
         let total = selected_tags.len();
         let tagged_count = selected_tags
             .iter()
@@ -254,7 +256,7 @@ mod tests {
         assert!(tags_c.contains(&"urgent".to_string()));
 
         // Simulate Some state: only some selected files have the tag
-        let selected_tags = vec![(0, tags_a), (1, tags_b), (2, tags_c)];
+        let selected_tags = [(0, tags_a), (1, tags_b), (2, tags_c)];
         let total = selected_tags.len();
         let tagged_count = selected_tags
             .iter()
@@ -280,7 +282,7 @@ mod tests {
         let tags_c = service.get_tags("/path/c.txt").unwrap();
 
         // None of the selected files should have "archive"
-        let selected_tags = vec![(0, tags_a), (1, tags_b), (2, tags_c)];
+        let selected_tags = [(0, tags_a), (1, tags_b), (2, tags_c)];
         let tagged_count = selected_tags
             .iter()
             .filter(|(_, tags)| tags.contains(&"archive".to_string()))

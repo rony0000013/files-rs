@@ -74,6 +74,8 @@ pub struct SessionService {
     session_path: PathBuf,
     /// In-memory session info
     info: SessionInfo,
+    /// Whether the previously persisted session ended uncleanly (before this session started).
+    previous_crashed: bool,
 }
 
 impl SessionService {
@@ -82,8 +84,10 @@ impl SessionService {
         let mut s = Self {
             session_path,
             info: SessionInfo::default(),
+            previous_crashed: false,
         };
         s.info = s.load_or_default();
+        s.previous_crashed = s.info.start_time > 0 && !s.info.clean_shutdown;
         s
     }
 
@@ -119,7 +123,11 @@ impl SessionService {
     /// Start a new session. Sets the running flag and records start time.
     pub fn start_session(&mut self) {
         let last_path = std::mem::take(&mut self.info.last_path);
-        let crash_count = self.info.crash_count;
+        let crash_count = if self.previous_crashed {
+            self.info.crash_count.saturating_add(1)
+        } else {
+            self.info.crash_count
+        };
         let window_size = self.info.window_size;
         let window_position = self.info.window_position;
         let window_maximized = self.info.window_maximized;
@@ -132,6 +140,7 @@ impl SessionService {
             window_position,
             window_maximized,
         };
+        self.previous_crashed = false;
         self.save();
     }
 
@@ -139,24 +148,20 @@ impl SessionService {
     pub fn end_session(&mut self) {
         self.info.clean_shutdown = true;
         self.info.crash_count = 0;
+        self.previous_crashed = false;
         self.save();
     }
 
     /// Detect if the previous session crashed.
-    /// Returns true if the last session did not end cleanly.
+    /// Returns true if the last persisted session did not end cleanly.
     pub fn detect_crash(&self) -> bool {
-        // If the running flag is still set from last session, it crashed
-        if self.info.start_time > 0 && !self.info.clean_shutdown {
-            // Increment crash count (but don't save — that happens on start_session)
-            return true;
-        }
-        false
+        self.previous_crashed
     }
 
     /// Get the number of consecutive crashes.
     pub fn crash_count(&self) -> u32 {
-        if self.detect_crash() {
-            self.info.crash_count + 1
+        if self.previous_crashed {
+            self.info.crash_count.saturating_add(1)
         } else {
             self.info.crash_count
         }
@@ -213,12 +218,11 @@ impl SessionService {
 
     /// Persist the current session info to disk.
     pub fn save(&self) {
-        if let Some(parent) = self.session_path.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
+        if let Some(parent) = self.session_path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent) {
                 tracing::error!("Failed to create session directory: {}", e);
                 return;
             }
-        }
         match serde_json::to_string_pretty(&self.info) {
             Ok(json) => {
                 if let Err(e) = std::fs::write(&self.session_path, json) {

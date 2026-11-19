@@ -33,6 +33,9 @@ function Copy-StageFile {
     try {
         Copy-Item -Path $Source -Destination $Dest -Force -ErrorAction Stop
     } catch {
+        if (-not (Test-Path $Dest)) {
+            throw
+        }
         # Destination is likely in use by a running Files instance: rename the running image aside
         # (Windows allows renaming a mapped executable/DLL) and place the new binary at $Dest.
         $oldPath = "$Dest.old.$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
@@ -47,7 +50,12 @@ $mutex = [System.Threading.Mutex]::new($false, "Local\FilesRsAutoUpdate", [ref]$
 $acquired = $false
 
 try {
-    $acquired = $mutex.WaitOne([TimeSpan]::FromMinutes(15))
+    try {
+        $acquired = $mutex.WaitOne([TimeSpan]::FromMinutes(15))
+    } catch [System.Threading.AbandonedMutexException] {
+        Write-Log "Recovered abandoned update mutex from a previous interrupted run."
+        $acquired = $true
+    }
     if (-not $acquired) {
         Write-Log "Timed out waiting for concurrent update lock."
         exit 1

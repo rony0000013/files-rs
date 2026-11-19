@@ -1,7 +1,6 @@
 //! BitLocker Drive Encryption Service
 //! Detects locked BitLocker-protected drives and provides unlock functionality.
 
-use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -55,12 +54,12 @@ impl BitLockerService {
     /// Get BitLocker protection status for a drive
     #[cfg(windows)]
     pub fn get_drive_status(drive_letter: char) -> Result<BitLockerDriveInfo> {
-        use std::os::windows::ffi::OsStrExt;
+        
         use winreg::enums::*;
         use winreg::RegKey;
 
         let drive_str = format!("{}:\\", drive_letter);
-        let wide_drive: Vec<u16> = drive_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let _wide_drive: Vec<u16> = drive_str.encode_utf16().chain(std::iter::once(0)).collect();
 
         // Get volume info via Windows API
         let (total_bytes, free_bytes) = Self::get_drive_space(&drive_str);
@@ -96,11 +95,10 @@ impl BitLockerService {
             }
 
             // Check if drive is locked (FVEK not available = locked)
-            if let Ok(locked) = bitlocker_key.get_value::<u32, _>("LockedVolume") {
-                if locked == 1 {
+            if let Ok(locked) = bitlocker_key.get_value::<u32, _>("LockedVolume")
+                && locked == 1 {
                     status.status = BitLockerStatus::Locked;
                 }
-            }
         }
 
         Ok(status)
@@ -122,7 +120,7 @@ impl BitLockerService {
     /// Get volume label for a drive
     #[cfg(windows)]
     fn get_volume_label(drive_letter: char) -> String {
-        use std::os::windows::ffi::OsStrExt;
+        
         use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
 
         let drive_str = format!("{}:", drive_letter);
@@ -157,7 +155,7 @@ impl BitLockerService {
     /// Get drive space information
     #[cfg(windows)]
     fn get_drive_space(drive_str: &str) -> (u64, u64) {
-        use std::os::windows::ffi::OsStrExt;
+        
         use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
         let wide_drive: Vec<u16> = drive_str.encode_utf16().chain(std::iter::once(0)).collect();
@@ -190,7 +188,7 @@ impl BitLockerService {
     /// Enumerate all BitLocker-protected drives
     #[cfg(windows)]
     pub fn enumerate_protected_drives() -> Result<Vec<BitLockerDriveInfo>> {
-        use std::process::Command;
+        
 
         let mut drives = Vec::new();
 
@@ -309,11 +307,10 @@ impl BitLockerService {
             drive_letter
         );
 
-        if let Ok(bitlocker_key) = hklm.open_subkey(&bitlocker_path) {
-            if let Ok(locked) = bitlocker_key.get_value::<u32, _>("LockedVolume") {
+        if let Ok(bitlocker_key) = hklm.open_subkey(&bitlocker_path)
+            && let Ok(locked) = bitlocker_key.get_value::<u32, _>("LockedVolume") {
                 return Ok(locked == 1);
             }
-        }
 
         Ok(false)
     }
@@ -333,7 +330,7 @@ impl BitLockerService {
         let mut cmd = Command::new("manage-bde");
         cmd.args(["-on", &drive_str]);
 
-        if let Some(pwd) = password {
+        if let Some(_pwd) = password {
             cmd.arg("-password");
             tracing::info!(
                 "BitLocker enable requested for {} with password protection",

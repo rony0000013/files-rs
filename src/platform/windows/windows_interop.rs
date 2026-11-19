@@ -52,7 +52,7 @@ impl ComThread {
             #[cfg(windows)]
             {
                 use windows::Win32::System::Com::{
-                    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+                    CoInitializeEx, COINIT_APARTMENTTHREADED,
                 };
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -90,6 +90,14 @@ impl ComThread {
 pub fn windows_build_number() -> u32 {
     #[cfg(windows)]
     {
+        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        if let Ok(key) = hklm.open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+            && let Ok(build_str) = key.get_value::<String, _>("CurrentBuildNumber")
+                && let Ok(b) = build_str.trim().parse::<u32>()
+                    && b > 0 {
+                        return b;
+                    }
         use windows::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOW};
         unsafe {
             let mut info: OSVERSIONINFOW = std::mem::zeroed();
@@ -120,8 +128,8 @@ pub fn read_accent_color() -> gpui::Rgba {
     {
         use winreg::{enums::HKEY_CURRENT_USER, RegKey};
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        if let Ok(key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\DWM") {
-            if let Ok(abgr) = key.get_value::<u32, _>("AccentColor") {
+        if let Ok(key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\DWM")
+            && let Ok(abgr) = key.get_value::<u32, _>("AccentColor") {
                 // ABGR -> RGBA
                 let r = (abgr & 0xFF) as f32 / 255.0;
                 let g = ((abgr >> 8) & 0xFF) as f32 / 255.0;
@@ -129,7 +137,6 @@ pub fn read_accent_color() -> gpui::Rgba {
                 let a = ((abgr >> 24) & 0xFF) as f32 / 255.0;
                 return gpui::Rgba { r, g, b, a };
             }
-        }
     }
     // Default Windows 11 Blue: #0078D4
     gpui::Rgba {

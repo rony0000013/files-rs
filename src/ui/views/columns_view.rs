@@ -14,7 +14,7 @@ use crate::core::navigation_manager::PaneFocus;
 use crate::core::path_util::FilesPath;
 use crate::storage::storage::FileType;
 use crate::ui::constants::UiConstants;
-use crate::ui::views::helpers::{format_size, format_system_time, get_file_type_icon_and_color};
+use crate::ui::views::helpers::{format_size, get_file_type_icon_and_color};
 use crate::ui::views::main_view::{
     get_extension, FileItems, GroupedItemType, MainView, MainViewState,
 };
@@ -1142,6 +1142,110 @@ impl MainViewState {
             ))
     }
 
+    /// Compute Column 1 sibling directories off the UI thread.
+    pub fn compute_col1_siblings(
+        primary_path: &FilesPath,
+        parent: Option<&FilesPath>,
+        show_dot: bool,
+        show_hidden: bool,
+    ) -> Vec<(String, FilesPath, bool)> {
+        parent
+            .and_then(|p| std::fs::read_dir(p.as_path()).ok())
+            .map(|rd| {
+                let mut dirs: Vec<(String, FilesPath, bool)> = rd
+                    .filter_map(|e| e.ok())
+                    .filter(|e| {
+                        e.file_type()
+                            .map(|t| t.is_dir())
+                            .unwrap_or_else(|_| e.path().is_dir())
+                    })
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let fp = FilesPath::new(e.path());
+                        let is_curr = &fp == primary_path;
+                        if !is_curr && (!show_dot || !show_hidden) && name.starts_with('.') {
+                            return None;
+                        }
+                        Some((name, fp, is_curr))
+                    })
+                    .collect();
+                dirs.sort_by(|a, b| crate::ui::views::helpers::natural_cmp(&a.0, &b.0));
+                dirs
+            })
+            .unwrap_or_else(|| {
+                let curr_name = primary_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| primary_path.to_string_lossy().into_owned());
+                vec![(curr_name, primary_path.clone(), true)]
+            })
+    }
+
+    /// Compute Column 3 child preview entries off the UI thread.
+    pub fn compute_col3_children(
+        sel_folder: Option<&FilesPath>,
+        show_dot: bool,
+        show_hidden: bool,
+    ) -> Vec<(String, FilesPath, bool, u64)> {
+        sel_folder
+            .and_then(|p| std::fs::read_dir(p.as_path()).ok())
+            .map(|rd| {
+                let mut entries: Vec<(String, FilesPath, bool, u64)> = rd
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if (!show_dot || !show_hidden) && name.starts_with('.') {
+                            return None;
+                        }
+                        let path_buf = e.path();
+                        let is_dir = e
+                            .file_type()
+                            .map(|t| t.is_dir())
+                            .unwrap_or_else(|_| path_buf.is_dir());
+                        let fp = FilesPath::new(path_buf);
+                        let sz = if is_dir {
+                            crate::storage::folder_size::peek_cached_size(fp.as_path())
+                                .unwrap_or(0)
+                        } else {
+                            e.metadata().map(|m| m.len()).unwrap_or(0)
+                        };
+                        Some((name, fp, is_dir, sz))
+                    })
+                    .take(150)
+                    .collect();
+                entries.sort_by(|a, b| {
+                    b.2.cmp(&a.2)
+                        .then_with(|| crate::ui::views::helpers::natural_cmp(&a.0, &b.0))
+                });
+                entries
+            })
+            .unwrap_or_default()
+    }
+
+    /// Selected directory path for Column 3 preview, if any.
+    pub fn selected_columns_folder(&self) -> Option<FilesPath> {
+        if self.selected_indices.len() == 1 {
+            self.selected_indices
+                .iter()
+                .next()
+                .and_then(|&i| self.items.get(i))
+                .filter(|it| matches!(it.file_type, FileType::Directory))
+                .map(|it| it.path.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Whether Column 1 or Column 3 caches are out of date for the active directory/selection.
+    pub fn columns_caches_need_refresh(&self) -> bool {
+        if !matches!(self.view_mode, crate::config::config::ViewMode::Columns) {
+            return false;
+        }
+        let parent = self.primary_path.parent();
+        let sel_folder = self.selected_columns_folder();
+        self.col1_siblings_for != parent || self.col3_children_for != sel_folder
+    }
+
     /// Refresh the Miller-column caches (Column 1 siblings, Column 3 child preview).
     pub fn refresh_columns_caches(&mut self) {
         if !matches!(self.view_mode, crate::config::config::ViewMode::Columns) {
@@ -1151,86 +1255,18 @@ impl MainViewState {
         let show_hidden = self.show_hidden_files;
         let parent = self.primary_path.parent();
         if self.col1_siblings_for != parent {
-            let siblings: Vec<(String, FilesPath, bool)> = parent
-                .as_ref()
-                .and_then(|p| std::fs::read_dir(p.as_path()).ok())
-                .map(|rd| {
-                    let mut dirs: Vec<(String, FilesPath, bool)> = rd
-                        .filter_map(|e| e.ok())
-                        .filter(|e| {
-                            e.file_type()
-                                .map(|t| t.is_dir())
-                                .unwrap_or_else(|_| e.path().is_dir())
-                        })
-                        .filter_map(|e| {
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            let fp = FilesPath::new(e.path());
-                            let is_curr = fp == self.primary_path;
-                            if !is_curr && (!show_dot || !show_hidden) && name.starts_with('.') {
-                                return None;
-                            }
-                            Some((name, fp, is_curr))
-                        })
-                        .collect();
-                    dirs.sort_by(|a, b| crate::ui::views::helpers::natural_cmp(&a.0, &b.0));
-                    dirs
-                })
-                .unwrap_or_else(|| {
-                    let curr_name = self
-                        .primary_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| self.primary_path.to_string_lossy().into_owned());
-                    vec![(curr_name, self.primary_path.clone(), true)]
-                });
+            let siblings = Self::compute_col1_siblings(
+                &self.primary_path,
+                parent.as_ref(),
+                show_dot,
+                show_hidden,
+            );
             self.col1_siblings_for = parent;
             self.col1_siblings = siblings;
         }
-        let sel_folder: Option<FilesPath> = if self.selected_indices.len() == 1 {
-            self.selected_indices
-                .iter()
-                .next()
-                .and_then(|&i| self.items.get(i))
-                .filter(|it| matches!(it.file_type, FileType::Directory))
-                .map(|it| it.path.clone())
-        } else {
-            None
-        };
+        let sel_folder = self.selected_columns_folder();
         if self.col3_children_for != sel_folder {
-            let children: Vec<(String, FilesPath, bool, u64)> = sel_folder
-                .as_ref()
-                .and_then(|p| std::fs::read_dir(p.as_path()).ok())
-                .map(|rd| {
-                    let mut entries: Vec<(String, FilesPath, bool, u64)> = rd
-                        .filter_map(|e| e.ok())
-                        .filter_map(|e| {
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            if (!show_dot || !show_hidden) && name.starts_with('.') {
-                                return None;
-                            }
-                            let path_buf = e.path();
-                            let is_dir = e
-                                .file_type()
-                                .map(|t| t.is_dir())
-                                .unwrap_or_else(|_| path_buf.is_dir());
-                            let fp = FilesPath::new(path_buf);
-                            let sz = if is_dir {
-                                crate::storage::folder_size::peek_cached_size(fp.as_path())
-                                    .unwrap_or(0)
-                            } else {
-                                e.metadata().map(|m| m.len()).unwrap_or(0)
-                            };
-                            Some((name, fp, is_dir, sz))
-                        })
-                        .take(150)
-                        .collect();
-                    entries.sort_by(|a, b| {
-                        b.2.cmp(&a.2)
-                            .then_with(|| crate::ui::views::helpers::natural_cmp(&a.0, &b.0))
-                    });
-                    entries
-                })
-                .unwrap_or_default();
+            let children = Self::compute_col3_children(sel_folder.as_ref(), show_dot, show_hidden);
             self.col3_children_for = sel_folder;
             self.col3_children = children;
         }
@@ -1243,8 +1279,8 @@ impl MainViewState {
         view: Entity<crate::app::AppWindow>,
         pane_focus: PaneFocus,
         scroll_handle: UniformListScrollHandle,
-        r_h: f32,
-        i_size: f32,
+        _r_h: f32,
+        _i_size: f32,
         t_size: f32,
         line_h: f32,
         header_h: f32,

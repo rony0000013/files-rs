@@ -7,7 +7,7 @@ use crate::core::action_registry::{ActionKind, ActionRegistry};
 use crate::core::path_util::FilesPath;
 use crate::domain::metadata::FileItem;
 use crate::domain::search::{
-    compute_path_completions, expand_path_input, score_fuzzy_or_prefix, SearchOptions,
+    compute_path_completions, score_fuzzy_or_prefix, SearchOptions,
     SearchService,
 };
 use crate::storage::storage::FileType;
@@ -545,14 +545,13 @@ impl NavigationBarState {
 
     /// Accept the FilePilot-style inline predictive ghost completion.
     pub fn accept_ghost_prediction(&mut self) -> bool {
-        if let Some(ghost) = self.ghost_prediction.take() {
-            if !ghost.is_empty() {
+        if let Some(ghost) = self.ghost_prediction.take()
+            && !ghost.is_empty() {
                 let mut current = self.active_text().to_string();
                 current.push_str(&ghost);
                 self.set_active_text(current, false);
                 return true;
             }
-        }
         false
     }
 
@@ -646,11 +645,10 @@ impl NavigationBarState {
         self.siblings.clear();
         if let Ok(entries) = std::fs::read_dir(parent_path.as_path()) {
             for entry in entries.filter_map(|e| e.ok()) {
-                if let Ok(metadata) = entry.metadata() {
-                    if metadata.is_dir() {
+                if let Ok(metadata) = entry.metadata()
+                    && metadata.is_dir() {
                         self.siblings.push(FilesPath::from(entry.path()));
                     }
-                }
             }
         }
         self.siblings.sort_by(|a, b| {
@@ -906,7 +904,7 @@ impl NavigationBarState {
                         }
                     }
 
-                    scored_items.sort_by(|a, b| b.score.cmp(&a.score));
+                    scored_items.sort_by_key(|a| std::cmp::Reverse(a.score));
                     for item_sug in scored_items.into_iter().take(9) {
                         self.suggestions.push(item_sug);
                     }
@@ -996,9 +994,9 @@ impl NavigationBarState {
                         .then_with(|| a.label.cmp(&b.label))
                 });
 
-                if !query_lower.is_empty() && !self.selection_all {
-                    if let Some(first) = cmd_candidates.first() {
-                        if first.label.to_lowercase().starts_with(&query_lower)
+                if !query_lower.is_empty() && !self.selection_all
+                    && let Some(first) = cmd_candidates.first()
+                        && first.label.to_lowercase().starts_with(&query_lower)
                             && self.cursor_pos >= self.command_query.chars().count()
                         {
                             let q_chars = raw_q.chars().count();
@@ -1007,8 +1005,6 @@ impl NavigationBarState {
                                 self.ghost_prediction = Some(suffix);
                             }
                         }
-                    }
-                }
 
                 cmd_candidates.truncate(14);
                 self.suggestions = cmd_candidates;
@@ -1044,12 +1040,11 @@ impl NavigationBarState {
         self.breadcrumb_dropdown_is_root = false;
         if let Ok(entries) = std::fs::read_dir(parent_path.as_path()) {
             for entry in entries.filter_map(|e| e.ok()) {
-                if let Ok(metadata) = entry.metadata() {
-                    if metadata.is_dir() {
+                if let Ok(metadata) = entry.metadata()
+                    && metadata.is_dir() {
                         self.breadcrumb_dropdown_siblings
                             .push(FilesPath::from(entry.path()));
                     }
-                }
             }
         }
         self.breadcrumb_dropdown_siblings.sort_by(|a, b| {
@@ -1215,6 +1210,7 @@ impl<T: Styled + Sized> OverflowVisibleExt for T {}
 pub struct NavigationBarView;
 
 impl NavigationBarView {
+    #[allow(dead_code)]
     fn render_nav_btn(
         icon: &'static str,
         enabled: bool,
@@ -1348,8 +1344,8 @@ impl NavigationBarView {
                 .child(icon),
         );
 
-        if keytips_visible {
-            if let Some(kt) = keytip {
+        if keytips_visible
+            && let Some(kt) = keytip {
                 elem = elem.child(
                     div()
                         .absolute()
@@ -1377,7 +1373,6 @@ impl NavigationBarView {
                         ),
                 );
             }
-        }
 
         elem
     }
@@ -1539,9 +1534,8 @@ impl NavigationBarView {
 
         if text_input.selection_range().is_none()
             && text_input.cursor >= text_input.len_chars()
-        {
-            if let Some(ghost) = ghost_prediction {
-                if !ghost.is_empty() {
+            && let Some(ghost) = ghost_prediction
+                && !ghost.is_empty() {
                     row = row
                         .child(
                             div()
@@ -1564,8 +1558,6 @@ impl NavigationBarView {
                                 .child("Tab ⇥"),
                         );
                 }
-            }
-        }
 
         row
     }
@@ -2464,7 +2456,7 @@ impl NavigationBarView {
                         move |_, _, cx| {
                             v_back.update(cx, |this, cx| {
                                 this.dismiss_omnibar(cx);
-                                let _ = this.navigate_back(cx);
+                                this.navigate_back(cx);
                             });
                         },
                         Some(Box::new(move |ev, _, cx| {
@@ -2488,7 +2480,7 @@ impl NavigationBarView {
                         move |_, _, cx| {
                             v_forward.update(cx, |this, cx| {
                                 this.dismiss_omnibar(cx);
-                                let _ = this.navigate_forward(cx);
+                                this.navigate_forward(cx);
                             });
                         },
                         Some(Box::new(move |ev, _, cx| {
@@ -2512,7 +2504,7 @@ impl NavigationBarView {
                         move |_, _, cx| {
                             v_up.update(cx, |this, cx| {
                                 this.dismiss_omnibar(cx);
-                                let _ = this.navigate_up(cx);
+                                this.navigate_up(cx);
                             });
                         },
                         None,
@@ -2530,7 +2522,7 @@ impl NavigationBarView {
                         move |_, _, cx| {
                             v_refresh.update(cx, |this, cx| {
                                 this.dismiss_omnibar(cx);
-                                let _ = this.refresh(cx);
+                                this.refresh(cx);
                             });
                         },
                         None,
@@ -2684,12 +2676,11 @@ fn render_highlighted_text(
     let mut runs: Vec<(bool, String)> = Vec::new();
     for (i, ch) in chars.into_iter().enumerate() {
         let is_m = idx_set.contains(&i);
-        if let Some(last) = runs.last_mut() {
-            if last.0 == is_m {
+        if let Some(last) = runs.last_mut()
+            && last.0 == is_m {
                 last.1.push(ch);
                 continue;
             }
-        }
         let mut s = String::new();
         s.push(ch);
         runs.push((is_m, s));
@@ -2935,8 +2926,8 @@ pub fn build_suggestions_dropdown(
             );
         }
 
-        if let SuggestionKind::SearchHistory { ref query } = kind {
-            if state.search_query.trim().is_empty() {
+        if let SuggestionKind::SearchHistory { ref query } = kind
+            && state.search_query.trim().is_empty() {
                 let q_del = query.clone();
                 right_cluster = right_cluster.child(
                     div()
@@ -2965,7 +2956,6 @@ pub fn build_suggestions_dropdown(
                         ),
                 );
             }
-        }
 
         row.child(
             div()
@@ -3033,16 +3023,13 @@ pub fn fuzzy_match_indices(name: &str, filter: &str) -> Option<Vec<usize>> {
     let mut match_indices = Vec::new();
     let mut name_idx = 0;
     for &filter_char in &filter_lower {
-        match name_lower[name_idx..]
-            .iter()
-            .position(|&c| c == filter_char)
         {
-            Some(offset) => {
-                let char_idx = name_idx + offset;
-                match_indices.push(char_idx);
-                name_idx = char_idx + 1;
-            }
-            None => return None,
+            let offset = name_lower[name_idx..]
+            .iter()
+            .position(|&c| c == filter_char)?;
+            let char_idx = name_idx + offset;
+            match_indices.push(char_idx);
+            name_idx = char_idx + 1;
         }
     }
     Some(match_indices)

@@ -204,7 +204,7 @@ impl BackgroundWarmupService {
     }
 
     /// Calculates priority score for a path (higher = more important to warm up).
-    pub fn calculate_priority(&self, path: &PathBuf, access_count: u32) -> WarmupPriority {
+    pub fn calculate_priority(&self, path: &std::path::Path, access_count: u32) -> WarmupPriority {
         let extension_priority = if let Some(ext) = path.extension() {
             match ext.to_string_lossy().as_ref() {
                 "exe" | "msi" | "dll" => WarmupPriority::High,
@@ -310,11 +310,9 @@ impl WarmupCache {
             .iter()
             .min_by_key(|e| e.1.accessed_at)
             .map(|(k, v)| (k.clone(), v.size))
-        {
-            if let Some(entry) = self.entries.remove(&oldest.0) {
+            && let Some(entry) = self.entries.remove(&oldest.0) {
                 self.current_size -= entry.size;
             }
-        }
     }
 
     /// Clears the cache.
@@ -543,13 +541,11 @@ mod tests {
 
     #[test]
     fn test_warmup_status_variants() {
-        let statuses = vec![
-            WarmupStatus::Pending,
+        let statuses = [WarmupStatus::Pending,
             WarmupStatus::InProgress,
             WarmupStatus::Completed,
             WarmupStatus::Failed,
-            WarmupStatus::Cancelled,
-        ];
+            WarmupStatus::Cancelled];
         assert_eq!(statuses.len(), 5);
     }
 }

@@ -1,12 +1,7 @@
 use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
-use std::path::PathBuf;
 
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
 
-#[cfg(windows)]
-use windows::core::PCWSTR;
 
 /// Shell Preview Service
 /// Provides file previews for Office docs, PDF, images, etc.
@@ -252,21 +247,20 @@ impl ShellPreviewService {
         let mut file =
             File::open(path.as_path()).map_err(|e| anyhow!("Failed to open image: {}", e))?;
 
-        // Read first 32 bytes to get image dimensions (BMP height is at bytes 22-25)
         let mut header = [0u8; 32];
-        file.read(&mut header)
+        let n = file
+            .read(&mut header)
             .map_err(|e| anyhow!("Failed to read image header: {}", e))?;
 
         // Check for PNG
-        if &header[0..8] == b"\x89PNG\r\n\x1a\n" {
+        if n >= 24 && &header[0..8] == b"\x89PNG\r\n\x1a\n" {
             let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
             let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
             return Ok((width, height));
         }
 
         // Check for JPEG
-        if header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF {
-            // JPEG - scan for SOF0/SOF2 marker to extract real dimensions
+        if n >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF {
             let mut pos: u64 = 2;
             file.seek(SeekFrom::Start(pos)).ok();
             loop {
@@ -279,47 +273,47 @@ impl ShellPreviewService {
                 }
                 let m = marker[1];
                 match m {
-                    // SOF0 (baseline) or SOF2 (progressive)
+                    // SOF0 (baseline) or SOF2 (progressive): length[2], precision[1], height[2], width[2]
                     0xC0 | 0xC2 => {
                         let mut sof = [0u8; 7];
                         if file.read_exact(&mut sof).is_err() {
                             break;
                         }
-                        let height = u16::from_be_bytes([sof[1], sof[2]]) as u32;
-                        let width = u16::from_be_bytes([sof[3], sof[4]]) as u32;
+                        let height = u16::from_be_bytes([sof[3], sof[4]]) as u32;
+                        let width = u16::from_be_bytes([sof[5], sof[6]]) as u32;
                         return Ok((width, height));
                     }
-                    // Skip markers that have a length field
                     0xD0..=0xD9 | 0x01 => {}
                     _ => {
-                        // Read 2-byte length and skip payload
                         let mut len_bytes = [0u8; 2];
                         if file.read_exact(&mut len_bytes).is_err() {
                             break;
                         }
                         let seg_len = u16::from_be_bytes(len_bytes) as i64;
-                        if file.seek(SeekFrom::Current(seg_len - 2)).is_err() {
+                        if seg_len < 2 || file.seek(SeekFrom::Current(seg_len - 2)).is_err() {
                             break;
                         }
                     }
                 }
-                pos = file.stream_position().unwrap_or(0);
+                let next_pos = file.stream_position().unwrap_or(0);
+                if next_pos <= pos {
+                    break;
+                }
+                pos = next_pos;
             }
-            // Fallback: JPEG dimensions not found
             return Err(anyhow!("Could not find SOF marker in JPEG"));
         }
 
         // Check for BMP
-        if &header[0..2] == b"BM" {
-            if header.len() >= 26 {
-                let width = u32::from_le_bytes([header[18], header[19], header[20], header[21]]);
-                let height = u32::from_le_bytes([header[22], header[23], header[24], header[25]]);
-                return Ok((width, height));
-            }
+        if n >= 26 && &header[0..2] == b"BM" {
+            let width = u32::from_le_bytes([header[18], header[19], header[20], header[21]]);
+            let height =
+                i32::from_le_bytes([header[22], header[23], header[24], header[25]]).unsigned_abs();
+            return Ok((width, height));
         }
 
         // Check for GIF
-        if &header[0..6] == b"GIF89a" || &header[0..6] == b"GIF87a" {
+        if n >= 10 && (&header[0..6] == b"GIF89a" || &header[0..6] == b"GIF87a") {
             let width = u16::from_le_bytes([header[6], header[7]]) as u32;
             let height = u16::from_le_bytes([header[8], header[9]]) as u32;
             return Ok((width, height));

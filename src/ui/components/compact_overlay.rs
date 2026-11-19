@@ -57,6 +57,7 @@ impl Default for CompactOverlayConfig {
 
 /// State for managing compact overlay mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Default)]
 pub struct CompactOverlayState {
     /// Whether compact overlay mode is currently active.
     pub is_active: bool,
@@ -66,15 +67,6 @@ pub struct CompactOverlayState {
     pub user_dismissed: bool,
 }
 
-impl Default for CompactOverlayState {
-    fn default() -> Self {
-        Self {
-            is_active: false,
-            previous_mode: None,
-            user_dismissed: false,
-        }
-    }
-}
 
 impl CompactOverlayState {
     /// Creates a new compact overlay state.
@@ -179,8 +171,8 @@ impl CompactOverlayService {
 
     /// Calculates appropriate size based on screen dimensions.
     pub fn calculate_auto_size(&self, screen_width: f64, screen_height: f64) -> (f64, f64) {
-        let width = (screen_width * 0.25).min(400.0).max(200.0);
-        let height = (screen_height * 0.2).min(300.0).max(150.0);
+        let width = (screen_width * 0.25).clamp(200.0, 400.0);
+        let height = (screen_height * 0.2).clamp(150.0, 300.0);
         (width, height)
     }
 
@@ -194,18 +186,15 @@ impl CompactOverlayService {
 
 /// Position for compact overlay on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 pub enum CompactOverlayPosition {
     TopLeft,
     TopRight,
     BottomLeft,
+    #[default]
     BottomRight,
 }
 
-impl Default for CompactOverlayPosition {
-    fn default() -> Self {
-        Self::BottomRight
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -311,12 +300,10 @@ mod tests {
 
     #[test]
     fn test_window_mode_variants() {
-        let modes = vec![
-            WindowMode::Normal,
+        let modes = [WindowMode::Normal,
             WindowMode::CompactOverlay,
             WindowMode::Fullscreen,
-            WindowMode::Maximized,
-        ];
+            WindowMode::Maximized];
         assert_eq!(modes.len(), 4);
     }
 
@@ -328,12 +315,10 @@ mod tests {
 
     #[test]
     fn test_compact_overlay_position_variants() {
-        let positions = vec![
-            CompactOverlayPosition::TopLeft,
+        let positions = [CompactOverlayPosition::TopLeft,
             CompactOverlayPosition::TopRight,
             CompactOverlayPosition::BottomLeft,
-            CompactOverlayPosition::BottomRight,
-        ];
+            CompactOverlayPosition::BottomRight];
         assert_eq!(positions.len(), 4);
     }
 
@@ -345,8 +330,7 @@ mod tests {
 
     #[test]
     fn test_compact_overlay_service_new() {
-        let service = CompactOverlayService::new();
-        drop(service);
+        let _service = CompactOverlayService::new();
     }
 
     #[test]
@@ -396,8 +380,8 @@ mod tests {
     fn test_compact_overlay_service_calculate_auto_size() {
         let service = CompactOverlayService::new();
         let (width, height) = service.calculate_auto_size(1920.0, 1080.0);
-        assert!(width >= 200.0 && width <= 400.0);
-        assert!(height >= 150.0 && height <= 300.0);
+        assert!((200.0..=400.0).contains(&width));
+        assert!((150.0..=300.0).contains(&height));
     }
 
     #[test]

@@ -69,8 +69,8 @@ impl crate::ui::components::dialogs::DialogsView {
                 .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
                 .child(title.to_string()),
         );
-        if let Some(desc) = description {
-            if !desc.is_empty() {
+        if let Some(desc) = description
+            && !desc.is_empty() {
                 text_col = text_col.child(
                     div()
                         .text_size(px(11.5))
@@ -78,7 +78,6 @@ impl crate::ui::components::dialogs::DialogsView {
                         .child(desc.to_string()),
                 );
             }
-        }
         left = left.child(text_col);
 
         div()
@@ -131,8 +130,8 @@ impl crate::ui::components::dialogs::DialogsView {
                 .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
                 .child(title.to_string()),
         );
-        if let Some(desc) = description {
-            if !desc.is_empty() {
+        if let Some(desc) = description
+            && !desc.is_empty() {
                 text_col = text_col.child(
                     div()
                         .text_size(px(11.5))
@@ -140,7 +139,6 @@ impl crate::ui::components::dialogs::DialogsView {
                         .child(desc.to_string()),
                 );
             }
-        }
 
         div()
             .w_full()
@@ -213,8 +211,8 @@ impl crate::ui::components::dialogs::DialogsView {
                 .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
                 .child(title.to_string()),
         );
-        if let Some(desc) = description {
-            if !desc.is_empty() {
+        if let Some(desc) = description
+            && !desc.is_empty() {
                 text_col = text_col.child(
                     div()
                         .text_size(px(11.5))
@@ -222,7 +220,6 @@ impl crate::ui::components::dialogs::DialogsView {
                         .child(desc.to_string()),
                 );
             }
-        }
         left = left.child(text_col);
 
         let mut right = div().flex().flex_row().items_center().gap(px(12.0)).flex_shrink_0();
@@ -4792,8 +4789,11 @@ impl crate::ui::components::dialogs::DialogsView {
 
 fn parse_hex_rgb(hex: &str) -> u32 {
     let clean = hex.trim_start_matches('#');
-    if clean.len() >= 6 {
-        u32::from_str_radix(&clean[0..6], 16).unwrap_or(0x0078D4)
+    if clean.is_ascii() {
+        clean
+            .get(0..6)
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .unwrap_or(0x0078D4)
     } else {
         0x0078D4
     }

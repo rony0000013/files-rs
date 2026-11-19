@@ -10,25 +10,68 @@ impl FolderFlattenService {
     }
 
     fn flatten_recursive(folder: &std::path::Path) -> Result<()> {
-        let entries = fs::read_dir(folder)?;
+        Self::flatten_into_root(folder, folder)
+    }
+
+    fn flatten_into_root(root: &std::path::Path, dir: &std::path::Path) -> Result<()> {
+        let entries = fs::read_dir(dir)?;
         for entry in entries {
             let entry = entry?;
+            let ft = entry.file_type()?;
             let path = entry.path();
-            if path.is_dir() {
-                // Recursively flatten nested directories first
-                Self::flatten_recursive(&path)?;
-
-                // Now move all contents from this subdirectory to parent
-                let sub_entries = fs::read_dir(&path)?;
-                for sub_entry in sub_entries {
-                    let sub_entry = sub_entry?;
-                    let dest = folder.join(sub_entry.file_name());
-                    fs::rename(sub_entry.path(), dest)?;
-                }
-                fs::remove_dir(path)?;
+            if ft.is_dir() {
+                Self::flatten_into_root(root, &path)?;
+                let _ = fs::remove_dir(&path);
+            } else if dir != root {
+                let dest = Self::unique_dest(root, &entry.file_name(), None);
+                fs::rename(&path, dest)?;
             }
         }
         Ok(())
+    }
+
+    fn unique_dest(
+        root: &std::path::Path,
+        file_name: &std::ffi::OsStr,
+        suffix: Option<&str>,
+    ) -> std::path::PathBuf {
+        let initial = root.join(file_name);
+        if initial.symlink_metadata().is_err() {
+            return initial;
+        }
+        let name = file_name.to_string_lossy();
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s.to_string(), Some(e.to_string())),
+            _ => (name.to_string(), None),
+        };
+        if let Some(sfx) = suffix {
+            let with_sfx = match &ext {
+                Some(e) => root.join(format!("{}_{}.{}", stem, sfx, e)),
+                None => root.join(format!("{}_{}", stem, sfx)),
+            };
+            if with_sfx.symlink_metadata().is_err() {
+                return with_sfx;
+            }
+            for i in 2usize..=100_000 {
+                let candidate = match &ext {
+                    Some(e) => root.join(format!("{}_{}_{}.{}", stem, sfx, i, e)),
+                    None => root.join(format!("{}_{}_{}", stem, sfx, i)),
+                };
+                if candidate.symlink_metadata().is_err() {
+                    return candidate;
+                }
+            }
+        }
+        for i in 1usize..=100_000 {
+            let candidate = match &ext {
+                Some(e) => root.join(format!("{} ({}).{}", stem, i, e)),
+                None => root.join(format!("{} ({})", stem, i)),
+            };
+            if candidate.symlink_metadata().is_err() {
+                return candidate;
+            }
+        }
+        initial
     }
 
     /// Flatten with conflict resolution - adds suffix if file exists
@@ -37,67 +80,69 @@ impl FolderFlattenService {
         suffix: &str,
     ) -> Result<Vec<(String, String)>> {
         let mut moved = Vec::new();
-        let entries = fs::read_dir(folder.as_path())?;
+        Self::flatten_conflicts_recursive(folder.as_path(), folder.as_path(), suffix, &mut moved)?;
+        Ok(moved)
+    }
 
+    fn flatten_conflicts_recursive(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        suffix: &str,
+        moved: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        let entries = fs::read_dir(dir)?;
         for entry in entries {
             let entry = entry?;
+            let ft = entry.file_type()?;
             let path = entry.path();
-            if path.is_dir() {
-                let sub_entries = fs::read_dir(&path)?;
-                for sub_entry in sub_entries {
-                    let sub_entry = sub_entry?;
-                    let file_name = sub_entry.file_name();
-                    let mut dest = folder.as_path().join(&file_name);
-
-                    // Handle conflicts
-                    if dest.exists() {
-                        let stem = file_name
-                            .to_string_lossy()
-                            .rsplit_once('.')
-                            .map(|(s, e)| format!("{}_{}.{}", s, suffix, e))
-                            .unwrap_or_else(|| {
-                                format!("{}_{}", file_name.to_string_lossy(), suffix)
-                            });
-                        dest = folder.as_path().join(&stem);
-                    }
-
-                    let old_name = file_name.to_string_lossy().to_string();
-                    let new_name = dest
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| old_name.clone());
-
-                    fs::rename(sub_entry.path(), &dest)?;
-                    moved.push((old_name, new_name));
-                }
-                fs::remove_dir(path)?;
+            if ft.is_dir() {
+                Self::flatten_conflicts_recursive(root, &path, suffix, moved)?;
+                let _ = fs::remove_dir(&path);
+            } else if dir != root {
+                let file_name = entry.file_name();
+                let dest = Self::unique_dest(root, &file_name, Some(suffix));
+                let old_name = file_name.to_string_lossy().to_string();
+                let new_name = dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| old_name.clone());
+                fs::rename(&path, &dest)?;
+                moved.push((old_name, new_name));
             }
         }
-        Ok(moved)
+        Ok(())
     }
 
     /// Preview what would be flattened (dry run)
     pub fn preview_flatten(folder: &FilesPath) -> Result<Vec<(String, String)>> {
         let mut results = Vec::new();
-        let entries = fs::read_dir(folder.as_path())?;
+        Self::preview_flatten_recursive(folder.as_path(), folder.as_path(), &mut results)?;
+        Ok(results)
+    }
 
+    fn preview_flatten_recursive(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        results: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        let entries = fs::read_dir(dir)?;
         for entry in entries {
             let entry = entry?;
+            let ft = entry.file_type()?;
             let path = entry.path();
-            if path.is_dir() {
-                let dir_name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let sub_entries = fs::read_dir(&path)?;
-                for sub_entry in sub_entries {
-                    let sub_entry = sub_entry?;
-                    let file_name = sub_entry.file_name().to_string_lossy().to_string();
-                    results.push((dir_name.clone(), file_name));
-                }
+            if ft.is_dir() {
+                Self::preview_flatten_recursive(root, &path, results)?;
+            } else if dir != root {
+                let rel_parent = dir
+                    .strip_prefix(root)
+                    .unwrap_or(dir)
+                    .to_string_lossy()
+                    .to_string();
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                results.push((rel_parent, file_name));
             }
         }
-        Ok(results)
+        Ok(())
     }
 }
 

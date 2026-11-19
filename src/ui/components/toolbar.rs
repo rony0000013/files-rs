@@ -140,11 +140,10 @@ fn keytip_badge_overlay(key: &str) -> Div {
 }
 
 fn maybe_attach_keytip<T: ParentElement>(el: T, keytip: ToolbarKeyTip) -> T {
-    if keytip.visible {
-        if let Some(key) = keytip.key {
+    if keytip.visible
+        && let Some(key) = keytip.key {
             return el.child(keytip_badge_overlay(key));
         }
-    }
     el
 }
 
@@ -203,8 +202,8 @@ impl ToolbarView {
             )
             .is_some();
         let mut selected_is_image = false;
-        if let Some(&first_idx) = mv.selected_indices.iter().next() {
-            if let Some(item) = mv.items.get(first_idx) {
+        if let Some(&first_idx) = mv.selected_indices.iter().next()
+            && let Some(item) = mv.items.get(first_idx) {
                 if crate::storage::archive_service::ArchiveService::is_supported_archive(
                     item.path.as_path(),
                 ) {
@@ -220,7 +219,6 @@ impl ToolbarView {
                 selected_is_image =
                     matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "tiff");
             }
-        }
 
         Self::build_card(
             &mv.view_mode,
@@ -1485,7 +1483,7 @@ impl ToolbarView {
                 Some(shortcut),
                 active,
                 move |_, _, cx| {
-                    let mode_clone = m.clone();
+                    let mode_clone = m;
                     v.update(cx, |this, cx| {
                         this.close_toolbar_flyout(cx);
                         this.set_view_mode(mode_clone, cx);

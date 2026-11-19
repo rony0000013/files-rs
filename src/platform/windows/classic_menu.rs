@@ -45,7 +45,6 @@ pub fn enumerate_classic_labels(paths: &[PathBuf], dir: &Path) -> Vec<ClassicMen
     enumerate_with_icons(paths, dir, false)
 }
 
-#[allow(clippy::unused_variables)]
 fn enumerate_with_icons(paths: &[PathBuf], dir: &Path, load_icons: bool) -> Vec<ClassicMenuEntry> {
     #[cfg(windows)]
     {
@@ -84,13 +83,20 @@ fn with_sta<T>(f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     use windows::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
     unsafe {
-        // No awaits may happen between init/uninit: the whole closure runs
-        // on this one thread, so STA affinity holds.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        let result = f();
-        CoUninitialize();
-        result
+        // Only balance CoUninitialize when CoInitializeEx succeeded (S_OK/S_FALSE),
+        // never when RPC_E_CHANGED_MODE returns on an MTA thread.
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let _guard = ComGuard(hr.is_ok());
+        f()
     }
 }
 
@@ -140,9 +146,20 @@ fn query_shell_menu(
                 .BindToObject(last_rel, None)
                 .map_err(|e| anyhow::anyhow!("bind folder: {e}"))?;
 
+            struct PidlGuard(Vec<*const ITEMIDLIST>);
+            impl Drop for PidlGuard {
+                fn drop(&mut self) {
+                    for pidl in self.0.drain(..) {
+                        unsafe {
+                            windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _ as _));
+                        }
+                    }
+                }
+            }
+
             // Collect owned child PIDLs (empty = background menu).
             // Selections always live in one dir; drop strays by path first.
-            let mut child_pidls: Vec<*const ITEMIDLIST> = Vec::new();
+            let mut child_pidls = PidlGuard(Vec::new());
             for p in paths {
                 if p.parent() != Some(dir) {
                     continue;
@@ -167,23 +184,20 @@ fn query_shell_menu(
                 };
                 windows::Win32::System::Com::CoTaskMemFree(Some(full as *const _ as _));
                 if !owned.is_null() {
-                    child_pidls.push(owned);
+                    child_pidls.0.push(owned);
                 }
             }
 
             let hwnd: HWND = GetForegroundWindow();
-            let cm: IContextMenu = if child_pidls.is_empty() {
-                parent
-                    .GetUIObjectOf(hwnd, &[last_rel], None)
-                    .map_err(|e| anyhow::anyhow!("GetUIObjectOf dir: {e}"))?
+            let cm: IContextMenu = if child_pidls.0.is_empty() {
+                folder
+                    .CreateViewObject(hwnd)
+                    .map_err(|e| anyhow::anyhow!("CreateViewObject dir background: {e}"))?
             } else {
                 folder
-                    .GetUIObjectOf(hwnd, &child_pidls, None)
+                    .GetUIObjectOf(hwnd, &child_pidls.0, None)
                     .map_err(|e| anyhow::anyhow!("GetUIObjectOf: {e}"))?
             };
-            for pidl in child_pidls {
-                windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _ as _));
-            }
 
             let hmenu =
                 CreatePopupMenu().map_err(|e| anyhow::anyhow!("CreatePopupMenu: {e}"))?;
@@ -228,8 +242,8 @@ fn invoke_classic_verb_impl(
         use windows::Win32::UI::Shell::CMINVOKECOMMANDINFO;
         let (cm, hmenu) = query_shell_menu(paths, dir)?;
         let result = unsafe {
-            // Label guard: never fire a stale offset at the wrong command.
-            let entries = read_menu_level(Some(&cm), hmenu, 1, 0, true);
+            // Label guard: never fire a stale offset at the wrong command. Skip icon extraction here.
+            let entries = read_menu_level(Some(&cm), hmenu, 1, 0, false);
             let mut found: Option<(u32, String)> = None;
             let mut stack = entries;
             while let Some(e) = stack.pop() {
@@ -241,6 +255,9 @@ fn invoke_classic_verb_impl(
             }
             match found {
                 Some((off, label)) if label == expect_label => {
+                    if off > 0x6FFE {
+                        anyhow::bail!("Invalid classic verb offset {off} (> 0x6FFE)");
+                    }
                     let hwnd = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
                     let info = CMINVOKECOMMANDINFO {
                         cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
@@ -281,18 +298,18 @@ unsafe fn read_menu_level(
     };
 
     let mut out = Vec::new();
-    let count = GetMenuItemCount(Some(hmenu));
+    let count = unsafe { GetMenuItemCount(Some(hmenu)) };
     if count <= 0 {
         return out;
     }
     for i in 0..count as u32 {
         let mut buf = vec![0u16; 1024];
-        let mut mii: MENUITEMINFOW = std::mem::zeroed();
+        let mut mii: MENUITEMINFOW = unsafe { std::mem::zeroed() };
         mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
         mii.fMask = MIIM_STRING | MIIM_BITMAP | MIIM_SUBMENU | MIIM_STATE | MIIM_ID | MIIM_FTYPE;
         mii.dwTypeData = windows::core::PWSTR(buf.as_mut_ptr());
         mii.cch = buf.len() as u32;
-        if GetMenuItemInfoW(hmenu, i, true, &mut mii).is_err() {
+        if unsafe { GetMenuItemInfoW(hmenu, i, true, &mut mii) }.is_err() {
             continue;
         }
         if (mii.fType.0 & MFT_SEPARATOR.0) != 0 {
@@ -317,8 +334,8 @@ unsafe fn read_menu_level(
         }
 
         // Initialize submenus so dynamic handlers (Send to, Open with, WinRAR, etc.) populate items and icons
-        if !mii.hSubMenu.0.is_null() {
-            if let Some(cm_ref) = cm {
+        if !mii.hSubMenu.0.is_null()
+            && let Some(cm_ref) = cm {
                 use windows::core::Interface;
                 use windows::Win32::UI::Shell::{IContextMenu2, IContextMenu3};
                 use windows::Win32::UI::WindowsAndMessaging::WM_INITMENUPOPUP;
@@ -326,24 +343,27 @@ unsafe fn read_menu_level(
 
                 if let Ok(cm3) = cm_ref.cast::<IContextMenu3>() {
                     let mut lres = LRESULT(0);
-                    let _ = cm3.HandleMenuMsg2(
-                        WM_INITMENUPOPUP,
-                        WPARAM(mii.hSubMenu.0 as usize),
-                        LPARAM(i as isize),
-                        Some(&mut lres),
-                    );
+                    let _ = unsafe {
+                        cm3.HandleMenuMsg2(
+                            WM_INITMENUPOPUP,
+                            WPARAM(mii.hSubMenu.0 as usize),
+                            LPARAM(i as isize),
+                            Some(&mut lres),
+                        )
+                    };
                 } else if let Ok(cm2) = cm_ref.cast::<IContextMenu2>() {
-                    let _ = cm2.HandleMenuMsg(
-                        WM_INITMENUPOPUP,
-                        WPARAM(mii.hSubMenu.0 as usize),
-                        LPARAM(i as isize),
-                    );
+                    let _ = unsafe {
+                        cm2.HandleMenuMsg(
+                            WM_INITMENUPOPUP,
+                            WPARAM(mii.hSubMenu.0 as usize),
+                            LPARAM(i as isize),
+                        )
+                    };
                 }
             }
-        }
 
         let children = if !mii.hSubMenu.0.is_null() && depth < 4 {
-            read_menu_level(cm, mii.hSubMenu, id_first, depth + 1, load_icons)
+            unsafe { read_menu_level(cm, mii.hSubMenu, id_first, depth + 1, load_icons) }
         } else {
             Vec::new()
         };
@@ -426,9 +446,9 @@ fn hbitmap_to_render_image(
             return None;
         }
         // Shell bitmaps without alpha come back all-zero: treat as opaque.
-        let has_alpha = buf.chunks_exact(4).any(|px| px[3] != 0);
+        let has_alpha = buf.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
         if !has_alpha {
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 px[3] = 255;
             }
         }

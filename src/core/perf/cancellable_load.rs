@@ -29,7 +29,7 @@ impl CancellationToken {
 
     /// Check if this operation should cancel (its generation is stale).
     pub fn is_cancelled(&self) -> bool {
-        self.current.load(Ordering::Relaxed) != self.generation
+        self.current.load(Ordering::Acquire) != self.generation
     }
 
     /// Get the generation for this token.

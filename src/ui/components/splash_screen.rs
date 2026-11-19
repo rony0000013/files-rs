@@ -52,7 +52,7 @@ impl SplashScreen {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0xCC000000))
+            .bg(rgba(0x000000CCu32))
             .child(
                 div()
                     .flex()
@@ -88,7 +88,7 @@ impl SplashScreen {
                             .mt(px(8.0))
                             .w(px(180.0))
                             .h(px(4.0))
-                            .bg(rgba(0x33FFFFFF))
+                            .bg(rgba(0xFFFFFF33u32))
                             .rounded(px(2.0))
                             .overflow_hidden()
                             .child(

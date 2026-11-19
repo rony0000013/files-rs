@@ -446,7 +446,7 @@ fn extract_shell_property(_path: &Path, _prop: &str) -> Option<String> {
 
 /// Extract EXIF property from image
 #[cfg(windows)]
-fn extract_exif_property(path: &Path, tag: &str) -> Option<String> {
+fn extract_exif_property(_path: &Path, tag: &str) -> Option<String> {
     // This would use the rexif crate to extract EXIF data
     // For now, return a placeholder
     tracing::debug!("EXIF extraction for {} not yet implemented", tag);
@@ -488,7 +488,7 @@ fn format_size(bytes: u64) -> String {
 
 /// Format datetime in standard format using std
 fn format_datetime(time: std::time::SystemTime) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs = duration.as_secs();
@@ -537,7 +537,7 @@ fn format_datetime(time: std::time::SystemTime) -> String {
 }
 
 fn is_leap_year(year: u64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
 #[cfg(test)]

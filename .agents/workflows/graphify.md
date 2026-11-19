@@ -5,6 +5,6 @@ description: Turn any folder of files into a navigable knowledge graph
 
 # Workflow: graphify
 
-Follow the graphify skill installed at ~/.agents/skills/graphify/SKILL.md to run the full pipeline.
+Invoke the `graphify` skill (`skill: "graphify"` / `~/.agents/skills/graphify/SKILL.md`) to run the full pipeline.
 
 If no path argument is given, use `.` (current directory).

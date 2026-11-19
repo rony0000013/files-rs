@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn test_capture_error_when_inactive() {
         let reporter = CrashReporter::init();
-        let err = std::io::Error::new(std::io::ErrorKind::Other, "test error");
+        let err = std::io::Error::other("test error");
         assert!(!reporter.capture_error(&err));
     }
 

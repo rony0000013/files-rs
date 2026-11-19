@@ -157,7 +157,7 @@ impl MainViewState {
         let zoom = self.zoom_level;
         let params = Self::grid_layout_params_for_width(pane_w, zoom, cols);
         let items_per_row = params.items_per_row.max(1);
-        let row_count = (visible.len() + items_per_row - 1) / items_per_row;
+        let row_count = visible.len().div_ceil(items_per_row);
 
         div()
             .id(SharedString::from(match pane_focus {
@@ -682,9 +682,7 @@ impl MainViewState {
             .relative()
             .cursor_pointer()
             .border(px(1.0))
-            .border_color(if is_drop_target {
-                rgba(0x60CDFFFFu32)
-            } else if selected {
+            .border_color(if is_drop_target || selected {
                 rgba(0x60CDFFFFu32)
             } else {
                 rgba(0x00000000u32)
@@ -769,27 +767,28 @@ impl MainViewState {
 
         let path_clone = item_path.clone();
         let path_for_move = item_path.clone();
-        let can_direct_image_fallback = is_thumbnail
+        let visual_el: AnyElement = if let Some(cached) = &cached_icon_path {
+            img(cached.clone())
+                .w(px(icon_size_val))
+                .h(px(icon_size_val))
+                .object_fit(gpui::ObjectFit::Contain)
+                .rounded(px(2.5))
+                .into_any_element()
+        } else if is_thumbnail
+            && matches!(item.file_type, FileType::File)
             && item.size > 0
             && item.size <= 1_500_000
             && matches!(
                 extension.as_str(),
                 "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
             )
-            && item_path.as_path().is_file();
-        let visual_el: AnyElement = if (is_thumbnail || cached_icon_path.is_some())
-            && (cached_icon_path.is_some() || can_direct_image_fallback)
         {
-            img(if let Some(p) = &cached_icon_path {
-                p.clone()
-            } else {
-                item_path.as_path().to_path_buf()
-            })
-            .w(px(icon_size_val))
-            .h(px(icon_size_val))
-            .object_fit(gpui::ObjectFit::Contain)
-            .rounded(px(2.5))
-            .into_any_element()
+            img(item_path.as_path().to_path_buf())
+                .w(px(icon_size_val))
+                .h(px(icon_size_val))
+                .object_fit(gpui::ObjectFit::Contain)
+                .rounded(px(2.5))
+                .into_any_element()
         } else {
             div()
                 .w(px(icon_size_val))

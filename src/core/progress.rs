@@ -222,40 +222,54 @@ impl ProgressEngine {
 
     /// Toggle pause/resume on a running job. Returns the new paused state (`true` = paused).
     pub fn toggle_pause(&self, id: uuid::Uuid) -> bool {
-        let pflag = self.pause_flag(id);
-        let prev = pflag.load(Ordering::SeqCst);
-        let next = !prev;
-        pflag.store(next, Ordering::SeqCst);
-
         let mut updated_job: Option<FileOperationJob> = None;
-        {
+        let mut is_terminal = false;
+        let next = {
             let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            let pflag = self.pause_flag(id);
+            let prev = pflag.load(Ordering::SeqCst);
+            let desired = !prev;
             if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
                 match &job.status {
+                    OperationStatus::Completed | OperationStatus::Failed(_) | OperationStatus::Cancelled => {
+                        is_terminal = true;
+                        prev
+                    }
+                    OperationStatus::Pending if desired => {
+                        pflag.store(true, Ordering::SeqCst);
+                        job.status = OperationStatus::Paused {
+                            progress: 0.0,
+                            bytes_processed: 0,
+                            total_bytes: 0,
+                        };
+                        updated_job = Some(job.clone());
+                        true
+                    }
                     OperationStatus::InProgress {
                         progress,
                         bytes_processed,
                         total_bytes,
                         ..
-                    } if next => {
+                    } if desired => {
+                        pflag.store(true, Ordering::SeqCst);
                         job.status = OperationStatus::Paused {
                             progress: *progress,
                             bytes_processed: *bytes_processed,
                             total_bytes: *total_bytes,
                         };
                         updated_job = Some(job.clone());
+                        true
                     }
                     OperationStatus::Paused {
                         progress,
                         bytes_processed,
                         total_bytes,
-                    } if !next => {
-                        // Reset speed tracker timestamp so pause duration doesn't skew speed
-                        if let Ok(mut trackers) = self.speed_trackers.lock() {
-                            if let Some(t) = trackers.get_mut(&id) {
+                    } if !desired => {
+                        pflag.store(false, Ordering::SeqCst);
+                        if let Ok(mut trackers) = self.speed_trackers.lock()
+                            && let Some(t) = trackers.get_mut(&id) {
                                 t.last_time = Instant::now();
                             }
-                        }
                         job.status = OperationStatus::InProgress {
                             progress: *progress,
                             bytes_processed: *bytes_processed,
@@ -264,14 +278,19 @@ impl ProgressEngine {
                             eta: None,
                         };
                         updated_job = Some(job.clone());
+                        false
                     }
-                    _ => {}
+                    _ => prev,
                 }
+            } else {
+                pflag.store(desired, Ordering::SeqCst);
+                desired
             }
-        }
-        if let Some(j) = updated_job {
-            self.broadcast(JobUpdate::UpdateJob(j));
-        }
+        };
+        if !is_terminal
+            && let Some(j) = updated_job {
+                self.broadcast(JobUpdate::UpdateJob(j));
+            }
         next
     }
 
@@ -298,31 +317,46 @@ impl ProgressEngine {
         total_items: u64,
         current_file: &str,
     ) {
+        let is_paused = self.pause_flag(id).load(Ordering::SeqCst);
         let progress = if total_bytes > 0 {
             (bytes_done as f32 / total_bytes as f32).clamp(0.0, 1.0)
         } else {
             0.0
         };
         let speed = self.calculate_speed(id, bytes_done).await;
-        let eta = if speed > 0.0 && total_bytes > bytes_done {
-            Some(Duration::from_secs(
-                ((total_bytes - bytes_done) as f64 / speed) as u64,
-            ))
+        let eta = if speed >= 1.0 && total_bytes > bytes_done {
+            let secs = ((total_bytes - bytes_done) as f64 / speed).min(365.0 * 86_400.0) as u64;
+            Some(Duration::from_secs(secs))
         } else {
             None
         };
-        let status = OperationStatus::InProgress {
-            progress,
-            bytes_processed: bytes_done,
-            total_bytes,
-            speed,
-            eta,
+        let status = if is_paused {
+            OperationStatus::Paused {
+                progress,
+                bytes_processed: bytes_done,
+                total_bytes,
+            }
+        } else {
+            OperationStatus::InProgress {
+                progress,
+                bytes_processed: bytes_done,
+                total_bytes,
+                speed,
+                eta,
+            }
         };
         let mut snapshot = None;
         {
             let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
-                job.status = status.clone();
+                if !matches!(
+                    job.status,
+                    OperationStatus::Completed
+                        | OperationStatus::Failed(_)
+                        | OperationStatus::Cancelled
+                ) {
+                    job.status = status.clone();
+                }
                 if !current_file.is_empty() {
                     job.current_file = current_file.to_string();
                 }
@@ -346,8 +380,9 @@ impl ProgressEngine {
 
     pub async fn update_progress(&self, id: uuid::Uuid, progress: f32, bytes: u64, total: u64) {
         let speed = self.calculate_speed(id, bytes).await;
-        let eta = if speed > 0.0 && total >= bytes {
-            Some(Duration::from_secs(((total - bytes) as f64 / speed) as u64))
+        let eta = if speed >= 1.0 && total >= bytes {
+            let secs = ((total - bytes) as f64 / speed).min(365.0 * 86_400.0) as u64;
+            Some(Duration::from_secs(secs))
         } else {
             None
         };
@@ -402,12 +437,25 @@ impl ProgressEngine {
     pub async fn remove_job(&self, id: uuid::Uuid) {
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         jobs.retain(|j| j.id != id);
+        drop(jobs);
+        self.cancel_flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        self.pause_flags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        self.speed_trackers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
     }
 
     async fn calculate_speed(&self, id: uuid::Uuid, bytes: u64) -> f64 {
         let now = Instant::now();
-        if let Ok(mut trackers) = self.speed_trackers.lock() {
-            if let Some(tracker) = trackers.get_mut(&id) {
+        if let Ok(mut trackers) = self.speed_trackers.lock()
+            && let Some(tracker) = trackers.get_mut(&id) {
                 let dt = now.duration_since(tracker.last_time).as_secs_f64();
                 if dt >= 0.05 {
                     let delta_bytes = bytes.saturating_sub(tracker.last_bytes);
@@ -424,7 +472,6 @@ impl ProgressEngine {
                     return tracker.smoothed_speed;
                 }
             }
-        }
 
         let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(job) = jobs.iter().find(|j| j.id == id) {
@@ -434,6 +481,12 @@ impl ProgressEngine {
             }
         }
         0.0
+    }
+}
+
+impl Default for ProgressEngine {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

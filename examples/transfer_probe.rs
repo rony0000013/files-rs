@@ -3,7 +3,6 @@
 
 use files_rs::core::progress::{JobUpdate, OpKind, ProgressEngine};
 use files_rs::core::transfer::run_copy_job;
-use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() {
@@ -54,18 +53,21 @@ async fn main() {
     println!("UPDATES={} LAST_PCT={:.2}", n_updates, last_pct);
     // Verify bytes on disk.
     let mut bytes = 0u64;
-    let mut stack = vec![dst.clone()];
-    while let Some(p) = stack.pop() {
-        for e in std::fs::read_dir(&p).unwrap().flatten() {
-            let pp = e.path();
-            if pp.is_dir() {
-                stack.push(pp);
-            } else {
-                bytes += std::fs::metadata(&pp).unwrap().len();
+    if dst.exists() {
+        let mut stack = vec![dst.clone()];
+        while let Some(p) = stack.pop() {
+            if let Ok(rd) = std::fs::read_dir(&p) {
+                for e in rd.flatten() {
+                    let pp = e.path();
+                    if pp.is_dir() {
+                        stack.push(pp);
+                    } else if let Ok(meta) = std::fs::metadata(&pp) {
+                        bytes += meta.len();
+                    }
+                }
             }
         }
     }
     println!("DST_BYTES={} EXPECTED={}", bytes, 5 * 1024 * 1024 + 5);
-    let _ = PathBuf::from("x");
     let _ = std::fs::remove_dir_all(&base);
 }

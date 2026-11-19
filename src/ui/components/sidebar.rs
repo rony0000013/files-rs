@@ -616,13 +616,12 @@ impl SidebarView {
                     let view = view.clone();
                     move |_, _, cx| {
                         view.update(cx, |this, cx| {
-                            if let Some(dragged_idx) = this.state.sidebar.drag_section_idx {
-                                if dragged_idx != section_idx {
+                            if let Some(dragged_idx) = this.state.sidebar.drag_section_idx
+                                && dragged_idx != section_idx {
                                     this.state.sidebar.swap_sections(dragged_idx, section_idx);
                                     this.state.sidebar.drag_section_idx = Some(section_idx);
                                     cx.notify();
                                 }
-                            }
                         });
                     }
                 });
@@ -958,15 +957,14 @@ impl SidebarView {
                 .object_fit(gpui::ObjectFit::Contain)
                 .into_any_element();
         }
-        if matches!(item.id, SidebarItemId::Pinned(_) | SidebarItemId::Library(_)) {
-            if let Some(folder_png) = bundled_icon_path("folder_icon.png") {
+        if matches!(item.id, SidebarItemId::Pinned(_) | SidebarItemId::Library(_))
+            && let Some(folder_png) = bundled_icon_path("folder_icon.png") {
                 return gpui::img(folder_png)
                     .w(px(16.0))
                     .h(px(16.0))
                     .object_fit(gpui::ObjectFit::Contain)
                     .into_any_element();
             }
-        }
         div()
             .text_size(px(16.0))
             .font_family(UiConstants::FONT_ICONS)
@@ -1305,13 +1303,12 @@ impl SidebarView {
                         let section_id = section.id;
                         move |_, _, cx| {
                             view.update(cx, |this, cx| {
-                                if let Some((drag_sect, drag_idx)) = this.state.sidebar.drag_item {
-                                    if drag_sect == section_id && drag_idx != idx {
+                                if let Some((drag_sect, drag_idx)) = this.state.sidebar.drag_item
+                                    && drag_sect == section_id && drag_idx != idx {
                                         this.state.sidebar.swap_items(section_id, drag_idx, idx);
                                         this.state.sidebar.drag_item = Some((section_id, idx));
                                         cx.notify();
                                     }
-                                }
                             });
                         }
                     });

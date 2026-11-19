@@ -37,20 +37,24 @@ impl WslDistroInfo {
 #[cfg(windows)]
 pub fn enumerate_wsl_distros() -> Vec<WslDistroInfo> {
     let mut distros = Vec::new();
-    let hklm = RegKey::predef(HKEY_CURRENT_USER);
-    // WSL distros are listed under HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss
-    if let Ok(lxss_key) = hklm.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Lxss") {
-        for (subkey_name, subkey_result) in lxss_key.enum_values().filter_map(|r| r.ok()) {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    // WSL distros are listed as GUID subkeys under HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss
+    if let Ok(lxss_key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Lxss") {
+        for subkey_name in lxss_key.enum_keys().filter_map(|r| r.ok()) {
             if let Ok(distros_key) = lxss_key.open_subkey(&subkey_name) {
                 let name: String = distros_key
                     .get_value("DistributionName")
                     .ok()
                     .unwrap_or_default();
                 let version: u32 = distros_key.get_value::<u32, _>("Version").unwrap_or(0);
-                let base_path: String = distros_key.get_value("BasePath").ok().unwrap_or_default();
+                let reg_base_path: String =
+                    distros_key.get_value("BasePath").ok().unwrap_or_default();
                 if !name.is_empty() {
                     let display = name.clone();
-                    let dist = WslDistroInfo::new(name, display, version);
+                    let mut dist = WslDistroInfo::new(name, display, version);
+                    if !reg_base_path.is_empty() {
+                        dist.base_path = reg_base_path;
+                    }
                     distros.push(dist);
                 }
             }

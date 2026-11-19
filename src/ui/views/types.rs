@@ -1,19 +1,13 @@
 use crate::config::config::{GroupColumn, SortBy, ViewMode};
 use crate::core::path_util::FilesPath;
-use crate::domain::extended_metadata::ExtendedMetadataExtractor;
 use crate::domain::metadata::FileItem;
 use crate::platform::windows::media_player::VideoFrame;
 use crate::platform::windows::office_preview_host::OfficePreviewHost;
 use crate::platform::windows::recycle_bin_service::RecycleBinItem;
-use crate::storage::storage::FileType;
 use crate::ui::components::bouncy_scroll::BouncyScrollState;
-use crate::ui::components::dialogs::{DialogType, SettingsTab};
-use crate::ui::components::icon_renderer::{is_thumbnail_image, IconRenderer, ThumbnailRenderer};
-use crate::ui::constants::UiConstants;
 use gpui::*;
-use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -21,19 +15,16 @@ use std::sync::Arc;
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub enum ViewTarget {
     Directory(FilesPath),
+    #[default]
     Home,
     RecycleBin,
     ThisPc,
     Settings,
 }
 
-impl Default for ViewTarget {
-    fn default() -> Self {
-        ViewTarget::Home
-    }
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Sort state
@@ -762,7 +753,9 @@ fn default_true_bool() -> bool {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default)]
 pub enum SearchMode {
+    #[default]
     Name,
     Content,
     Size,
@@ -771,11 +764,6 @@ pub enum SearchMode {
     Tag,
 }
 
-impl Default for SearchMode {
-    fn default() -> Self {
-        SearchMode::Name
-    }
-}
 
 /// A search result item with path info
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

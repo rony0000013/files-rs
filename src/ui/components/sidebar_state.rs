@@ -138,11 +138,10 @@ impl SidebarItemId {
     /// exists, else fall back to `%USERPROFILE%\OneDrive\<name>` or
     /// `%USERPROFILE%\<name>`.
     fn library_path(primary: Option<std::path::PathBuf>, name: &str) -> Option<FilesPath> {
-        if let Some(p) = primary {
-            if p.is_dir() {
+        if let Some(p) = primary
+            && p.is_dir() {
                 return Some(FilesPath::from(p));
             }
-        }
         if let Some(home) = dirs::home_dir() {
             for candidate in [
                 home.join("OneDrive").join(name),
@@ -573,12 +572,11 @@ impl SidebarState {
         // Try to find a sidebar item that matches this path
         for section in &self.sections {
             for item in &section.items {
-                if let Some(item_path) = item.id.get_path() {
-                    if item_path == *path {
+                if let Some(item_path) = item.id.get_path()
+                    && item_path == *path {
                         self.active_item = Some(item.id.clone());
                         return;
                     }
-                }
             }
         }
         self.active_item = None;
@@ -620,7 +618,7 @@ impl SidebarState {
             }
         }
         // Add any remaining sections not in the order list
-        reordered.extend(self.sections.drain(..));
+        reordered.append(&mut self.sections);
         self.sections = reordered;
     }
 
@@ -633,24 +631,16 @@ impl SidebarState {
         }
     }
 
-    /// Start sidebar resize drag. If currently collapsed, un-collapse so dragging expands.
+    /// Start sidebar resize drag. Keep collapsed state intact until dragged past expand threshold.
     pub fn start_resize_drag(&mut self, start_x: f32) {
         self.resize_start_x = Some(start_x);
-        self.resize_start_width = Some(if self.collapsed {
-            UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32
-        } else {
-            self.width
-        });
-        self.last_notified_width = if self.collapsed {
+        let cur_w = if self.collapsed {
             UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32
         } else {
             self.width
         };
-        // If collapsed, immediately exit collapsed mode so drag can resize freely
-        if self.collapsed {
-            self.collapsed = false;
-            self.width = UiConstants::SIDEBAR_WIDTH_RAW as f32;
-        }
+        self.resize_start_width = Some(cur_w);
+        self.last_notified_width = cur_w;
     }
 
     /// Update sidebar width during resize drag (throttled: only changes when width meaningfully differs)
@@ -660,23 +650,34 @@ impl SidebarState {
             let delta = current_x - start_x;
             let raw_width = start_width + delta;
 
-            // Auto-collapse when dragged below threshold (check BEFORE clamping to min)
             let collapse_threshold = UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32 + 30.0;
-            if raw_width < collapse_threshold && !self.collapsed {
-                self.collapsed = true;
-                self.width = UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32;
-                self.last_notified_width = self.width;
-                // Reset start width so subsequent mouse moves use collapsed reference
-                self.resize_start_width = Some(self.width);
-                return true;
+            let expand_threshold = collapse_threshold + 10.0;
+
+            if raw_width < collapse_threshold {
+                if !self.collapsed {
+                    self.collapsed = true;
+                    self.width = UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32;
+                    self.last_notified_width = self.width;
+                    self.resize_start_x = Some(current_x);
+                    self.resize_start_width = Some(self.width);
+                    return true;
+                }
+                return false;
             }
 
-            // Auto-expand when dragged above threshold
-            let expand_threshold = collapse_threshold + 10.0;
-            if raw_width > expand_threshold && self.collapsed {
-                self.collapsed = false;
-                self.width = raw_width.min(UiConstants::SIDEBAR_WIDTH_MAX_RAW as f32);
-                self.resize_start_width = Some(self.width);
+            if self.collapsed {
+                if raw_width > expand_threshold {
+                    self.collapsed = false;
+                    let expanded = raw_width
+                        .max(UiConstants::SIDEBAR_WIDTH_MIN_RAW as f32)
+                        .min(UiConstants::SIDEBAR_WIDTH_MAX_RAW as f32);
+                    self.width = expanded;
+                    self.last_notified_width = expanded;
+                    self.resize_start_x = Some(current_x);
+                    self.resize_start_width = Some(expanded);
+                    return true;
+                }
+                return false;
             }
 
             // Clamp to normal range
@@ -694,11 +695,13 @@ impl SidebarState {
         false
     }
 
-    /// End resize drag and persist width
+    /// End resize drag and persist width (without clobbering expanded width while collapsed)
     pub fn end_resize_drag(&mut self) {
         self.resize_start_x = None;
         self.resize_start_width = None;
-        self.save_width();
+        if !self.collapsed {
+            self.save_width();
+        }
     }
     /// Enter reorder mode for drag-and-drop section reordering.
     /// Enables visual indication and interacts with UI to allow reordering.
@@ -780,11 +783,10 @@ impl SidebarState {
 
     /// Swap two items within a section during reorder.
     pub fn swap_items(&mut self, section_id: SectionId, from_idx: usize, to_idx: usize) {
-        if let Some(section) = self.sections.iter_mut().find(|s| s.id == section_id) {
-            if from_idx < section.items.len() && to_idx < section.items.len() {
+        if let Some(section) = self.sections.iter_mut().find(|s| s.id == section_id)
+            && from_idx < section.items.len() && to_idx < section.items.len() {
                 section.items.swap(from_idx, to_idx);
             }
-        }
     }
 }
 
@@ -901,11 +903,10 @@ fn read_quick_access_pins() -> Result<Vec<FilesPath>, Box<dyn std::error::Error>
     for entry in std::fs::read_dir(&qa_path)? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "lnk") {
-            if let Some(target) = resolve_lnk_target(&path) {
+        if path.extension().is_some_and(|e| e == "lnk")
+            && let Some(target) = resolve_lnk_target(&path) {
                 pins.push(target);
             }
-        }
     }
 
     Ok(pins)
@@ -950,7 +951,7 @@ fn resolve_lnk_target(lnk_path: &std::path::Path) -> Option<FilesPath> {
 
     // LinkInfo structure
     // LinkInfoSize at current offset (4 bytes)
-    if offset + 4 > data.len() {
+    if offset + 8 > data.len() {
         return None;
     }
     let link_info_size = u32::from_le_bytes([
@@ -959,42 +960,68 @@ fn resolve_lnk_target(lnk_path: &std::path::Path) -> Option<FilesPath> {
         data[offset + 2],
         data[offset + 3],
     ]) as usize;
+    let link_info_header_size = u32::from_le_bytes([
+        data[offset + 4],
+        data[offset + 5],
+        data[offset + 6],
+        data[offset + 7],
+    ]) as usize;
     if link_info_size < 0x1C || offset + link_info_size > data.len() {
         return None;
     }
 
-    // VolumeLocalPath offset within LinkInfo (at 0x1C from LinkInfo start, 4 bytes)
-    let local_path_offset = u32::from_le_bytes([
-        data[offset + 0x1C],
-        data[offset + 0x1D],
-        data[offset + 0x1E],
-        data[offset + 0x1F],
-    ]) as usize;
+    // Prefer Unicode LocalBasePathOffsetUnicode (only present when LinkInfoHeaderSize >= 0x24)
+    if link_info_header_size >= 0x24 && offset + 0x20 <= data.len() {
+        let local_path_offset = u32::from_le_bytes([
+            data[offset + 0x1C],
+            data[offset + 0x1D],
+            data[offset + 0x1E],
+            data[offset + 0x1F],
+        ]) as usize;
+        if local_path_offset > 0 && offset + local_path_offset + 2 <= data.len() {
+            let path_start = offset + local_path_offset;
+            let mut path_end = path_start;
+            while path_end + 1 < data.len() {
+                if data[path_end] == 0 && data[path_end + 1] == 0 {
+                    break;
+                }
+                path_end += 2;
+            }
+            let wide_chars: Vec<u16> = data[path_start..path_end]
+                .as_chunks::<2>().0.iter()
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let target_str = String::from_utf16_lossy(&wide_chars);
+            if !target_str.is_empty() {
+                return Some(FilesPath::new(target_str.trim_matches('\0')));
+            }
+        }
+    }
 
-    if local_path_offset == 0 || offset + local_path_offset + 2 > data.len() {
+    // Fall back to ANSI LocalBasePathOffset at offset + 0x10
+    if offset + 0x14 > data.len() {
         return None;
     }
-
-    // The path is a null-terminated UTF16-LE string
-    let path_start = offset + local_path_offset;
-    let mut path_end = path_start;
-    while path_end + 1 < data.len() {
-        if data[path_end] == 0 && data[path_end + 1] == 0 {
-            break;
-        }
-        path_end += 2;
+    let ansi_offset = u32::from_le_bytes([
+        data[offset + 0x10],
+        data[offset + 0x11],
+        data[offset + 0x12],
+        data[offset + 0x13],
+    ]) as usize;
+    if ansi_offset == 0 || offset + ansi_offset >= data.len() {
+        return None;
     }
-
-    let wide_chars: Vec<u16> = data[path_start..path_end]
-        .chunks(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .collect();
-
-    let target_str = String::from_utf16_lossy(&wide_chars);
-    if target_str.is_empty() {
+    let path_start = offset + ansi_offset;
+    let path_end = data[path_start..]
+        .iter()
+        .position(|&b| b == 0)
+        .map(|pos| path_start + pos)
+        .unwrap_or(data.len());
+    let s = String::from_utf8_lossy(&data[path_start..path_end]);
+    if s.is_empty() {
         None
     } else {
-        Some(FilesPath::new(target_str.trim_matches('\0')))
+        Some(FilesPath::new(s.trim_matches('\0')))
     }
 }
 
@@ -1402,15 +1429,13 @@ mod tests {
     #[test]
     fn test_section_id_all_variants() {
         // Ensure all section IDs can be created and compared
-        let ids = vec![
-            SectionId::Favorites,
+        let ids = [SectionId::Favorites,
             SectionId::Tags,
             SectionId::Libraries,
             SectionId::ThisPc,
             SectionId::CloudDrives,
             SectionId::Network,
-            SectionId::Wsl,
-        ];
+            SectionId::Wsl];
         assert_eq!(ids.len(), 7);
     }
 

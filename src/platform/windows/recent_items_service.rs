@@ -57,7 +57,7 @@ impl RecentItemsService {
             if !path.is_file() {
                 continue;
             }
-            if path.extension().map_or(true, |e| e != "lnk") {
+            if path.extension().is_none_or(|e| e != "lnk") {
                 continue;
             }
 
@@ -67,11 +67,10 @@ impl RecentItemsService {
 
                 // Skip items older than 30 days
                 let thirty_days = Duration::from_secs(30 * 24 * 60 * 60);
-                if let Ok(duration_since) = accessed_at.duration_since(SystemTime::UNIX_EPOCH) {
-                    if duration_since.as_secs() > thirty_days.as_secs() {
+                if let Ok(age) = SystemTime::now().duration_since(accessed_at)
+                    && age > thirty_days {
                         continue;
                     }
-                }
 
                 // Try to resolve the shortcut target
                 let target = self.resolve_shortcut(&path);
@@ -96,7 +95,7 @@ impl RecentItemsService {
 
         // Sort by access time (most recent first)
         let mut sorted: Vec<_> = items.into_iter().collect();
-        sorted.sort_by(|a, b| b.accessed_at.cmp(&a.accessed_at));
+        sorted.sort_by_key(|a| std::cmp::Reverse(a.accessed_at));
 
         // Update internal cache
         {
@@ -117,11 +116,9 @@ impl RecentItemsService {
         // Read the .lnk file - it has a specific format
         // The target path is stored at a specific offset
         if let Ok(mut file) = fs::File::open(lnk_path) {
-            let mut buffer = vec![0u8; 1024];
-            if let Ok(_) = file.read(&mut buffer) {
-                // Look for the target path in the .lnk file
-                // This is a simplified approach - a full implementation
-                // would properly parse the shell link format
+            let mut buffer = vec![0u8; 4096];
+            if let Ok(n) = file.read(&mut buffer) {
+                buffer.truncate(n);
                 if let Some(target) = self.find_target_in_lnk(&buffer) {
                     return Some(FilesPath::new(&target));
                 }
@@ -151,19 +148,21 @@ impl RecentItemsService {
         for i in 0..wide_chars.len() {
             // Check for drive letter pattern (e.g., "C:\")
             if i + 2 < wide_chars.len() {
-                let c = wide_chars[i] as u8;
-                if (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') {
-                    if wide_chars[i + 1] == b':' as u16 && wide_chars[i + 2] == b'\\' as u16 {
-                        // Found a drive path - extract until null terminator
-                        let end = wide_chars[i..].iter().position(|&c| c == 0).unwrap_or(100);
+                let c = wide_chars[i];
+                if ((b'A' as u16..=b'Z' as u16).contains(&c)
+                    || (b'a' as u16..=b'z' as u16).contains(&c))
+                    && wide_chars[i + 1] == b':' as u16 && wide_chars[i + 2] == b'\\' as u16 {
+                        // Found a drive path - extract until null terminator (bounded to slice)
+                        let end = wide_chars[i..]
+                            .iter()
+                            .position(|&wc| wc == 0)
+                            .unwrap_or(wide_chars.len() - i);
                         let path_chars = &wide_chars[i..i + end];
-                        if let Ok(path) = String::from_utf16(path_chars) {
-                            if !path.is_empty() && path.contains('\\') {
+                        if let Ok(path) = String::from_utf16(path_chars)
+                            && !path.is_empty() && path.contains('\\') {
                                 return Some(path);
                             }
-                        }
                     }
-                }
             }
         }
 
@@ -198,7 +197,7 @@ impl RecentItemsService {
         let mut cache = self.recent_items.lock().unwrap();
 
         // Remove if already exists
-        cache.retain(|item| &item.path != &path);
+        cache.retain(|item| item.path != path);
 
         // Add to front
         cache.push_front(RecentItem {
@@ -225,16 +224,15 @@ impl RecentItemsService {
         };
 
         // Delete all .lnk files in the Recent folder
-        if recent_path.exists() {
-            if let Ok(entries) = fs::read_dir(&recent_path) {
+        if recent_path.exists()
+            && let Ok(entries) = fs::read_dir(&recent_path) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.extension().map_or(false, |e| e == "lnk") {
+                    if path.extension().is_some_and(|e| e == "lnk") {
                         let _ = fs::remove_file(&path);
                     }
                 }
             }
-        }
 
         // Clear cache
         let mut cache = self.recent_items.lock().unwrap();

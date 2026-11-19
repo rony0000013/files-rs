@@ -40,7 +40,7 @@ fn main() {
 
     Application::new().run(move |cx| {
         let config = AppConfig::load();
-        let initial_view_mode = config.view.last_view_mode.clone();
+        let initial_view_mode = config.view.last_view_mode;
         let mica_enabled = config.appearance.mica_enabled;
         let mica_alt = config.appearance.mica_alt;
         let transparent_window = config.appearance.transparent_window;
@@ -93,15 +93,14 @@ fn main() {
             #[cfg(windows)]
             {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                if let Ok(h) = window.window_handle() {
-                    if let RawWindowHandle::Win32(w) = h.as_raw() {
-                        let hwnd_raw = w.hwnd.get() as isize;
+                if let Ok(h) = window.window_handle()
+                    && let RawWindowHandle::Win32(w) = h.as_raw() {
+                        let hwnd_raw = w.hwnd.get();
                         files_rs::platform::windows::shell::apply_window_icon(hwnd_raw);
                         if mica_enabled {
                             files_rs::wallpaper_mica::set_main_hwnd(hwnd_raw);
                         }
                     }
-                }
                 if mica_enabled {
                     if mica_alt {
                         if let Err(e) = window_vibrancy::apply_tabbed(&*window, Some(true)) {

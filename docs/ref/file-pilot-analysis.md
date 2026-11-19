@@ -4,21 +4,21 @@
 > quality and speed, so files-rs can adopt the same techniques.
 > Method: static analysis of the shipped binary (REA CLI + dependency-free PE
 > probe + full string harvest). No disassembler was available; function-level
-> internals are marked as unknowns in §12.
+> internals are marked as unknowns in §11.
 > Date: 2026-10-15. Analyst: Hermes Agent (`binary-reverse-engineering` skill).
 
 ## 1. Target identity (observations)
 
 | Fact | Value |
 |---|---|
-| Installer | `C:\Users\rony0\Downloads\FPilot.exe` (2,585,680 bytes) |
+| Installer | `<Downloads>\FPilot.exe` (2,585,680 bytes) |
 | Installed exe | `%LocalAppData%\Voidstar\FilePilot\FPilot.exe` (identical size — installer copies itself) |
 | SHA-256 | `ab5e7bbfa50872225f24856697ef7341a58e51a5e521435ba0dfeeb8ab3b2676` |
 | Format | PE32+ x86-64, 5 sections (`.text` 2.19 MB, `.rdata`, `.data`, `.pdata`, `.rsrc`), GUI subsystem, signed (cert dir present), not packed |
 | Toolchain | MSVC 14.32 (VS2022), Rich header present. **Not** .NET (no CLI header — REA `ev_93cb2e2d`), **not** Go (`ev_f9a43991`), **not** Rust (`ev_b289bf09`), **not** Electron (no ASAR, no node/chromium strings) |
 | Authorship | PDB path baked in: `C:\Users\Vjekoslav\Projects\Voidstar\File Pilot\` — sources: `Source\Program\Program.c`, `Source\Program\Voidstar.h`, `Source\Win\WinMain.c`, `Source\Win\WinFontRasterizer.cpp` |
 | Sidecars | None. Single exe. Config/session state = plain JSON in `%AppData%\Voidstar\FilePilot\` (`FPilot-Config.json`, `FPilot-UserData.json`) and `%LocalAppData%\Voidstar\FilePilot\FPilot-Session.json` |
-| Import surface | **269 functions from 17 DLLs** (full list in `scratch/pe_probe.py FULL=1` output). No framework DLLs at all. |
+| Import surface | **269 functions from 17 DLLs** (from ephemeral analyst script `scratch/pe_probe.py FULL=1`, not committed to repo). No framework DLLs at all. |
 
 ## 2. Architecture at a glance
 
@@ -73,7 +73,7 @@ runtime-compiled shaders; never let the OS lay out text per frame.
 
 ## 4. Input & command system
 
-- **319 `HK_*` commands** harvested (`scratch/fp-ascii.txt`, `grep -o "HK_[A-Za-z0-9]*" | sort -u`).
+- **319 `HK_*` commands** harvested (external analyst dump `scratch/fp-ascii.txt`, not committed to repo).
   Families: `Selection*` (copy/cut/paste/duplicate/trash/restore/as-path),
   `Scroll*` (select vs cursor vs extend, vim `HJKL` + `Ctrl+D/U`, `ZZ` centers
   camera), `Panel*` (splits, viewports, filters), `Tab*` (incl. reopen/duplicate),
@@ -127,7 +127,7 @@ it knows spinning disks stall. `LoadThumbnails: LocalDisk` — never from networ
 
 ## 7. Startup & state
 
-Cold→window **577 ms**, warm **405 ms** (measured 2026-10-15, `scratch/fpilot_measure.ps1`;
+Cold→window **577 ms**, warm **405 ms** (measured 2026-10-15 via ephemeral analyst script `scratch/fpilot_measure.ps1`, not committed to repo;
 method: `Start-Process` + poll `MainWindowHandle`, 5 s settle, graceful `taskkill`,
 state files backed up + restored). Steady working set **~405 MB** with 4 panels
 restoring + thumbnails — almost all bounded asset cache, not code (`.text` 2.2 MB).
@@ -155,6 +155,8 @@ check), shell integration via registry (`OpenInFilePilot`, `FilePilotHere`).
 
 ## 9. Evidence & reproduction pointers
 
+*(Analyst helper scripts/dumps referenced below under `scratch/*` were external ephemeral session artifacts not committed to the `files-rs` repository.)*
+
 - REA CLI 6.5.0: `ev_f9a43991` (Go-negative), `ev_b289bf09` (Rust-negative),
   `ev_93cb2e2d` (not-managed), `ev_666ce74b` (PE resources). Full JSON:
   `scratch/fpilot-pe.json`.
@@ -167,18 +169,18 @@ check), shell integration via registry (`OpenInFilePilot`, `FilePilotHere`).
 - Live numbers: `scratch/fpilot_measure.ps1` (rerunnable; backs up + restores
   `%AppData%\Voidstar\FilePilot\*.json`).
 
-## 10. files-rs transfer list (concrete)
+## 10. files-rs transfer list & adoption status
 
-1. **Act on mouse-down** (`ActOnPress`) — cheapest perceived-latency win; do in `src/ui/` input handling.
-2. **Cursor/selection split** — game-style cursor independent of selection; enables vim flow without breaking multiselect.
-3. **Atlas everything** (icons, glyphs, thumbs in one texture array; mono R-channel for text) — kills per-item upload cost during scroll.
-4. **SDF rounded rects + in-shader dashes/gradients** — visual polish at zero geometry cost; maps to files-rs Fluent token work.
-5. **Overlapped cancellable enumeration** (`CancelIoEx`-style; in Rust: async readdir + generation counters) with `ReadDirectoryChangesW` push updates on the message-pump thread.
-6. **Conditional heavy work**: folder sizes + thumbnails only on SSD/local; never network. Detect drive type first.
-7. **Single bounded asset cache** with one MB cap instead of per-subsystem caches.
-8. **Shell thumbnail cache instead of bundled decoders** — less code, fewer CVEs.
-9. **Defer everything past first paint**; restore session from cheap JSON; target <600 ms cold-to-window (File Pilot: 577/405 ms).
-10. **Command-table architecture**: every action a named command → keymap, palette, and scripting come free; string-table UI text for locales.
+1. **Act on mouse-down** (`ActOnPress`) — *Pending (toolbar/menus activate on click).*
+2. **Cursor/selection split** — *Partial (`focused_index` / keyboard cursor tracked alongside selection).*
+3. **Atlas everything** (icons, glyphs, thumbs in one texture array) — *Architectural GPUI difference (GPUI manages glyph atlas + `BoundedImageCache` PNG textures).*
+4. **SDF rounded rects + in-shader dashes/gradients** — *Adopted via GPUI hardware quad shaders + `UiConstants` Fluent tokens.*
+5. **Overlapped cancellable enumeration** (`CancelIoEx`-style + `ReadDirectoryChangesW`) — *Adopted (`CancelGuard` + `CancelToken` across navigation phases + `notify::RecommendedWatcher`).*
+6. **Conditional heavy work** — *Adopted conceptually via `view.calculate_folder_sizes` toggle & viewport-bounded Phase 3 (`StaThumbnailPool`); SSD/HDD drive-type gating remains future work.*
+7. **Single bounded asset cache** — *Partial (individual caches are now strictly bounded: `128` bitmap / `4,096` `ThumbnailCache` / `8,192` `icon_cache` / `256` tab thumb; unification pending).*
+8. **Shell thumbnail cache instead of bundled decoders** — *Adopted on Windows (`IShellItemImageFactory` + disk PNG cache) with pure-Rust fallbacks (`image`, `pdfium-render`, `betteroffice-*`).*
+9. **Defer everything past first paint** — *Adopted (`wallpaper_mica`, metadata Phase 2, Git Phase 2.5, icons Phase 3, Home drives/KnownFolders).*
+10. **Command-table architecture** — *Adopted (`ActionRegistry` + keybindings + Omnibar `>` Command Palette + `locales/{en,es,fr}/messages.ftl`).*
 
 ## 11. Explicit unknowns (need Ghidra or runtime tracing)
 

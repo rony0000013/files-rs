@@ -39,12 +39,24 @@ impl ReleaseInfo {
             .unwrap_or(&self.tag_name)
     }
 
-    /// Compare two semantic versions (simple dot-separated comparison).
+    /// Compare two semantic versions with pre-release awareness.
     pub fn compare_versions(a: &str, b: &str) -> Ordering {
-        let a = a.strip_prefix('v').or_else(|| a.strip_prefix('V')).unwrap_or(a);
-        let b = b.strip_prefix('v').or_else(|| b.strip_prefix('V')).unwrap_or(b);
-        let a_parts: Vec<u64> = a.split('.').filter_map(|s| s.parse::<u64>().ok()).collect();
-        let b_parts: Vec<u64> = b.split('.').filter_map(|s| s.parse::<u64>().ok()).collect();
+        fn parse(v: &str) -> (Vec<u64>, Option<&str>) {
+            let v = v.strip_prefix('v').or_else(|| v.strip_prefix('V')).unwrap_or(v);
+            let v = v.split_once('+').map(|(left, _)| left).unwrap_or(v);
+            let (core, pre) = match v.split_once('-') {
+                Some((c, p)) => (c, Some(p)),
+                None => (v, None),
+            };
+            let nums = core
+                .split('.')
+                .map(|s| s.parse::<u64>().unwrap_or(0))
+                .collect();
+            (nums, pre)
+        }
+
+        let (a_parts, a_pre) = parse(a);
+        let (b_parts, b_pre) = parse(b);
 
         for i in 0..a_parts.len().max(b_parts.len()) {
             let a_val = a_parts.get(i).copied().unwrap_or(0);
@@ -55,7 +67,33 @@ impl ReleaseInfo {
                 Ordering::Equal => continue,
             }
         }
-        Ordering::Equal
+        match (a_pre, b_pre) {
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(ap), Some(bp)) => {
+                let mut ai = ap.split('.');
+                let mut bi = bp.split('.');
+                loop {
+                    match (ai.next(), bi.next()) {
+                        (None, None) => return Ordering::Equal,
+                        (None, Some(_)) => return Ordering::Less,
+                        (Some(_), None) => return Ordering::Greater,
+                        (Some(x), Some(y)) => {
+                            let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                                (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+                                (Ok(_), Err(_)) => Ordering::Less,
+                                (Err(_), Ok(_)) => Ordering::Greater,
+                                (Err(_), Err(_)) => x.cmp(y),
+                            };
+                            if ord != Ordering::Equal {
+                                return ord;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -127,9 +165,15 @@ impl AppUpdateService {
 
     /// Execute a curl GET request and return the response body.
     fn curl_get(url: &str) -> Result<String, String> {
-        let output = std::process::Command::new("curl")
+        let mut cmd = std::process::Command::new("curl");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let output = cmd
             .args([
-                "-sS",
+                "-fsSL",
                 "--connect-timeout",
                 "2",
                 "-m",
@@ -137,7 +181,7 @@ impl AppUpdateService {
                 "-H",
                 "Accept: application/vnd.github+json",
                 "-H",
-                "User-Agent: files-rs/0.1.0",
+                concat!("User-Agent: files-rs/", env!("CARGO_PKG_VERSION")),
                 url,
             ])
             .output()
@@ -198,11 +242,17 @@ impl AppUpdateService {
 
     /// Parse a list of releases from JSON (GitHub API /releases).
     fn parse_releases_json(json: &str) -> Result<Vec<ReleaseInfo>, String> {
-        let values: Vec<serde_json::Value> = serde_json::from_str(json)
+        let root: serde_json::Value = serde_json::from_str(json)
             .map_err(|e| format!("Failed to parse releases JSON: {}", e))?;
+        if let Some(msg) = root.get("message").and_then(|m| m.as_str()) {
+            return Err(format!("GitHub API error: {}", msg));
+        }
+        let values = root
+            .as_array()
+            .ok_or_else(|| "Expected releases JSON array".to_string())?;
 
         let mut releases = Vec::new();
-        for value in &values {
+        for value in values {
             if let Some(tag_name) = value.get("tag_name").and_then(|v| v.as_str()) {
                 releases.push(ReleaseInfo {
                     tag_name: tag_name.to_string(),
@@ -259,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn test_version_strips_V_prefix() {
+    fn test_version_strips_uppercase_v_prefix() {
         let r = ReleaseInfo {
             tag_name: "V1.0.0".into(),
             ..Default::default()
@@ -355,10 +405,18 @@ mod tests {
 
     #[test]
     fn test_compare_versions_non_numeric_fallback() {
-        // Non-numeric parts are treated as 0
+        // Non-numeric core parts fall back to 0, while SemVer pre-releases sort before final release.
+        assert_eq!(
+            ReleaseInfo::compare_versions("0.1.abc", "0.1.0"),
+            Ordering::Equal
+        );
         assert_eq!(
             ReleaseInfo::compare_versions("0.1.0-beta", "0.1.0"),
-            Ordering::Equal
+            Ordering::Less
+        );
+        assert_eq!(
+            ReleaseInfo::compare_versions("0.1.0-alpha.1", "0.1.0-beta"),
+            Ordering::Less
         );
     }
 
@@ -494,6 +552,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "performs live network/DNS curl lookup"]
     fn test_curl_get_nonexistent_url() {
         // Should fail gracefully, not panic
         let result = AppUpdateService::curl_get("https://nonexistent.domain.local/test");

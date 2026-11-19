@@ -16,10 +16,10 @@ In GPUI 0.2.2, the correct pattern for managing shared, observable state is usin
 ## 2. Entity Insertion Pattern
 
 **Issue:**
-`cx.insert_entity(T::new())` failed because the method requires two arguments: a `Reservation<T>` and a builder closure.
+`cx.insert_entity(T::new())` failed because the method requires two arguments: a `Reservation<T>` and a builder closure. (When a pre-reserved ID is not required, `cx.new(|_cx| T::new())` is the standard concise shorthand.)
 
 **Resolution:**
-The entity must be reserved before it is inserted to ensure stable indexing.
+The entity must be reserved before it is inserted to ensure stable indexing when a pre-reserved handle is needed:
 ```rust
 let reservation = cx.reserve_entity();
 let entity = cx.insert_entity(reservation, move |_cx| T::new());
@@ -68,20 +68,20 @@ Ensuring that changes to a global `Entity<SettingsModel>` trigger a re-render of
 ## 6. Windows 11 Mica / Mica Alt Backdrop & Translucent Surface Layering
 
 **Issue:**
-Calling `window_vibrancy::apply_mica` alone resulted in a solid black/grey background because `WindowOptions::window_background` defaulted to `WindowBackgroundAppearance::Opaque` and `UiConstants` used `0xFF` alpha fills.
+GPUI `0.2.2` only defines `WindowBackgroundAppearance::{Opaque, Transparent, Blurred}` (`MicaAltBackdrop`/`MicaBackdrop` do not exist). Both `Transparent` (`TRANSPARENTGRADIENT`) and `Blurred` (`ACRYLICBLURBEHIND`) install legacy Win32 accent policies that fight `window_vibrancy`'s `DWMWA_SYSTEMBACKDROP_TYPE`, causing opaque/broken composition, while opaque `0xFF` surface fills blocked any backdrop bleed-through.
 
 **Resolution:**
-1. Set `window_background: WindowBackgroundAppearance::MicaAltBackdrop` (or `MicaBackdrop`) in `gpui::WindowOptions` (`src/main.rs`).
-2. Call `window_vibrancy::apply_tabbed(&win, Some(true))` when `mica_alt` is enabled, or `window_vibrancy::apply_mica(&win, Some(true))` for standard Mica.
-3. Use translucent surface alphas in `UiConstants` (`BG_MAIN_RGBA = 0x191919CC`, `BG_MAIN_MICA_ALT_RGBA = 0x141414CC`, `BG_SIDEBAR_RGBA = 0x1F1F1FB3`, `BG_TAB_BAR_RGBA = 0x14141499`) so the DWM backdrop shows through.
+1. Set `window_background: WindowBackgroundAppearance::Opaque` by default in `gpui::WindowOptions` (`src/main.rs`), or `Transparent` only when `appearance.transparent_window` is enabled.
+2. Call `window_vibrancy::apply_tabbed(&*window, Some(true))` when `mica_alt` is enabled, or `window_vibrancy::apply_mica(&*window, Some(true))` for standard Mica.
+3. Render `wallpaper_mica` blurred wallpaper beneath Unibody translucent surfaces in `UiConstants` (`BG_MICA_ROOT_RGBA = 0x1F1F1FA6`, `BG_MAIN_MICA_ALT_RGBA = 0x161616D4`, `BG_UNIBODY_LAYER_RGBA = 0xFFFFFF0A`, `BG_MAIN_RGBA = 0xFFFFFF0D`, `BG_SIDEBAR_RGBA = 0xFFFFFF0A`, `BG_TAB_BAR_RGBA = 0x00000000`, `BG_FLYOUT_MICA_RGBA = 0x202020F0`, `CARD_STROKE_RGBA = 0xFFFFFF0F`).
 
-## 7. Single-Clock Display-Refresh-Rate Spring Physics
+## 7. Single-Clock Display-Refresh-Rate Spring Physics & Smooth Scrolling
 
 **Issue:**
 Spawning a detached `8ms` timer loop inside `on_scroll_wheel` (`bouncy_scroll_handler_with_handle`) while `AppWindow::render()` also called `tick_bouncy_scrolls()` caused two independent clocks to step the same spring state, producing jitter on 144 Hz monitors.
 
 **Resolution:**
-Set `state.animating = true` in the scroll wheel handler and let `AppWindow::render()` drive `tick_bouncy_scrolls()` using the real frame delta `dt` and `window.request_animation_frame()`.
+Update `target_offset` and set `state.animating = true` in the scroll wheel handler, and let `AppWindow::render()` drive `tick_bouncy_scrolls()` (`SMOOTH_SCROLL_SPEED = 24.0` exponential target interpolation plus `SPRING_STIFFNESS = 220.0`, `SPRING_DAMPING = 32.0` overscroll spring) using the real frame delta `dt` and `window.request_animation_frame()`.
 
 ## 8. $O(1)$-Indexed Progressive Directory Loading with `CancelGuard`
 
@@ -89,16 +89,16 @@ Set `state.animating = true` in the scroll wheel handler and let `AppWindow::ren
 Enriching 50,000 items in 100-item chunks using `items.iter_mut().find(|i| i.path == path)` caused $O(N^2)$ linear scans and 500 full vector clones, stalling the UI thread. Furthermore, rapid navigation caused overlapping loads to race.
 
 **Resolution:**
-1. Store `nav_cancel_guard: CancelGuard` in `AppState` and call `let cancel_token = self.state.nav_cancel_guard.reset();` at the start of `AppWindow::navigate()`.
-2. Record `(idx, FilesPath)` during Phase 1 and enrich items in `2,048`-item batches using direct slice indexing (`this.state.main_view.items.get_mut(idx)`), reducing Phase 2 from $O(N^2)$ to $O(N)$.
+1. Store `nav_cancel_guard: CancelGuard` and `nav_cancel_guard_secondary: CancelGuard` in `AppState`, and call `let cancel_token = self.state.nav_cancel_guard.reset();` (or secondary for Dual Pane) at the start of navigation.
+2. Record `(idx, FilesPath)` during Phase 1 and enrich items in `2,048`-item batches using path-verified $O(1)$ indexing via `apply_enriched_batch_to_view` (direct `items.get_mut(idx)` when unchanged, lazy `HashMap` fallback if re-sorted during load).
 
-## 9. Virtualizing Grouped Views with `uniform_list`
+## 9. Virtualizing Variable-Height Grouped Views (`render_virtualized_grouped_list`)
 
 **Issue:**
-Using `.overflow_y_scroll().children(...)` for grouped views created thousands of layout nodes immediately when grouping a large directory.
+Using `.overflow_y_scroll().children(...)` for grouped views created thousands of layout nodes immediately when grouping a large directory, while GPUI `0.2.2`'s `uniform_list` measures only item `0` (a 28–32px group header) and forces every subsequent file row, card, or grid row to that fixed height.
 
 **Resolution:**
-Flatten group headers (`GroupedDetailsRow::Header`) and item rows (`GroupedDetailsRow::Item`) into a single `Rc<Vec<GroupedDetailsRow>>` and render it through GPUI's `uniform_list`, preserving $O(\text{viewport})$ virtualization even when grouping is enabled.
+Flatten group headers (`GroupedItemType::Header`) and items (`GroupedItemType::Item` / `GridRow`) with explicit per-entry heights, and render via custom binary-searched windowed virtualization (`MainViewState::render_virtualized_grouped_list` in `src/ui/views/main_view_grouped.rs`), inserting top/bottom spacer `div`s and constructing only visible viewport rows plus overscan.
 
 ---
-*Last Updated: 2026-10-14*
+*Last Updated: 2026-11-20*
