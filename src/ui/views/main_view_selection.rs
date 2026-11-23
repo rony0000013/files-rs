@@ -615,6 +615,7 @@ impl MainViewState {
             hovered_target_folder: None,
             hovered_target_label: None,
             os_drag_dispatched: false,
+            anim_progress: 0.0,
         };
     }
 

@@ -214,6 +214,9 @@ impl AppWindow {
 
         let cancel_token = if is_secondary {
             if !same_path_refresh {
+                self.state.secondary_view.filter_text.clear();
+                self.state.secondary_view.show_filter_bar = false;
+                self.state.secondary_view.nav_entrance_progress = 0.0;
                 self.state.secondary_view.selected_indices.clear();
                 self.state.secondary_view.selection_anchor_index = None;
                 self.state.secondary_view.last_clicked_index = None;
@@ -230,6 +233,8 @@ impl AppWindow {
             self.state.nav_cancel_guard_secondary.reset()
         } else {
             if !same_path_refresh {
+                self.reset_search_and_filter_state(false, cx);
+                self.state.main_view.nav_entrance_progress = 0.0;
                 self.state.main_view.selected_indices.clear();
                 self.state.main_view.selection_anchor_index = None;
                 self.state.main_view.last_clicked_index = None;
@@ -319,7 +324,7 @@ impl AppWindow {
 
         let active_tab = self.state.navigation.read(cx).tabs.active_tab().clone();
         let settings_model = self.state.settings.read(cx);
-        let has_custom_prefs = settings_model.config().has_folder_preferences(&path);
+        let is_view_locked = settings_model.config().is_folder_view_locked(&path);
         let prefs = settings_model.config().get_folder_preferences(&path);
         let app_prefs = settings_model.config().preferences.clone();
         let calc_folder_sizes = settings_model.config().view.calculate_folder_sizes;
@@ -331,14 +336,27 @@ impl AppWindow {
                 &mut self.state.main_view
             };
 
-            target_view.view_lock_enabled = has_custom_prefs;
-            if has_custom_prefs {
+            target_view.view_lock_enabled = is_view_locked;
+            if is_view_locked {
                 target_view.view_mode = prefs.view_mode;
                 target_view.zoom_level = prefs.zoom_level;
             } else {
                 target_view.view_mode = active_tab.view_mode;
                 target_view.zoom_level =
                     active_tab.get_zoom_for_view(active_tab.view_mode);
+            }
+
+            if !same_path_refresh || target_view.items.is_empty() {
+                target_view.sort.column = prefs.sort_by.clone();
+                target_view.sort.ascending = prefs.sort_ascending;
+                target_view.sort.folders_first = prefs.folder_on_top;
+                target_view.sort.files_first = prefs.files_first;
+                target_view.group_by = prefs.group_by;
+                target_view.group_ascending = prefs.group_ascending;
+                if !same_path_refresh {
+                    target_view.collapsed_groups.clear();
+                }
+                target_view.bump_items_revision();
             }
 
             if !same_path_refresh {

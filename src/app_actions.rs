@@ -2242,6 +2242,12 @@ impl AppWindow {
         let path = self.state.pane_view(active_pane).primary_path.clone();
         let view_mode = self.state.pane_view(active_pane).view_mode;
         let zoom_level = self.state.pane_view(active_pane).zoom_level;
+        let sort_col = self.state.pane_view(active_pane).sort.column.clone();
+        let sort_asc = self.state.pane_view(active_pane).sort.ascending;
+        let folders_first = self.state.pane_view(active_pane).sort.folders_first;
+        let files_first = self.state.pane_view(active_pane).sort.files_first;
+        let group_by = self.state.pane_view(active_pane).group_by;
+        let group_ascending = self.state.pane_view(active_pane).group_ascending;
         let settings = self.state.settings.clone();
 
         settings.update(cx, move |s, _cx| {
@@ -2251,14 +2257,21 @@ impl AppWindow {
                     crate::config::config::FolderPreferences {
                         view_mode,
                         zoom_level,
-                        sort_by: s.config.view.sort_by.clone(),
-                        sort_ascending: s.config.view.sort_ascending,
-                        folder_on_top: s.config.view.folder_on_top,
-                        group_by: s.config.view.group_by,
+                        sort_by: sort_col,
+                        sort_ascending: sort_asc,
+                        folder_on_top: folders_first,
+                        files_first,
+                        group_by,
+                        group_ascending,
+                        view_locked: true,
                     },
                 );
-            } else {
-                s.config.remove_folder_preferences(&path);
+            } else if let Some(existing) = s
+                .config
+                .folder_preferences
+                .get_mut(&path.to_string_lossy().into_owned())
+            {
+                existing.view_locked = false;
             }
             let _ = s.config.save();
         });
@@ -4151,6 +4164,10 @@ impl AppWindow {
         self.state.main_view.zoom_level = new_zoom;
         self.state.secondary_view.view_mode = mode;
         self.state.secondary_view.zoom_level = new_zoom;
+        if old_mode != mode {
+            self.state.main_view.nav_entrance_progress = 0.0;
+            self.state.secondary_view.nav_entrance_progress = 0.0;
+        }
 
         if matches!(mode, ViewMode::Tree) {
             self.state.main_view.enter_tree_mode();
@@ -4186,17 +4203,11 @@ impl AppWindow {
 
             // Save to per-directory preferences if lock is enabled
             if view_lock {
-                s.config.set_folder_preferences(
-                    &path,
-                    crate::config::config::FolderPreferences {
-                        view_mode: mode,
-                        zoom_level,
-                        sort_by: s.config.view.sort_by.clone(),
-                        sort_ascending: s.config.view.sort_ascending,
-                        folder_on_top: s.config.view.folder_on_top,
-                        group_by: s.config.view.group_by,
-                    },
-                );
+                let mut prefs = s.config.get_folder_preferences(&path);
+                prefs.view_mode = mode;
+                prefs.zoom_level = zoom_level;
+                prefs.view_locked = true;
+                s.config.set_folder_preferences(&path, prefs);
             }
             let _ = s.config.save();
         });
@@ -4694,22 +4705,38 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Cycle through the 3 folder/file sort placement states:
+    /// Cycle through the 3 folder/file sort placement states for the active pane:
     /// `"folders_first"` -> `"files_first"` -> `"together"` -> `"folders_first"`.
     pub fn cycle_sort_priority(&mut self, cx: &mut Context<Self>) {
-        let current = if self.state.main_view.sort.folders_first {
-            "folders_first"
-        } else if self.state.main_view.sort.files_first {
-            "files_first"
+        let pane_focus = self.state.active_pane_focus();
+        let active_path = {
+            let view = self.state.pane_view_mut(pane_focus);
+            let (next_folders, next_files) = if view.sort.folders_first {
+                (false, true)
+            } else if view.sort.files_first {
+                (false, false)
+            } else {
+                (true, false)
+            };
+            view.sort.folders_first = next_folders;
+            view.sort.files_first = next_files;
+            view.bump_items_revision();
+            view.primary_path.clone()
+        };
+        let other_pane = if pane_focus == crate::core::navigation_manager::PaneFocus::Primary {
+            crate::core::navigation_manager::PaneFocus::Secondary
         } else {
-            "together"
+            crate::core::navigation_manager::PaneFocus::Primary
         };
-        let next = match current {
-            "folders_first" => "files_first",
-            "files_first" => "together",
-            _ => "folders_first",
-        };
-        self.set_string_setting("sort_priority", next.to_string(), cx);
+        if self.state.pane_view(other_pane).primary_path == active_path {
+            let src_sort = self.state.pane_view(pane_focus).sort.clone();
+            let other = self.state.pane_view_mut(other_pane);
+            other.sort = src_sort;
+            other.bump_items_revision();
+        }
+        self.sync_pane_selection_model(pane_focus, cx);
+        self.persist_active_folder_preferences(pane_focus, cx);
+        cx.notify();
     }
 
     pub fn set_backdrop_material(&mut self, material: String, cx: &mut Context<Self>) {
@@ -5025,26 +5052,81 @@ impl AppWindow {
         cx.notify();
     }
 
-    pub fn set_sort_column(&mut self, col: crate::config::config::SortBy, cx: &mut Context<Self>) {
-        let pane_focus = self.state.active_pane_focus();
-        let asc = {
-            let view = self.state.pane_view_mut(pane_focus);
-            view.toggle_sort(col.clone());
-            view.bump_items_revision();
-            view.sort.ascending
+    /// Persist sorting and grouping changes for the active pane's current folder
+    /// (or globally when `sync_folder_preferences` is enabled).
+    pub(crate) fn persist_active_folder_preferences(
+        &mut self,
+        pane_focus: crate::core::navigation_manager::PaneFocus,
+        cx: &mut Context<Self>,
+    ) {
+        let (
+            path,
+            is_directory,
+            view_mode,
+            zoom_level,
+            sort_by,
+            sort_ascending,
+            folder_on_top,
+            files_first,
+            group_by,
+            group_ascending,
+            view_lock,
+        ) = {
+            let view = self.state.pane_view(pane_focus);
+            (
+                view.primary_path.clone(),
+                matches!(view.target, crate::ui::views::types::ViewTarget::Directory(_)),
+                view.view_mode,
+                view.zoom_level,
+                view.sort.column.clone(),
+                view.sort.ascending,
+                view.sort.folders_first,
+                view.sort.files_first,
+                view.group_by,
+                view.group_ascending,
+                view.view_lock_enabled,
+            )
         };
-        // Keep main_view synced if primary
-        if pane_focus != crate::core::navigation_manager::PaneFocus::Primary {
-            self.state.main_view.sort = self.state.secondary_view.sort.clone();
-            self.state.main_view.bump_items_revision();
-        }
-        self.sync_pane_selection_model(pane_focus, cx);
         let settings = self.state.settings.clone();
         settings.update(cx, move |s, _cx| {
-            s.config.view.sort_by = col;
-            s.config.view.sort_ascending = asc;
+            s.config.update_folder_sort_and_group(
+                &path,
+                is_directory,
+                view_mode,
+                zoom_level,
+                sort_by,
+                sort_ascending,
+                folder_on_top,
+                files_first,
+                group_by,
+                group_ascending,
+                view_lock,
+            );
             let _ = s.config.save();
         });
+    }
+
+    pub fn set_sort_column(&mut self, col: crate::config::config::SortBy, cx: &mut Context<Self>) {
+        let pane_focus = self.state.active_pane_focus();
+        let active_path = {
+            let view = self.state.pane_view_mut(pane_focus);
+            view.toggle_sort(col);
+            view.bump_items_revision();
+            view.primary_path.clone()
+        };
+        let other_pane = if pane_focus == crate::core::navigation_manager::PaneFocus::Primary {
+            crate::core::navigation_manager::PaneFocus::Secondary
+        } else {
+            crate::core::navigation_manager::PaneFocus::Primary
+        };
+        if self.state.pane_view(other_pane).primary_path == active_path {
+            let src_sort = self.state.pane_view(pane_focus).sort.clone();
+            let other = self.state.pane_view_mut(other_pane);
+            other.sort = src_sort;
+            other.bump_items_revision();
+        }
+        self.sync_pane_selection_model(pane_focus, cx);
+        self.persist_active_folder_preferences(pane_focus, cx);
         cx.notify();
     }
 
@@ -5059,35 +5141,48 @@ impl AppWindow {
             SortBy::DateCreated => SortBy::Tag,
             SortBy::Tag => SortBy::Name,
         };
-        {
+        let active_path = {
             let view = self.state.pane_view_mut(pane_focus);
-            view.sort.column = next.clone();
+            view.sort.column = next;
             view.bump_items_revision();
+            view.primary_path.clone()
+        };
+        let other_pane = if pane_focus == crate::core::navigation_manager::PaneFocus::Primary {
+            crate::core::navigation_manager::PaneFocus::Secondary
+        } else {
+            crate::core::navigation_manager::PaneFocus::Primary
+        };
+        if self.state.pane_view(other_pane).primary_path == active_path {
+            let src_sort = self.state.pane_view(pane_focus).sort.clone();
+            let other = self.state.pane_view_mut(other_pane);
+            other.sort = src_sort;
+            other.bump_items_revision();
         }
         self.sync_pane_selection_model(pane_focus, cx);
-        let settings = self.state.settings.clone();
-        settings.update(cx, move |s, _cx| {
-            s.config.view.sort_by = next;
-            let _ = s.config.save();
-        });
+        self.persist_active_folder_preferences(pane_focus, cx);
         cx.notify();
     }
 
     pub fn set_sort_ascending(&mut self, ascending: bool, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
-        {
+        let active_path = {
             let view = self.state.pane_view_mut(pane_focus);
             view.sort.ascending = ascending;
             view.bump_items_revision();
+            view.primary_path.clone()
+        };
+        let other_pane = if pane_focus == crate::core::navigation_manager::PaneFocus::Primary {
+            crate::core::navigation_manager::PaneFocus::Secondary
+        } else {
+            crate::core::navigation_manager::PaneFocus::Primary
+        };
+        if self.state.pane_view(other_pane).primary_path == active_path {
+            let other = self.state.pane_view_mut(other_pane);
+            other.sort.ascending = ascending;
+            other.bump_items_revision();
         }
-        self.state.main_view.sort.ascending = ascending;
-        self.state.main_view.bump_items_revision();
         self.sync_pane_selection_model(pane_focus, cx);
-        let settings = self.state.settings.clone();
-        settings.update(cx, move |s, _cx| {
-            s.config.view.sort_ascending = ascending;
-            let _ = s.config.save();
-        });
+        self.persist_active_folder_preferences(pane_focus, cx);
         cx.notify();
     }
 
@@ -5096,7 +5191,7 @@ impl AppWindow {
             self.sync_directory_tags(cx);
         }
         let pane_focus = self.state.active_pane_focus();
-        {
+        let (active_path, group_ascending) = {
             let view = self.state.pane_view_mut(pane_focus);
             if view.group_by == group && group != crate::config::config::GroupColumn::None {
                 view.group_ascending = !view.group_ascending;
@@ -5112,13 +5207,21 @@ impl AppWindow {
                     .set_offset(gpui::point(px(0.0), px(0.0)));
             }
             view.bump_items_revision();
+            (view.primary_path.clone(), view.group_ascending)
+        };
+        let other_pane = if pane_focus == crate::core::navigation_manager::PaneFocus::Primary {
+            crate::core::navigation_manager::PaneFocus::Secondary
+        } else {
+            crate::core::navigation_manager::PaneFocus::Primary
+        };
+        if self.state.pane_view(other_pane).primary_path == active_path {
+            let other = self.state.pane_view_mut(other_pane);
+            other.group_by = group;
+            other.group_ascending = group_ascending;
+            other.bump_items_revision();
         }
         self.sync_pane_selection_model(pane_focus, cx);
-        let settings = self.state.settings.clone();
-        settings.update(cx, move |s, _cx| {
-            s.config.view.group_by = group;
-            let _ = s.config.save();
-        });
+        self.persist_active_folder_preferences(pane_focus, cx);
         cx.notify();
     }
 
@@ -5128,6 +5231,7 @@ impl AppWindow {
             self.state.main_view.toolbar_customization.active_flyout = None;
         } else {
             self.state.main_view.toolbar_customization.active_flyout = Some(flyout_id.to_string());
+            self.state.overlay_entrance_progress = 0.0;
         }
         cx.notify();
     }

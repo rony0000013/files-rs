@@ -87,6 +87,36 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
+/// Responsive visibility layout for the status bar based on available width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusBarLayout {
+    pub show_git_labels: bool,
+    pub show_git_section: bool,
+    pub show_type_counts: bool,
+    pub show_sort_and_lock: bool,
+    pub show_view_mode_label: bool,
+    pub show_terminal_btn: bool,
+    pub show_zoom_pill: bool,
+    pub compact_selection_text: bool,
+    pub show_selected_size: bool,
+}
+
+impl StatusBarLayout {
+    pub fn for_width(width: f32) -> Self {
+        Self {
+            show_git_labels: width >= 820.0,
+            show_git_section: width >= 700.0,
+            show_type_counts: width >= 620.0,
+            show_sort_and_lock: width >= 520.0,
+            show_view_mode_label: width >= 480.0,
+            show_terminal_btn: width >= 430.0,
+            show_zoom_pill: width >= 380.0,
+            compact_selection_text: width < 520.0,
+            show_selected_size: width >= 400.0,
+        }
+    }
+}
+
 pub struct StatusBarView;
 
 impl StatusBarView {
@@ -94,6 +124,7 @@ impl StatusBarView {
         div()
             .w(px(1.0))
             .h(px(18.0))
+            .flex_shrink_0()
             .bg(rgba(UiConstants::DIVIDER_RGBA))
     }
 
@@ -101,10 +132,12 @@ impl StatusBarView {
         state: &StatusBarState,
         app: &AppState,
         view: Entity<crate::app::AppWindow>,
+        available_width: f32,
     ) -> impl IntoElement {
         use crate::config::config::ViewMode;
         use crate::storage::storage::FileType;
 
+        let layout = StatusBarLayout::for_width(available_width);
         let active_pane = app.active_pane_focus();
         let pv = app.pane_view(active_pane);
         let zoom_level = pv.zoom_level.clamp(0.0, 1.0);
@@ -177,7 +210,9 @@ impl StatusBarView {
         };
 
         let selected_count_text = if state.selected_count > 0 {
-            if state.selected_count == 1 {
+            if layout.compact_selection_text {
+                Some(format!("{} selected", state.selected_count))
+            } else if state.selected_count == 1 {
                 Some("1 item selected".to_string())
             } else {
                 Some(format!("{} items selected", state.selected_count))
@@ -186,7 +221,9 @@ impl StatusBarView {
             None
         };
 
-        let sel_size_label = if state.selected_size_bytes > 0 {
+        let sel_size_label = if !layout.show_selected_size {
+            None
+        } else if state.selected_size_bytes > 0 {
             Some(format_size(state.selected_size_bytes))
         } else if state.folder_size_pending {
             let dots = ".".repeat((state.spinner_frame % 4) as usize);
@@ -201,9 +238,13 @@ impl StatusBarView {
             .flex_row()
             .items_center()
             .gap(px(8.0))
+            .flex_1()
+            .min_w(px(0.0))
             .overflow_hidden()
             .child(
                 div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
                     .text_size(px(12.0))
                     .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                     .child(item_count_text),
@@ -214,6 +255,10 @@ impl StatusBarView {
                 .child(Self::vertical_divider())
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(12.0))
                         .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                         .child(sel_text),
@@ -225,6 +270,8 @@ impl StatusBarView {
                 .child(Self::vertical_divider())
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_size(px(12.0))
                         .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                         .child(size_text),
@@ -232,10 +279,20 @@ impl StatusBarView {
         }
 
         // ── RIGHT STACK (Fluent WinUI 3 + File Pilot status bar controls)
-        let mut right_row = div().flex().flex_row().items_center().gap(px(4.0));
+        let mut right_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(4.0));
 
-        if state.show_git_actions
-            && let Some(branch) = state.git_branch.as_ref() {
+        let mut right_has_preceding = false;
+
+        if layout.show_git_section
+            && state.show_git_actions
+            && let Some(branch) = state.git_branch.as_ref()
+        {
+            if layout.show_git_labels {
                 let v_git_sync = view.clone();
                 right_row = right_row
                     .child(
@@ -264,99 +321,111 @@ impl StatusBarView {
                             )
                             .child(
                                 div()
+                                    .whitespace_nowrap()
                                     .text_size(px(12.0))
                                     .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                                     .child("0 ↑  0 ↓"),
                             ),
                     )
-                    .child(Self::vertical_divider())
-                    .child(
-                        div()
-                            .id("status-git-branch")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_family(UiConstants::FONT_ICONS)
-                                    .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
-                                    .child("\u{E8AD}"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                    .child(branch.clone()),
-                            ),
-                    )
                     .child(Self::vertical_divider());
             }
 
-        // Open in Terminal button (`\u{E756}`)
-        {
-            let v_term = view.clone();
-            let v_term_hover = view.clone();
-            right_row = right_row
-                .child(
-                    div()
-                        .id("status-open-terminal")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px(px(6.0))
-                        .py(px(4.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                        .hover(|s| {
-                            s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA))
-                                .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                        })
-                        .on_hover(move |hovered, win, cx| {
-                            let h = *hovered;
-                            let pos = win.mouse_position();
-                            let v = v_term_hover.clone();
-                            v.update(cx, |this, cx| {
-                                if h {
-                                    this.start_button_tooltip(
-                                        "Open in Terminal".to_string(),
-                                        None,
-                                        pos,
-                                        cx,
-                                    );
-                                } else {
-                                    this.stop_button_tooltip(cx);
-                                }
-                            });
-                        })
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            v_term.update(cx, |this, cx| {
-                                this.stop_button_tooltip(cx);
-                                this.dispatch_action(
-                                    crate::core::action_registry::ActionKind::OpenTerminal,
-                                    cx,
-                                );
-                            });
-                        })
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_family(UiConstants::FONT_ICONS)
-                                .child("\u{E756}"),
-                        ),
-                )
-                .child(Self::vertical_divider());
+            right_row = right_row.child(
+                div()
+                    .id("status-git-branch")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
+                            .child("\u{E8AD}"),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(110.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.0))
+                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                            .child(branch.clone()),
+                    ),
+            );
+            right_has_preceding = true;
         }
 
-        // 1. Folders count indicator (`\u{E8B7}` + count)
-        {
+        // Open in Terminal button (`\u{E756}`)
+        if layout.show_terminal_btn {
+            if right_has_preceding {
+                right_row = right_row.child(Self::vertical_divider());
+            }
+            let v_term = view.clone();
+            let v_term_hover = view.clone();
+            right_row = right_row.child(
+                div()
+                    .id("status-open-terminal")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .hover(|s| {
+                        s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                    })
+                    .on_hover(move |hovered, win, cx| {
+                        let h = *hovered;
+                        let pos = win.mouse_position();
+                        let v = v_term_hover.clone();
+                        v.update(cx, |this, cx| {
+                            if h {
+                                this.start_button_tooltip(
+                                    "Open in Terminal".to_string(),
+                                    None,
+                                    pos,
+                                    cx,
+                                );
+                            } else {
+                                this.stop_button_tooltip(cx);
+                            }
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_term.update(cx, |this, cx| {
+                            this.stop_button_tooltip(cx);
+                            this.dispatch_action(
+                                crate::core::action_registry::ActionKind::OpenTerminal,
+                                cx,
+                            );
+                        });
+                    })
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .child("\u{E756}"),
+                    ),
+            );
+            right_has_preceding = true;
+        }
+
+        // 1. Folders count indicator (`\u{E8B7}` + count) & 2. Files count indicator (`\u{E7C3}` + count)
+        if layout.show_type_counts {
+            if right_has_preceding {
+                right_row = right_row.child(Self::vertical_divider());
+            }
             let v_folders_hover = view.clone();
             let folder_tip = if state.selected_count > 0 {
                 format!(
@@ -399,15 +468,13 @@ impl StatusBarView {
                     )
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_size(px(12.0))
                             .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                             .child(folder_count_label),
                     ),
             );
-        }
 
-        // 2. Files count indicator (`\u{E7C3}` + count)
-        {
             let v_files_hover = view.clone();
             let file_tip = if state.selected_count > 0 {
                 format!("{} of {} files selected", selected_files, state.file_count)
@@ -447,15 +514,17 @@ impl StatusBarView {
                     )
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .text_size(px(12.0))
                             .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                             .child(file_count_label),
                     ),
             );
+            right_has_preceding = true;
         }
 
         // 3. 3-state Folder/File Sort Placement Toggle (Folders first -> Files first -> Interleaved)
-        {
+        if layout.show_sort_and_lock {
             let v_sort_click = view.clone();
             let v_sort_hover = view.clone();
             let tip_str = sort_prio_tooltip.to_string();
@@ -528,6 +597,7 @@ impl StatusBarView {
                             .child(badge)
                     })),
             );
+            right_has_preceding = true;
         }
 
         // 4. View Mode Switcher, Lock Folder Option & Scrollable Zoom Controls (File Pilot + WinUI 3 Fluent style)
@@ -546,9 +616,12 @@ impl StatusBarView {
             let btn_w = 56.0;
             let fill_w = (btn_w * zoom_clamped).round();
 
-            right_row = right_row
-                .child(Self::vertical_divider())
-                .child(
+            if right_has_preceding {
+                right_row = right_row.child(Self::vertical_divider());
+            }
+
+            if layout.show_sort_and_lock {
+                right_row = right_row.child(
                     div()
                         .id("status-lock-folder-view")
                         .flex()
@@ -597,79 +670,86 @@ impl StatusBarView {
                                 })
                                 .child(if is_locked { "\u{E72E}" } else { "\u{E785}" }),
                         ),
-                )
+                );
+            }
+
+            let mut view_mode_btn = div()
+                .id("status-view-mode")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(7.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .bg(if is_zoom_menu_open {
+                    rgba(UiConstants::BG_ITEM_HOVER_RGBA)
+                } else {
+                    rgba(0x00000000u32)
+                })
+                .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                .on_hover(move |hovered, win, cx| {
+                    let h = *hovered;
+                    let pos = win.mouse_position();
+                    let v = v_mode_hover.clone();
+                    v.update(cx, |this, cx| {
+                        if h {
+                            this.start_button_tooltip(
+                                "View layout (scroll on hover to zoom)".to_string(),
+                                None,
+                                pos,
+                                cx,
+                            );
+                        } else {
+                            this.stop_button_tooltip(cx);
+                        }
+                    });
+                })
+                .on_scroll_wheel(move |event, _win, cx| {
+                    cx.stop_propagation();
+                    let delta = event.delta.pixel_delta(px(22.0));
+                    let delta_y: f32 = delta.y.into();
+                    if delta_y.abs() < 0.25 {
+                        return;
+                    }
+                    let step = if delta_y > 0.0 { 0.05 } else { -0.05 };
+                    v_mode_wheel.update(cx, |this, cx| {
+                        let next = (this.state.main_view.zoom_level + step).clamp(0.0, 1.0);
+                        this.set_zoom_level(next, cx);
+                    });
+                })
+                .on_mouse_down(MouseButton::Left, move |event, _win, cx| {
+                    v_mode_click.update(cx, |this, cx| {
+                        this.stop_button_tooltip(cx);
+                        let mut pos = event.position;
+                        pos.y -= px(320.0);
+                        pos.x -= px(260.0);
+                        this.open_zoom_slider(pos, cx);
+                    });
+                })
                 .child(
                     div()
-                        .id("status-view-mode")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .bg(if is_zoom_menu_open {
-                            rgba(UiConstants::BG_ITEM_HOVER_RGBA)
-                        } else {
-                            rgba(0x00000000u32)
-                        })
-                        .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
-                        .on_hover(move |hovered, win, cx| {
-                            let h = *hovered;
-                            let pos = win.mouse_position();
-                            let v = v_mode_hover.clone();
-                            v.update(cx, |this, cx| {
-                                if h {
-                                    this.start_button_tooltip(
-                                        "View layout (scroll on hover to zoom)".to_string(),
-                                        None,
-                                        pos,
-                                        cx,
-                                    );
-                                } else {
-                                    this.stop_button_tooltip(cx);
-                                }
-                            });
-                        })
-                        .on_scroll_wheel(move |event, _win, cx| {
-                            cx.stop_propagation();
-                            let delta = event.delta.pixel_delta(px(22.0));
-                            let delta_y: f32 = delta.y.into();
-                            if delta_y.abs() < 0.25 {
-                                return;
-                            }
-                            let step = if delta_y > 0.0 { 0.05 } else { -0.05 };
-                            v_mode_wheel.update(cx, |this, cx| {
-                                let next =
-                                    (this.state.main_view.zoom_level + step).clamp(0.0, 1.0);
-                                this.set_zoom_level(next, cx);
-                            });
-                        })
-                        .on_mouse_down(MouseButton::Left, move |event, _win, cx| {
-                            v_mode_click.update(cx, |this, cx| {
-                                this.stop_button_tooltip(cx);
-                                let mut pos = event.position;
-                                pos.y -= px(320.0);
-                                pos.x -= px(260.0);
-                                this.open_zoom_slider(pos, cx);
-                            });
-                        })
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_family(UiConstants::FONT_ICONS)
-                                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                .child(view_icon),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                .child(view_label),
-                        ),
-                )
-                .child(
+                        .text_size(px(12.5))
+                        .font_family(UiConstants::FONT_ICONS)
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .child(view_icon),
+                );
+
+            if layout.show_view_mode_label {
+                view_mode_btn = view_mode_btn.child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_size(px(12.0))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .child(view_label),
+                );
+            }
+
+            right_row = right_row.child(view_mode_btn);
+
+            if layout.show_zoom_pill {
+                right_row = right_row.child(
                     div()
                         .id("status-zoom-controls")
                         .relative()
@@ -761,6 +841,7 @@ impl StatusBarView {
                                 .child(format!("{}%", zoom_pct)),
                         ),
                 );
+            }
         }
 
         div()
@@ -768,6 +849,8 @@ impl StatusBarView {
             .flex()
             .items_center()
             .justify_between()
+            .gap(px(8.0))
+            .overflow_hidden()
             .h(px(UiConstants::STATUS_BAR_HEIGHT_RAW as f32))
             .w_full()
             .px(px(12.0))
@@ -800,5 +883,39 @@ mod tests {
         assert_eq!(st.folder_count, 20);
         assert_eq!(st.file_count, 100);
         assert_eq!(st.selected_count, 0);
+    }
+
+    #[test]
+    fn test_status_bar_layout_progressive_breakpoints() {
+        let wide = StatusBarLayout::for_width(1000.0);
+        assert!(wide.show_git_labels);
+        assert!(wide.show_git_section);
+        assert!(wide.show_type_counts);
+        assert!(wide.show_sort_and_lock);
+        assert!(wide.show_view_mode_label);
+        assert!(wide.show_terminal_btn);
+        assert!(wide.show_zoom_pill);
+        assert!(!wide.compact_selection_text);
+        assert!(wide.show_selected_size);
+
+        let med = StatusBarLayout::for_width(650.0);
+        assert!(!med.show_git_section);
+        assert!(med.show_type_counts);
+        assert!(med.show_sort_and_lock);
+        assert!(med.show_zoom_pill);
+
+        let narrow = StatusBarLayout::for_width(490.0);
+        assert!(!narrow.show_type_counts);
+        assert!(!narrow.show_sort_and_lock);
+        assert!(narrow.show_view_mode_label);
+        assert!(narrow.show_terminal_btn);
+        assert!(narrow.show_zoom_pill);
+        assert!(narrow.compact_selection_text);
+
+        let ultra = StatusBarLayout::for_width(340.0);
+        assert!(!ultra.show_view_mode_label);
+        assert!(!ultra.show_terminal_btn);
+        assert!(!ultra.show_zoom_pill);
+        assert!(!ultra.show_selected_size);
     }
 }

@@ -222,6 +222,8 @@ pub struct AppState {
     pub keytips_visible: bool,
     /// Temporarily highlighted button `(button_id, started_at)` after keytip activation
     pub highlighted_button: Option<(String, std::time::Instant)>,
+    /// Fluent entrance animation progress (0.0..=1.0) for dialogs, context menus, and toolbar flyouts
+    pub overlay_entrance_progress: f32,
 }
 
 impl AppState {
@@ -315,6 +317,7 @@ impl AppState {
             text_context_menu: None,
             keytips_visible: false,
             highlighted_button: None,
+            overlay_entrance_progress: 1.0,
         }
     }
 
@@ -593,6 +596,14 @@ impl TabDragState {
         self.cross_window_target = None;
     }
 
+    /// Returns `true` while any tab drag, smooth tab scroll, slot shift, or new-tab entrance animation is active.
+    pub fn has_active_animations(&self) -> bool {
+        self.is_dragging
+            || (self.scroll_target - self.scroll_offset).abs() > 0.25
+            || self.slot_shift_offsets.iter().any(|s| s.abs() > 0.3)
+            || self.new_tab_anim.is_some()
+    }
+
     /// Tick smooth scroll interpolation, tab slot shift animations, and new-tab entrance animation.
     /// Returns `true` if any animation is still in flight and requires another frame.
     pub fn tick_animations(&mut self, dt: f32) -> bool {
@@ -701,6 +712,8 @@ pub struct AppWindow {
     pub bounds_subscription: Option<Subscription>,
     /// Settle-guard task
     pub settle_task: Option<Task<()>>,
+    /// Previous dialog variant discriminant to trigger overlay entrance animations automatically
+    pub prev_dialog_disc: Option<std::mem::Discriminant<DialogType>>,
 }
 
 #[cfg(test)]

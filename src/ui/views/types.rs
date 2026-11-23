@@ -209,6 +209,166 @@ pub struct DragState {
     pub hovered_target_label: Option<String>,
     /// Whether native OS drag-and-drop (`SHDoDragDrop` / `CF_HDROP` / `text/uri-list`) was triggered for this gesture
     pub os_drag_dispatched: bool,
+    /// Fluent entrance animation progress (0.0..=1.0)
+    pub anim_progress: f32,
+}
+
+/// Viewport-bounded FLIP reflow animation state for smooth item shifting on window resize or zoom.
+#[derive(Debug, Clone)]
+pub struct ReflowAnimState {
+    pub last_cols: usize,
+    pub last_rows: usize,
+    pub last_view_mode: ViewMode,
+    pub last_item_w: f32,
+    pub last_row_h: f32,
+    pub last_gap: f32,
+    pub offsets: std::collections::HashMap<FilesPath, (f32, f32)>,
+    pub progress: f32,
+    pub active: bool,
+}
+
+impl Default for ReflowAnimState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReflowAnimState {
+    pub fn new() -> Self {
+        Self {
+            last_cols: 0,
+            last_rows: 0,
+            last_view_mode: ViewMode::Details,
+            last_item_w: 0.0,
+            last_row_h: 0.0,
+            last_gap: 0.0,
+            offsets: std::collections::HashMap::new(),
+            progress: 1.0,
+            active: false,
+        }
+    }
+
+    /// Recompute smooth FLIP reflow offsets when grid/card/list column count or item geometry changes.
+    /// `visible_paths` should be bounded to the viewport window (~240 items around the scroll offset)
+    /// so directories with 50,000+ items stay O(viewport).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_layout<'a>(
+        &mut self,
+        view_mode: ViewMode,
+        cols: usize,
+        item_w: f32,
+        row_h: f32,
+        gap: f32,
+        col_major_rows: Option<usize>,
+        visible_paths: impl IntoIterator<Item = (usize, &'a FilesPath)>,
+    ) {
+        let cols = cols.max(1);
+        let rows_val = col_major_rows.unwrap_or(0);
+        if self.last_view_mode == view_mode
+            && self.last_cols > 0
+            && (self.last_cols != cols
+                || self.last_rows != rows_val
+                || (self.last_item_w - item_w).abs() > 1.0
+                || (self.last_row_h - row_h).abs() > 1.0)
+        {
+            let rem = if self.active {
+                1.0 - crate::ui::components::bouncy_scroll::fluent_entrance_ease(self.progress)
+            } else {
+                0.0
+            };
+            let old_cols = self.last_cols.max(1);
+            let old_rows = self.last_rows.max(1);
+            let old_w = self.last_item_w;
+            let old_row_h = self.last_row_h;
+            let old_gap = self.last_gap;
+            let mut next_offsets = std::collections::HashMap::new();
+
+            for (visual_idx, path) in visible_paths {
+                let (old_col, old_row, new_col, new_row) = match col_major_rows {
+                    Some(new_rows) if new_rows > 0 => (
+                        visual_idx / old_rows,
+                        visual_idx % old_rows,
+                        visual_idx / new_rows,
+                        visual_idx % new_rows,
+                    ),
+                    _ => (
+                        visual_idx % old_cols,
+                        visual_idx / old_cols,
+                        visual_idx % cols,
+                        visual_idx / cols,
+                    ),
+                };
+                let (prev_dx, prev_dy) = self
+                    .offsets
+                    .get(path)
+                    .map(|&(dx, dy)| (dx * rem, dy * rem))
+                    .unwrap_or((0.0, 0.0));
+                let old_x = old_col as f32 * (old_w + old_gap) + prev_dx;
+                let old_y = old_row as f32 * old_row_h + prev_dy;
+                let new_x = new_col as f32 * (item_w + gap);
+                let new_y = new_row as f32 * row_h;
+                let dx = (old_x - new_x).clamp(-600.0, 600.0);
+                let dy = (old_y - new_y).clamp(-600.0, 600.0);
+                if dx.abs() > 0.5 || dy.abs() > 0.5 {
+                    next_offsets.insert(path.clone(), (dx, dy));
+                }
+            }
+            self.offsets = next_offsets;
+            if !self.offsets.is_empty() {
+                self.progress = 0.0;
+                self.active = true;
+            } else {
+                self.progress = 1.0;
+                self.active = false;
+            }
+        } else if self.last_view_mode != view_mode {
+            self.active = false;
+            self.progress = 1.0;
+            self.offsets.clear();
+        }
+
+        self.last_view_mode = view_mode;
+        self.last_cols = cols;
+        self.last_rows = rows_val;
+        self.last_item_w = item_w;
+        self.last_row_h = row_h;
+        self.last_gap = gap;
+    }
+
+    /// Advance reflow animation by `dt` seconds. Returns `true` while still animating.
+    pub fn tick(&mut self, dt: f32) -> bool {
+        if !self.active {
+            return false;
+        }
+        if self.progress == 0.0 {
+            self.progress = 0.01;
+            return true;
+        }
+        self.progress = (self.progress + dt / 0.22).min(1.0);
+        if self.progress >= 1.0 {
+            self.active = false;
+            self.offsets.clear();
+        }
+        true
+    }
+
+    /// Current eased `(dx, dy)` offset for `path` during an active reflow animation.
+    #[inline]
+    pub fn current_offset(&self, path: &FilesPath) -> Option<(f32, f32)> {
+        if !self.active {
+            return None;
+        }
+        let &(dx, dy) = self.offsets.get(path)?;
+        let rem = 1.0 - crate::ui::components::bouncy_scroll::fluent_entrance_ease(self.progress);
+        if rem <= 0.002 {
+            return None;
+        }
+        Some((dx * rem, dy * rem))
+    }
+}
+
+fn default_one_f32() -> f32 {
+    1.0
 }
 
 /// Drag state for reordering items within/between groups
@@ -1001,6 +1161,15 @@ pub struct MainViewState {
     /// Monotonic generation token invalidating stale async Tree Mode child loads
     #[serde(skip)]
     pub tree_load_generation: u64,
+    /// Viewport-bounded item reflow animation state during resize/zoom
+    #[serde(skip)]
+    pub reflow_anim: ReflowAnimState,
+    /// Entrance animation progress (0.0..=1.0) on folder/tab/view-mode transition
+    #[serde(skip, default = "default_one_f32")]
+    pub nav_entrance_progress: f32,
+    /// Smoothly interpolated displayed width of the right-hand Details/Preview side pane
+    #[serde(skip)]
+    pub side_pane_anim_width: f32,
 }
 
 impl MainViewState {

@@ -67,11 +67,7 @@ impl SidebarView {
             crate::ui::views::types::ViewTarget::Directory(p) => Some(p.clone()),
             _ => None,
         };
-        let width = if collapsed {
-            px(UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32)
-        } else {
-            px(state.get_display_width())
-        };
+        let width = px(state.get_display_width());
 
         // Precompute section Y offsets for tooltip positioning
         let section_offsets: Vec<f32> = if collapsed {
@@ -1121,6 +1117,7 @@ impl SidebarView {
                     || this.state.main_view.drag_state.pending_candidate.is_some()
                 {
                     this.update_file_drag_move(pos, ev.modifiers, Some((p, l)), cx);
+                    cx.stop_propagation();
                 }
             });
         })

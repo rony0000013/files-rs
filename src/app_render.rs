@@ -77,6 +77,7 @@ impl Render for AppWindow {
                     if self.state.main_view.drag_state.is_dragging
                         && !self.state.main_view.drag_state.os_drag_dispatched
                     {
+                        self.state.main_view.drag_state.current = gpui::point(local.0, local.1);
                         let win_w = f32::from(live_size.width);
                         let win_h = f32::from(live_size.height);
                         let (x, y) = local;
@@ -123,6 +124,9 @@ impl Render for AppWindow {
             self.state.sidebar.bouncy_scroll.update_bounds(ch, vh);
         }
 
+        // Prepare FLIP reflow animations before ticking physics so same-frame zoom/width changes
+        // start animating immediately without requiring mouse input to schedule the next frame.
+        self.prepare_pane_reflows();
         // Tick all active bouncy scroll states (momentum + spring-back) and UI animations at
         // display refresh rate — no background timer latency.
         let animations_active = self.tick_bouncy_scrolls(window, cx);
@@ -688,23 +692,39 @@ impl Render for AppWindow {
                                                                 None
                                                             };
                                                             let vp_w: f32 = live_size.width.into();
-                                                            let content_w = vp_w
-                                                                - if state.sidebar_visible {
-                                                                    state.sidebar.width
-                                                                } else {
-                                                                    0.0
-                                                                };
-                                                            let sidebar_offset_x = if state.sidebar_visible {
-                                                                state.sidebar.width
+                                                            let sidebar_w = if state.sidebar_visible {
+                                                                state.sidebar.get_display_width()
                                                             } else {
                                                                 0.0
                                                             };
+                                                            let content_w = vp_w - sidebar_w;
+                                                            let sidebar_offset_x = sidebar_w;
                                                             let status_bar_el = if show_status_bar {
+                                                                let has_sp = state.main_view.side_pane
+                                                                    != crate::ui::views::main_view::SidePaneMode::None
+                                                                    && !matches!(
+                                                                        state.main_view.target,
+                                                                        crate::ui::views::types::ViewTarget::Settings
+                                                                    );
+                                                                let target_sp = state.main_view.side_pane_width.unwrap_or(300.0);
+                                                                let anim_sp = if has_sp && state.main_view.side_pane_anim_width <= 0.5 {
+                                                                    target_sp
+                                                                } else {
+                                                                    state.main_view.side_pane_anim_width
+                                                                };
+                                                                let side_pane_w = if has_sp || anim_sp > 1.0 {
+                                                                    anim_sp + 6.0
+                                                                } else {
+                                                                    0.0
+                                                                };
+                                                                let status_avail_w =
+                                                                    (content_w - side_pane_w - 16.0).max(200.0);
                                                                 Some(
                                                                     StatusBarView::build(
                                                                         &state.status_bar,
                                                                         state,
                                                                         cx.entity(),
+                                                                        status_avail_w,
                                                                     )
                                                                     .into_any_element(),
                                                                 )
@@ -740,18 +760,49 @@ impl Render for AppWindow {
             ],
         );
 
+        let target_side_pane_w = if state.main_view.side_pane
+            != crate::ui::views::main_view::SidePaneMode::None
+            && !matches!(
+                state.main_view.target,
+                crate::ui::views::types::ViewTarget::Settings
+            ) {
+            state.main_view.side_pane_width.unwrap_or(300.0)
+        } else {
+            0.0
+        };
+        let side_pane_animating =
+            (target_side_pane_w - state.main_view.side_pane_anim_width).abs() > 0.01;
+
         if animations_active
+            || state.main_view.reflow_anim.active
+            || state.secondary_view.reflow_anim.active
+            || state.main_view.nav_entrance_progress < 1.0
+            || state.secondary_view.nav_entrance_progress < 1.0
+            || ((state.active_dialog.is_some()
+                || state
+                    .main_view
+                    .toolbar_customization
+                    .active_flyout
+                    .is_some())
+                && state.overlay_entrance_progress < 1.0)
+            || side_pane_animating
             || state.status_center.has_active_animations()
-            || (state.sidebar_visible && state.sidebar.anim_start_time.is_some()
-            && state.sidebar.anim_start_time.unwrap().elapsed()
-                < std::time::Duration::from_millis(200))
-            || state.tab_drag.is_dragging
+            || state.sidebar.anim_start_time.is_some()
+            || state.tab_drag.has_active_animations()
+            || state
+                .nav_bar
+                .has_active_animations(state.main_view.search_state.loading)
             || state.main_view.drag_state.is_dragging
             || state.sidebar.bouncy_scroll.animating
+            || state.sidebar.bouncy_scroll.post_settle_cooldown > 0
             || state.main_view.bouncy_scroll.animating
+            || state.main_view.bouncy_scroll.post_settle_cooldown > 0
             || state.secondary_view.bouncy_scroll.animating
+            || state.secondary_view.bouncy_scroll.post_settle_cooldown > 0
             || state.main_view.side_pane_bouncy_scroll.animating
+            || state.main_view.side_pane_bouncy_scroll.post_settle_cooldown > 0
             || state.main_view.peek_bouncy_scroll.animating
+            || state.main_view.peek_bouncy_scroll.post_settle_cooldown > 0
             || state.main_view.video_playing
             || state.main_view.side_pane_resize_start_x.is_some()
             || self.state.highlighted_button.is_some()
@@ -848,16 +899,33 @@ impl Render for AppWindow {
         };
         if let Some(dialog) = &state.active_dialog {
             let settings_data = None;
+            let overlay_progress = state.overlay_entrance_progress;
+            let dialog_el = crate::ui::components::dialogs::DialogsView::build(
+                dialog,
+                cx.entity(),
+                cx,
+                settings_data,
+                mica_geo.clone(),
+            )
+            .into_any_element();
+            let animated_dialog: AnyElement = if overlay_progress < 0.999 {
+                let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
+                    overlay_progress.clamp(0.0, 1.0),
+                );
+                div()
+                    .absolute()
+                    .inset_0()
+                    .top(px(-6.0 * (1.0 - ease)))
+                    .opacity(0.2 + 0.8 * ease)
+                    .child(dialog_el)
+                    .into_any_element()
+            } else {
+                dialog_el
+            };
             base = base
                 .child(main_content)
                 .children(tab_floating_overlays)
-                .child(crate::ui::components::dialogs::DialogsView::build(
-                    dialog,
-                    cx.entity(),
-                    cx,
-                    settings_data,
-                    mica_geo.clone(),
-                ));
+                .child(animated_dialog);
         } else {
             base = base.child(main_content).children(tab_floating_overlays);
         }
@@ -1482,7 +1550,7 @@ impl Render for AppWindow {
             base = base.child(flyout_overlay);
         }
 
-        if let Some(drag_badge) = MainView::render_floating_file_drag_badge(&state.main_view) {
+        if let Some(drag_badge) = MainView::render_floating_file_drag_badge(state) {
             base = base.child(drag_badge);
         }
 

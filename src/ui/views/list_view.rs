@@ -152,7 +152,13 @@ impl MainViewState {
                     rgba(UiConstants::BG_ITEM_HOVER_RGBA)
                 })
             })
-            .cursor_pointer()
+            .cursor_pointer();
+
+        if let Some((dx, dy)) = main_state.reflow_anim.current_offset(&item.path) {
+            cell = cell.relative().left(px(dx)).top(px(dy));
+        }
+
+        cell = cell
             .on_mouse_down(MouseButton::Left, {
                 let v = view_row.clone();
                 let p_nav = path.clone();
@@ -202,6 +208,7 @@ impl MainViewState {
                                 None
                             };
                             this.update_file_drag_move(pos, ev.modifiers, folder_target, cx);
+                            cx.stop_propagation();
                         } else if this.state.pane_view(pane_focus).lasso_state.is_some() {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         } else if is_hover_select {
@@ -421,6 +428,7 @@ impl MainViewState {
                                     None
                                 };
                             this.update_file_drag_move(pos, event.modifiers, pane_target, cx);
+                            cx.stop_propagation();
                         } else {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         }
@@ -755,6 +763,7 @@ impl MainViewState {
                                     None
                                 };
                             this.update_file_drag_move(pos, event.modifiers, pane_target, cx);
+                            cx.stop_propagation();
                         } else {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         }
@@ -969,6 +978,7 @@ impl MainViewState {
                                     None
                                 };
                                 this.update_file_drag_move(pos, event.modifiers, pane_target, cx);
+                                cx.stop_propagation();
                             } else {
                                 this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                             }
@@ -1080,6 +1090,7 @@ impl MainViewState {
                                     None
                                 };
                             this.update_file_drag_move(pos, event.modifiers, pane_target, cx);
+                            cx.stop_propagation();
                         } else {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         }
@@ -1341,7 +1352,11 @@ impl MainViewState {
             card.flex_row()
         } else {
             card.flex_col()
+        };
+        if let Some((dx, dy)) = main_state.reflow_anim.current_offset(&item.path) {
+            card = card.left(px(dx)).top(px(dy));
         }
+        let mut card = card
         .on_mouse_down(MouseButton::Left, {
                 let v = view.clone();
                 let p_nav = path.clone();
@@ -1391,6 +1406,7 @@ impl MainViewState {
                                 None
                             };
                             this.update_file_drag_move(pos, ev.modifiers, folder_target, cx);
+                            cx.stop_propagation();
                         } else if this.state.pane_view(pane_focus).lasso_state.is_some() {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         } else if is_hover_select {

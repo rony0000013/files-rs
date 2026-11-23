@@ -10,7 +10,6 @@
 //!   - Contextual `Image` commands (`Rotate Left`, `Rotate Right`, `Set Wallpaper`) when an image is selected
 //!   - `Terminal` & `IDE` quick buttons
 //! - Right `BaseCommandBar`:
-//!   - `Filter` toggle button
 //!   - `Selection` flyout (`Select All`, `Invert Selection`, `Clear Selection`, `Show Checkboxes`)
 //!   - `Sort & Group` flyout (`Sort by Name/DateModified/DateCreated/Size/Type`, `Ascending/Descending`, `Folders on top`, `Group by None/Name/Date/Size/Type/Tag`)
 //!   - `Layout & View` flyout (`Details`, `List`, `Cards/Grid`, `Columns`, Icon Size presets, `Show Hidden Items`, `Show File Extensions`, `Dual Pane`)
@@ -39,7 +38,6 @@ const TOOLBAR_KEYTIPS: &[(&str, &str)] = &[
     ("tb-share", "H"),
     ("tb-delete", "D"),
     ("tb-props", "O"),
-    ("tb-filter", "F"),
     ("tb-sel", "S"),
     ("tb-sort", "A"),
     ("tb-group", "G"),
@@ -168,7 +166,6 @@ impl ToolbarView {
             single_selection,
             has_clipboard,
             filter_text,
-            false,
             true,
             &SortBy::Name,
             true,
@@ -228,7 +225,6 @@ impl ToolbarView {
             single_selection,
             has_clipboard,
             mv.filter_text.clone(),
-            mv.show_filter_bar,
             show_labels,
             &mv.sort.column,
             mv.sort.ascending,
@@ -253,7 +249,6 @@ impl ToolbarView {
         single_selection: bool,
         has_clipboard: bool,
         _filter_text: String,
-        show_filter_bar: bool,
         show_labels: bool,
         sort_col: &SortBy,
         sort_asc: bool,
@@ -754,31 +749,6 @@ impl ToolbarView {
             .items_center()
             .gap(px(4.0));
 
-        // 0. Filter Toggle Button (`\u{E71C}`)
-        if toolbar_customization.is_visible("filter") {
-            let v_filter = view.clone();
-            right_group = right_group.child(ToolbarButton::build_with_tooltip(
-                "tb-filter",
-                "\u{E71C}",
-                if show_labels { Some("Filter") } else { None },
-                "Filter items",
-                None,
-                true,
-                show_filter_bar,
-                keytip_for("tb-filter"),
-                view.clone(),
-                move |_, _, cx| {
-                    v_filter.update(cx, |this, cx| {
-                        this.state.trigger_button_highlight("tb-filter");
-                        this.close_toolbar_flyout(cx);
-                        this.state.main_view.show_filter_bar =
-                            !this.state.main_view.show_filter_bar;
-                        cx.notify();
-                    });
-                },
-            ));
-        }
-
         // 1. Selection Options Flyout (`\u{E762} ⌄`)
         {
             let sel_open = active_flyout == Some("selection");
@@ -1107,7 +1077,7 @@ impl ToolbarView {
     ) -> Option<AnyElement> {
         let flyout_id = state.main_view.toolbar_customization.active_flyout.as_deref()?;
         let sidebar_w = if state.sidebar_visible {
-            state.sidebar.width
+            state.sidebar.get_display_width()
         } else {
             0.0
         };
@@ -1119,6 +1089,20 @@ impl ToolbarView {
             "group" => Self::build_group_flyout(state, view.clone(), mica_geo.as_ref(), win_w).into_any_element(),
             "layout" => Self::build_layout_flyout(state, view.clone(), mica_geo.as_ref(), win_w).into_any_element(),
             _ => return None,
+        };
+
+        let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
+            state.overlay_entrance_progress.clamp(0.0, 1.0),
+        );
+        let animated_card: AnyElement = if state.overlay_entrance_progress < 0.999 {
+            div()
+                .relative()
+                .top(px(-6.0 * (1.0 - ease)))
+                .opacity(0.2 + 0.8 * ease)
+                .child(menu_card)
+                .into_any_element()
+        } else {
+            menu_card
         };
 
         let v_backdrop = view;
@@ -1135,7 +1119,7 @@ impl ToolbarView {
                         this.close_toolbar_flyout(cx);
                     });
                 })
-                .child(menu_card)
+                .child(animated_card)
                 .into_any_element(),
         )
     }
@@ -1835,7 +1819,6 @@ mod tests {
             ("tb-share", "H"),
             ("tb-delete", "D"),
             ("tb-props", "O"),
-            ("tb-filter", "F"),
             ("tb-sel", "S"),
             ("tb-sort", "A"),
             ("tb-group", "G"),
@@ -1853,9 +1836,8 @@ mod tests {
     }
 
     #[::core::prelude::rust_2024::test]
-    fn test_toolbar_filter_visible_by_default() {
-        let customization = ToolbarCustomizationState::default();
-        assert!(customization.is_visible("filter"));
+    fn test_toolbar_filter_removed_from_keytips() {
+        assert_eq!(toolbar_keytip_for("tb-filter"), None);
     }
 
     #[::core::prelude::rust_2024::test]

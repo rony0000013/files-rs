@@ -213,11 +213,25 @@ impl NavigationBarState {
     }
 
     pub fn is_focused(&self) -> bool {
-        self.edit_mode
-            || matches!(
-                self.omnibar_mode,
-                OmnibarMode::Search | OmnibarMode::CommandPalette
-            )
+        self.edit_mode || matches!(self.omnibar_mode, OmnibarMode::CommandPalette)
+    }
+
+    /// Exit Path edit, Command Palette, or Search mode cleanly back to Path breadcrumb mode.
+    pub fn exit_search_or_palette(&mut self) {
+        let path_str = self.current_path.to_string_lossy().to_string();
+        self.omnibar_mode = OmnibarMode::Path;
+        self.edit_mode = false;
+        self.search_query.clear();
+        self.command_query.clear();
+        self.show_suggestions = false;
+        self.suggestions.clear();
+        self.selected_suggestion_index = None;
+        self.ghost_prediction = None;
+        self.edit_text = path_str.clone();
+        self.user_typed_input = path_str.clone();
+        self.text_input.set_text(path_str);
+        self.cursor_pos = self.edit_text.chars().count();
+        self.selection_all = false;
     }
 
     pub fn update_path(&mut self, path: FilesPath) {
@@ -553,6 +567,25 @@ impl NavigationBarState {
                 return true;
             }
         false
+    }
+
+    /// Returns `true` when focus transition, suggestions reveal, mode pill slide, or search loading shimmer needs frames.
+    pub fn has_active_animations(&self, is_search_loading: bool) -> bool {
+        let target_focus = if self.is_focused() { 1.0f32 } else { 0.0f32 };
+        let target_drop = if self.show_suggestions && !self.suggestions.is_empty() {
+            1.0f32
+        } else {
+            0.0f32
+        };
+        let target_mode_pos = match self.omnibar_mode {
+            OmnibarMode::Path => 0.0f32,
+            OmnibarMode::CommandPalette => 1.0f32,
+            OmnibarMode::Search => 2.0f32,
+        };
+        is_search_loading
+            || (target_focus - self.focus_anim).abs() > 0.005
+            || (target_drop - self.dropdown_anim).abs() > 0.005
+            || (target_mode_pos - self.mode_pill_pos).abs() > 0.005
     }
 
     /// Tick smooth 60-240Hz animations for the Omnibar focus state, mode switcher pill,
@@ -1525,6 +1558,8 @@ impl NavigationBarView {
                     view,
                     Rc::new(|app| Some(&mut app.state.nav_bar.text_input)),
                     Some(Rc::new(|app, win, _cx| {
+                        app.state.nav_bar.edit_mode = true;
+                        app.state.nav_bar.show_suggestions = true;
                         if let Some(ref focus) = app.state.main_focus {
                             win.focus(focus);
                         }
@@ -2385,7 +2420,7 @@ impl NavigationBarView {
                                     .on_mouse_down(MouseButton::Left, move |_event, _win, cx| {
                                         cx.stop_propagation();
                                         v_clear.update(cx, |this, cx| {
-                                            this.dismiss_omnibar(cx);
+                                            this.clear_search(cx);
                                         });
                                     })
                                     .child(
@@ -3191,4 +3226,49 @@ pub fn build_breadcrumb_dropdown(
                     .children(row_views),
             ),
     )
+}
+
+#[cfg(test)]
+mod omnibar_state_tests {
+    use super::*;
+
+    #[::core::prelude::rust_2024::test]
+    fn test_exit_search_or_palette_restores_path_mode_and_clears_query() {
+        let root = FilesPath::from(r"C:\Users\demo\Downloads");
+        let mut bar = NavigationBarState::new(root.clone());
+        bar.omnibar_mode = OmnibarMode::Search;
+        bar.edit_mode = true;
+        bar.search_query = "report".to_string();
+        bar.command_query = ">open".to_string();
+        bar.show_suggestions = true;
+        bar.selected_suggestion_index = Some(0);
+        bar.ghost_prediction = Some(".pdf".to_string());
+        bar.text_input.set_text("report".to_string());
+
+        bar.exit_search_or_palette();
+
+        assert_eq!(bar.omnibar_mode, OmnibarMode::Path);
+        assert!(!bar.edit_mode);
+        assert!(!bar.is_focused());
+        assert!(bar.search_query.is_empty());
+        assert!(bar.command_query.is_empty());
+        assert!(!bar.show_suggestions);
+        assert!(bar.suggestions.is_empty());
+        assert_eq!(bar.selected_suggestion_index, None);
+        assert_eq!(bar.ghost_prediction, None);
+        assert_eq!(bar.edit_text, root.to_string_lossy());
+        assert_eq!(bar.text_input.text, root.to_string_lossy());
+    }
+
+    #[::core::prelude::rust_2024::test]
+    fn test_blurred_search_does_not_steal_keyboard_focus() {
+        let root = FilesPath::from(r"C:\Users\demo\Downloads");
+        let mut bar = NavigationBarState::new(root);
+        bar.omnibar_mode = OmnibarMode::Search;
+        bar.edit_mode = true;
+        assert!(bar.is_focused());
+
+        bar.edit_mode = false;
+        assert!(!bar.is_focused());
+    }
 }

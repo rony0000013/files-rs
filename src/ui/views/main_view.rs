@@ -112,6 +112,9 @@ impl MainViewState {
             tree_top_items: Vec::new(),
             tree_depths: Vec::new(),
             tree_load_generation: 0,
+            reflow_anim: ReflowAnimState::new(),
+            nav_entrance_progress: 1.0,
+            side_pane_anim_width: 0.0,
         }
     }
 
@@ -469,6 +472,82 @@ impl MainViewState {
         }
         std::borrow::Cow::Borrowed(&item.name)
     }
+
+    /// Prepare viewport-bounded FLIP reflow animation for `Grid`, `Cards`, and `List` views
+    /// when pane width or zoom changes.
+    pub fn prepare_reflow_for_pane(&mut self, pane_w: f32) {
+        if !matches!(self.target, ViewTarget::Directory(_))
+            || self.group_by != GroupColumn::None
+            || self.items.is_empty()
+        {
+            self.reflow_anim.active = false;
+            self.reflow_anim.offsets.clear();
+            return;
+        }
+        let (cols, item_w, row_h, gap, col_major_rows) = match self.view_mode {
+            ViewMode::Grid => {
+                let cols = Self::grid_columns_for_width(pane_w, self.zoom_level).max(1);
+                let params = Self::grid_layout_params_for_width_pub(pane_w, self.zoom_level, cols);
+                (cols, params.item_width, params.row_height.max(1.0), params.gap, None)
+            }
+            ViewMode::Cards => {
+                let spec = Self::cards_layout_spec(pane_w, self.zoom_level, self.compact_mode);
+                (
+                    spec.cols.max(1),
+                    spec.card_width,
+                    spec.row_height.max(1.0),
+                    spec.gap,
+                    None,
+                )
+            }
+            ViewMode::List => {
+                let spec = Self::list_layout_spec(pane_w, self.zoom_level, self.compact_mode);
+                let avail_h = self.effective_list_viewport_h();
+                let visible_len = self.visible_items_rc().len();
+                let rows = Self::list_rows_per_col(visible_len, spec.cols, spec.row_height, avail_h)
+                    .max(1);
+                (
+                    spec.cols.max(1),
+                    spec.col_width,
+                    spec.row_height.max(1.0),
+                    spec.gap,
+                    Some(rows),
+                )
+            }
+            _ => {
+                self.reflow_anim.last_view_mode = self.view_mode;
+                self.reflow_anim.active = false;
+                self.reflow_anim.offsets.clear();
+                return;
+            }
+        };
+
+        let visible = self.visible_items_rc();
+        let scroll_y = (-self.bouncy_scroll.offset).max(0.0);
+        let start_row = (scroll_y / row_h).floor().max(0.0) as usize;
+        let (start_idx, end_idx) = if col_major_rows.is_some() {
+            (0, visible.len().min(240))
+        } else {
+            let s = start_row.saturating_sub(2) * cols;
+            let e = (s + 240).min(visible.len());
+            (s.min(visible.len()), e)
+        };
+
+        let mut reflow = std::mem::take(&mut self.reflow_anim);
+        reflow.update_layout(
+            self.view_mode,
+            cols,
+            item_w,
+            row_h,
+            gap,
+            col_major_rows,
+            (start_idx..end_idx).filter_map(|vis_i| {
+                let item_idx = visible[vis_i];
+                self.items.get(item_idx).map(|it| (vis_i, &it.path))
+            }),
+        );
+        self.reflow_anim = reflow;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -523,11 +602,18 @@ impl MainView {
     ) -> impl IntoElement {
         let has_side_pane = state.side_pane != SidePaneMode::None
             && !matches!(state.target, ViewTarget::Settings);
+        let target_sp_w = state.side_pane_width.unwrap_or(300.0);
+        let sp_anim_w = if has_side_pane && state.side_pane_anim_width <= 0.5 {
+            target_sp_w
+        } else {
+            state.side_pane_anim_width
+        };
+        let show_side_pane = has_side_pane || sp_anim_w > 1.0;
         let show_shelf = state.shelf_visible;
         let v2 = view.clone();
         let v3 = view.clone();
-        let content_w = if has_side_pane {
-            content_w - state.side_pane_width.unwrap_or(300.0) - 6.0
+        let content_w = if show_side_pane {
+            (content_w - sp_anim_w - 6.0).max(200.0)
         } else {
             content_w
         };
@@ -579,7 +665,7 @@ impl MainView {
                             .into_any_element()
                     })),
             )
-            .children(if has_side_pane {
+            .children(if show_side_pane {
                 vec![
                     Self::render_side_pane_splitter(state, view.clone()).into_any_element(),
                     Self::render_side_pane(state, v3).into_any_element(),
@@ -1005,7 +1091,12 @@ impl MainView {
             .iter()
             .next()
             .and_then(|&i| state.items.get(i));
-        let pane_w = state.side_pane_width.unwrap_or(300.0);
+        let target_w = state.side_pane_width.unwrap_or(300.0);
+        let pane_w = if state.side_pane != SidePaneMode::None && state.side_pane_anim_width <= 0.5 {
+            target_w
+        } else {
+            state.side_pane_anim_width.max(1.0)
+        };
 
         let v_details = view.clone();
         let v_preview = view.clone();
@@ -1157,8 +1248,6 @@ impl MainView {
             .w(px(pane_w))
             .h_full()
             .flex_shrink_0()
-            .flex()
-            .flex_col()
             .rounded(px(8.0))
             .bg(rgba(UiConstants::BG_TOOLBAR_RGBA))
             .border(px(1.0))
@@ -1166,97 +1255,104 @@ impl MainView {
             .overflow_hidden()
             .child(
                 div()
+                    .w(px(target_w))
+                    .h_full()
                     .flex()
-                    .flex_row()
-                    .h(px(42.0))
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.0))
-                    .border_b(px(1.0))
-                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                    .bg(rgba(0xFFFFFF05u32))
-                    .child(segmented_tabs)
+                    .flex_col()
                     .child(
                         div()
                             .flex()
                             .flex_row()
+                            .h(px(42.0))
                             .items_center()
-                            .gap(px(4.0))
+                            .justify_between()
+                            .px(px(10.0))
+                            .border_b(px(1.0))
+                            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                            .bg(rgba(0xFFFFFF05u32))
+                            .child(segmented_tabs)
                             .child(
                                 div()
-                                    .px(px(6.0))
-                                    .h(px(26.0))
-                                    .rounded(px(5.0))
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .justify_center()
                                     .gap(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        v_peek_expand.update(cx, |this, cx| {
-                                            this.toggle_peek_modal(cx);
-                                        });
-                                    })
                                     .child(
                                         div()
-                                            .text_size(px(10.5))
-                                            .font_family(UiConstants::FONT_ICONS)
-                                            .text_color(rgb(0x60CDFF))
-                                            .child("\u{E740}"),
+                                            .px(px(6.0))
+                                            .h(px(26.0))
+                                            .rounded(px(5.0))
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(4.0))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                v_peek_expand.update(cx, |this, cx| {
+                                                    this.toggle_peek_modal(cx);
+                                                });
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_family(UiConstants::FONT_ICONS)
+                                                    .text_color(rgb(0x60CDFF))
+                                                    .child("\u{E740}"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                                    .child("Peek"),
+                                            ),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                            .child("Peek"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(26.0))
-                                    .h(px(26.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
-                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        v_close.update(cx, |this, cx| {
-                                            this.state.main_view.side_pane = SidePaneMode::None;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .font_family(UiConstants::FONT_ICONS)
-                                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                            .child("\u{E711}"),
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .rounded(px(5.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                v_close.update(cx, |this, cx| {
+                                                    this.state.main_view.side_pane = SidePaneMode::None;
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_family(UiConstants::FONT_ICONS)
+                                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                                    .child("\u{E711}"),
+                                            ),
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("side-pane-body-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .h_full()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&state.side_pane_scroll_handle)
+                            .on_scroll_wheel(smooth_scroll_handle_wheel(
+                                view.clone(),
+                                |app_state| &mut app_state.main_view.side_pane_bouncy_scroll,
+                                |app_state| &app_state.main_view.side_pane_scroll_handle,
+                            ))
+                            .p(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .child(body_element),
                     ),
-            )
-            .child(
-                div()
-                    .id("side-pane-body-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .h_full()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&state.side_pane_scroll_handle)
-                    .on_scroll_wheel(smooth_scroll_handle_wheel(
-                        view.clone(),
-                        |app_state| &mut app_state.main_view.side_pane_bouncy_scroll,
-                        |app_state| &app_state.main_view.side_pane_scroll_handle,
-                    ))
-                    .p(px(12.0))
-                    .flex()
-                    .flex_col()
-                    .child(body_element),
             )
     }
 
@@ -1560,6 +1656,15 @@ impl MainView {
             .overflow_hidden();
 
         if !is_home && !is_settings && !is_recycle_bin {
+            if state.nav_entrance_progress < 0.999 {
+                let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
+                    state.nav_entrance_progress.clamp(0.0, 1.0),
+                );
+                view_container = view_container
+                    .relative()
+                    .top(px((1.0 - ease) * 10.0))
+                    .opacity(0.45 + 0.55 * ease);
+            }
             view_container = view_container.on_scroll_wheel(bouncy_scroll_handler_with_handle(
                 view.clone(),
                 move |app_state: &mut crate::app::AppState| {
@@ -1800,129 +1905,282 @@ impl MainView {
             .into_any_element()
     }
 
-    /// Render the floating `Files-community` multi-item drag badge at the cursor during active file drags.
-    pub fn render_floating_file_drag_badge(state: &MainViewState) -> Option<AnyElement> {
-        if !state.drag_state.is_dragging || state.drag_state.paths.is_empty() {
+    /// Render the floating `Files-community` ghosted item card & cursor action pill during active file drags.
+    pub fn render_floating_file_drag_badge(app_state: &crate::app::AppState) -> Option<AnyElement> {
+        let drag = &app_state.main_view.drag_state;
+        if !drag.is_dragging || drag.paths.is_empty() {
             return None;
         }
-        let count = state.drag_state.paths.len();
-        let first_name = state
-            .drag_state
-            .paths
-            .first()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Item".to_string());
+        let count = drag.paths.len();
+        let first_path = drag.paths.first()?;
+        let first_name = first_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| first_path.to_string_lossy().into_owned());
 
-        let is_copy = state.drag_state.is_copy;
-        let is_link = state.drag_state.is_link;
-        let is_os_drag = state.drag_state.os_drag_dispatched;
+        let source_pane = app_state.pane_view(drag.source_pane);
+        let first_item = source_pane
+            .items
+            .iter()
+            .find(|it| &it.path == first_path)
+            .or_else(|| {
+                app_state
+                    .main_view
+                    .items
+                    .iter()
+                    .find(|it| &it.path == first_path)
+            });
 
-        let (action_icon, action_text, badge_col) = if is_os_drag {
-            ("\u{E8A7}", "Dragging to external app".to_string(), 0x107C10u32)
-        } else if is_link {
-            (
-                "\u{E71B}",
-                match &state.drag_state.hovered_target_label {
-                    Some(lbl) => format!("Create shortcut in {}", lbl),
-                    None => "Create shortcut (Alt)".to_string(),
-                },
-                0xC586C0u32,
-            )
-        } else if is_copy {
-            (
-                "\u{E8C8}",
-                match &state.drag_state.hovered_target_label {
-                    Some(lbl) => format!("+ Copy to {}", lbl),
-                    None => "+ Copy items (Ctrl)".to_string(),
-                },
-                0x0078D4u32,
-            )
+        let is_dir = first_item
+            .map(|it| matches!(it.file_type, FileType::Directory))
+            .unwrap_or(false);
+        let ext = get_extension(&first_name);
+        let (fallback_glyph, fallback_color) = if is_dir {
+            ("\u{E8B7}", 0xF5B942u32)
         } else {
-            (
-                "\u{E8DE}",
-                match &state.drag_state.hovered_target_label {
-                    Some(lbl) => format!("→ Move to {}", lbl),
-                    None => "Move items".to_string(),
-                },
-                0x60CDFFu32,
-            )
+            get_file_type_icon_and_color(&ext)
         };
 
-        let x = state.drag_state.current.x + 14.0;
-        let y = state.drag_state.current.y + 14.0;
+        let cached_icon = source_pane
+            .icon_paths
+            .get(first_path)
+            .or_else(|| app_state.main_view.icon_paths.get(first_path))
+            .cloned();
 
-        Some(
+        let is_thumb_fallback = !is_dir
+            && crate::ui::components::icon_renderer::is_thumbnail_image(&ext)
+            && first_item.is_some_and(|it| it.size > 0 && it.size <= 1_500_000)
+            && matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+            );
+
+        let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
+            drag.anim_progress.clamp(0.0, 1.0),
+        );
+        let card_opacity = 0.25 + 0.72 * ease;
+        let card_w = 136.0;
+        let card_h = 166.0;
+        let card_x = (drag.current.x - card_w * 0.5).max(6.0);
+        let card_y = (drag.current.y - 28.0 + (1.0 - ease) * 6.0).max(6.0);
+
+        let (label_text, font_sz, line_h) =
+            adaptive_three_line_label(&first_name, card_w - 16.0, 12.0, 10.5);
+
+        let visual_el: AnyElement = if let Some(icon_path) = cached_icon {
+            img(icon_path)
+                .w(px(96.0))
+                .h(px(78.0))
+                .object_fit(gpui::ObjectFit::Contain)
+                .rounded(px(4.0))
+                .into_any_element()
+        } else if is_thumb_fallback {
+            img(first_path.as_path().to_path_buf())
+                .w(px(96.0))
+                .h(px(78.0))
+                .object_fit(gpui::ObjectFit::Contain)
+                .rounded(px(4.0))
+                .into_any_element()
+        } else {
+            div()
+                .w(px(96.0))
+                .h(px(78.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(px(52.0))
+                        .font_family(UiConstants::FONT_MDL2)
+                        .text_color(rgb(fallback_color))
+                        .child(fallback_glyph),
+                )
+                .into_any_element()
+        };
+
+        let mut container = div().absolute().inset_0();
+
+        // Stacked ghost cards behind the primary card when dragging multiple items
+        if count > 2 {
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(card_x + 10.0))
+                    .top(px(card_y + 10.0))
+                    .w(px(card_w))
+                    .h(px(card_h))
+                    .rounded(px(8.0))
+                    .bg(rgba(0x282A3088u32))
+                    .border(px(1.0))
+                    .border_color(rgba(0x60CDFF66u32))
+                    .opacity(card_opacity * 0.55),
+            );
+        }
+        if count > 1 {
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(card_x + 5.0))
+                    .top(px(card_y + 5.0))
+                    .w(px(card_w))
+                    .h(px(card_h))
+                    .rounded(px(8.0))
+                    .bg(rgba(0x2A2D35AAu32))
+                    .border(px(1.0))
+                    .border_color(rgba(0x60CDFF99u32))
+                    .opacity(card_opacity * 0.78),
+            );
+        }
+
+        // Primary ghosted Files-community item card
+        let top_left_badge = if count == 1 {
             div()
                 .absolute()
-                .left(px(x))
-                .top(px(y))
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .bg(rgba(0x20232BE8u32))
-                .border(px(1.5))
-                .border_color(rgb(badge_col))
-                .shadow_lg()
+                .top(px(6.0))
+                .left(px(6.0))
+                .w(px(17.0))
+                .h(px(17.0))
+                .rounded(px(4.0))
+                .bg(rgb(0x60CDFFu32))
                 .flex()
-                .flex_col()
-                .gap(px(4.0))
+                .items_center()
+                .justify_center()
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.5))
-                                .rounded(px(10.0))
-                                .bg(rgb(badge_col))
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight(700.0))
-                                .text_color(rgb(0xFFFFFF))
-                                .child(format!("{}", count)),
-                        )
-                        .child(
-                            div()
-                                .max_w(px(180.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                .child(if count == 1 {
-                                    first_name
-                                } else {
-                                    format!("{} + {} more", first_name, count - 1)
-                                }),
-                        ),
+                        .text_size(px(10.0))
+                        .line_height(px(10.0))
+                        .font_family(UiConstants::FONT_MDL2)
+                        .text_color(rgb(0x111111u32))
+                        .child("\u{E73E}"),
                 )
+                .into_any_element()
+        } else {
+            div()
+                .absolute()
+                .top(px(6.0))
+                .left(px(6.0))
+                .px(px(6.0))
+                .py(px(1.5))
+                .rounded(px(9.0))
+                .bg(rgb(0x0078D4u32))
+                .border(px(1.0))
+                .border_color(rgb(0x60CDFFu32))
+                .text_size(px(10.5))
+                .line_height(px(13.0))
+                .font_weight(FontWeight(700.0))
+                .text_color(rgb(0xFFFFFFu32))
+                .child(format!("{}", count))
+                .into_any_element()
+        };
+
+        let main_card = div()
+            .absolute()
+            .left(px(card_x))
+            .top(px(card_y))
+            .w(px(card_w))
+            .h(px(card_h))
+            .rounded(px(8.0))
+            .bg(rgba(0x2B2E36D8u32))
+            .border(px(1.5))
+            .border_color(rgba(0x60CDFFDDu32))
+            .shadow_lg()
+            .opacity(card_opacity)
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(24.0))
+            .px(px(8.0))
+            .pb(px(8.0))
+            .gap(px(8.0))
+            .child(top_left_badge)
+            .child(visual_el)
+            .child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .overflow_hidden()
+                    .flex()
+                    .items_start()
+                    .justify_center()
+                    .text_center()
+                    .text_size(px(font_sz))
+                    .line_height(px(line_h))
+                    .text_color(rgba(0xFFFFFFEEu32))
+                    .line_clamp(3)
+                    .child(label_text),
+            );
+
+        container = container.child(main_card);
+
+        // Compact dark cursor action pill (Files-community DragUIOverride caption/icon)
+        let action_pill = if drag.os_drag_dispatched {
+            Some(("\u{E8A7}", Some("Drop outside".to_string()), 0x107C10u32))
+        } else if let Some(ref lbl) = drag.hovered_target_label {
+            if drag.is_link {
+                Some(("\u{E71B}", Some(format!("Create link in {}", lbl)), 0xC586C0u32))
+            } else if drag.is_copy {
+                Some(("\u{E8C8}", Some(format!("Copy to {}", lbl)), 0x60CDFFu32))
+            } else {
+                Some(("\u{E8DE}", Some(format!("Move to {}", lbl)), 0x60CDFFu32))
+            }
+        } else {
+            // Over empty background / non-droppable surface: show Files-community no-drop pill (⊘)
+            Some(("\u{F140}", None, 0xE6E6E6u32))
+        };
+
+        if let Some((glyph, caption_opt, accent_rgb)) = action_pill {
+            let pill_x = if caption_opt.is_none() {
+                (drag.current.x - 14.0).max(4.0)
+            } else {
+                (drag.current.x + 12.0).max(4.0)
+            };
+            let pill_y = (drag.current.y - 34.0).max(4.0);
+
+            let mut pill = div()
+                .absolute()
+                .left(px(pill_x))
+                .top(px(pill_y))
+                .px(px(if caption_opt.is_none() { 7.0 } else { 9.0 }))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(rgba(0x1E2026EB))
+                .border(px(1.0))
+                .border_color(rgba(0xFFFFFF22u32))
+                .shadow_md()
+                .opacity(card_opacity.max(0.85))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_family(UiConstants::FONT_MDL2)
-                                .text_color(rgb(badge_col))
-                                .child(action_icon),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(rgb(badge_col))
-                                .child(action_text),
-                        ),
-                )
-                .into_any_element(),
-        )
+                        .text_size(px(13.0))
+                        .line_height(px(14.0))
+                        .font_family(UiConstants::FONT_MDL2)
+                        .text_color(rgb(accent_rgb))
+                        .child(glyph),
+                );
+
+            if let Some(caption) = caption_opt {
+                pill = pill.child(
+                    div()
+                        .max_w(px(200.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(rgb(0xFFFFFFu32))
+                        .child(caption),
+                );
+            }
+
+            container = container.child(pill);
+        }
+
+        Some(container.into_any_element())
     }
 
     fn empty_state(state: &MainViewState) -> impl IntoElement {
@@ -2649,5 +2907,44 @@ mod tests {
         st.exit_tree_mode();
         assert_eq!(st.items.len(), 2);
         assert!(st.tree_depths.is_empty());
+    }
+
+    #[test]
+    fn test_reflow_anim_computes_offsets_decays_and_resets() {
+        let mut reflow = ReflowAnimState::new();
+        let p0 = FilesPath::new("C:\\test\\a.txt");
+        let p1 = FilesPath::new("C:\\test\\b.txt");
+        let p2 = FilesPath::new("C:\\test\\c.txt");
+        let p3 = FilesPath::new("C:\\test\\d.txt");
+        let paths = [(0usize, &p0), (1, &p1), (2, &p2), (3, &p3)];
+
+        // First layout establishes baseline (no animation)
+        reflow.update_layout(ViewMode::Grid, 4, 100.0, 150.0, 6.0, None, paths.iter().copied());
+        assert!(!reflow.active);
+        assert!(reflow.current_offset(&p3).is_none());
+
+        // Narrowing from 4 columns to 2 columns moves item 3 from (col 3, row 0) to (col 1, row 1)
+        reflow.update_layout(ViewMode::Grid, 2, 100.0, 150.0, 6.0, None, paths.iter().copied());
+        assert!(reflow.active);
+        let (dx, dy) = reflow.current_offset(&p3).expect("item 3 should have reflow offset");
+        assert!(dx > 100.0, "expected positive horizontal delta from col 3 -> col 1, got {}", dx);
+        assert!(dy < -100.0, "expected negative vertical delta from row 0 -> row 1, got {}", dy);
+
+        // First tick advances from 0.0 -> 0.01 without skipping
+        assert!(reflow.tick(0.05));
+        assert_eq!(reflow.progress, 0.01);
+
+        // Ticking past 0.22s settles completely and clears offsets
+        for _ in 0..30 {
+            reflow.tick(0.016);
+        }
+        assert!(!reflow.active);
+        assert!(reflow.current_offset(&p3).is_none());
+
+        // Switching ViewMode resets any in-flight reflow
+        reflow.update_layout(ViewMode::Grid, 3, 100.0, 150.0, 6.0, None, paths.iter().copied());
+        assert!(reflow.active);
+        reflow.update_layout(ViewMode::List, 2, 260.0, 36.0, 8.0, Some(10), paths.iter().copied());
+        assert!(!reflow.active);
     }
 }

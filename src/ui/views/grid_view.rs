@@ -218,6 +218,7 @@ impl MainViewState {
                                     None
                                 };
                             this.update_file_drag_move(pos, event.modifiers, pane_target, cx);
+                            cx.stop_propagation();
                         } else {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         }
@@ -314,6 +315,9 @@ impl MainViewState {
                                                 && hovered_drop_folder.as_ref()
                                                     == Some(&item.path);
 
+                                            let reflow_offset =
+                                                main_state.reflow_anim.current_offset(&item.path);
+
                                             Some(
                                                 Self::grid_item_for_pane(
                                                     item,
@@ -332,6 +336,7 @@ impl MainViewState {
                                                     main_state.cut_paths.contains(item.path.as_path()),
                                                     pane_focus,
                                                     pane_w,
+                                                    reflow_offset,
                                                 )
                                                 .into_any_element(),
                                             )
@@ -456,6 +461,7 @@ impl MainViewState {
                                     self.cut_paths.contains(item.path.as_path()),
                                     pane_focus,
                                     pane_w,
+                                    None,
                                 )
                                 .into_any_element(),
                             )
@@ -545,6 +551,7 @@ impl MainViewState {
                                     None
                                 };
                             this.update_file_drag_move(pos, event.modifiers, pane_target, cx);
+                            cx.stop_propagation();
                         } else {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         }
@@ -616,6 +623,7 @@ impl MainViewState {
         is_cut: bool,
         pane_focus: PaneFocus,
         pane_w: f32,
+        reflow_offset: Option<(f32, f32)>,
     ) -> impl IntoElement {
         let is_dir = matches!(item.file_type, FileType::Directory);
         let extension = get_extension(&item.name);
@@ -701,6 +709,10 @@ impl MainViewState {
                     rgba(UiConstants::BG_ITEM_HOVER_RGBA)
                 })
             });
+
+        if let Some((dx, dy)) = reflow_offset {
+            item_div = item_div.left(px(dx)).top(px(dy));
+        }
 
         if is_cut {
             item_div = item_div
@@ -868,6 +880,7 @@ impl MainViewState {
                                 None
                             };
                             this.update_file_drag_move(pos, ev.modifiers, folder_target, cx);
+                            cx.stop_propagation();
                         } else if this.state.pane_view(pane_focus).lasso_state.is_some() {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         } else if is_hover_select {

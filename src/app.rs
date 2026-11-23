@@ -68,6 +68,7 @@ impl AppWindow {
             focus_out_subscription: None,
             bounds_subscription: None,
             settle_task: None,
+            prev_dialog_disc: None,
         };
         let _initial_path = window_view.state.main_view.primary_path.clone();
 
@@ -189,15 +190,17 @@ impl AppWindow {
                 window_view.sync_secondary_pane_on_split(cx);
             }
 
-            // After restoring, also set the zoom level from the saved tab
-            let restored_zoom = window_view
-                .state
-                .navigation
-                .read(cx)
-                .tabs
-                .active_tab()
-                .zoom_level;
-            window_view.state.main_view.zoom_level = restored_zoom;
+            // After restoring, also set the zoom level from the saved tab unless folder view is locked
+            if !window_view.state.main_view.view_lock_enabled {
+                let restored_zoom = window_view
+                    .state
+                    .navigation
+                    .read(cx)
+                    .tabs
+                    .active_tab()
+                    .zoom_level;
+                window_view.state.main_view.zoom_level = restored_zoom;
+            }
 
             // Ensure the session service path matches restored active tab
             let session_path = window_view.state.navigation.read(cx).active_pane_path();
@@ -1142,6 +1145,11 @@ impl AppWindow {
                         self.state.nav_bar.revert_to_user_input();
                         self.state.nav_bar.show_suggestions = false;
                         cx.notify();
+                    } else if matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::Search)
+                        || self.state.main_view.search_state.is_searching
+                        || !self.state.main_view.filter_text.is_empty()
+                    {
+                        self.clear_search(cx);
                     } else {
                         self.dismiss_omnibar(cx);
                     }
@@ -1939,8 +1947,7 @@ impl AppWindow {
                     self.highlight_button_with_expiry("nav-forward", cx);
                     self.navigate_forward(cx);
                 } else {
-                    self.highlight_button_with_expiry("tb-filter", cx);
-                    self.state.main_view.show_filter_bar = !self.state.main_view.show_filter_bar;
+                    self.activate_omnibar_search_mode(cx);
                 }
             }
             "u" => {
@@ -2531,22 +2538,23 @@ impl AppWindow {
         }
     }
 
-    /// Dismiss the omnibar (path edit, search, or command palette).
+    /// Dismiss the omnibar (path edit, search input focus/dropdown, or command palette).
     /// Returns true if the omnibar was active and was dismissed.
     pub fn dismiss_omnibar(&mut self, cx: &mut Context<Self>) -> bool {
         use crate::ui::components::navigation_bar::OmnibarMode;
         let was_active = self.state.nav_bar.edit_mode
-            || matches!(
-                self.state.nav_bar.omnibar_mode,
-                OmnibarMode::Search | OmnibarMode::CommandPalette
-            );
-        // Do not clear active search results merely on window focus loss; explicit Escape / clear
-        // still calls `clear_search`.
+            || self.state.nav_bar.show_suggestions
+            || matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::CommandPalette);
+        // Do not clear active search results merely on window/view focus loss; explicit Escape / X
+        // still calls `clear_search`. Yield typing focus (`edit_mode = false`) so the file list
+        // regains keyboard navigation.
         if was_active {
             self.state.nav_bar.edit_mode = false;
             self.state.nav_bar.show_suggestions = false;
-            if matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::CommandPalette) {
-                self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
+            self.state.nav_bar.selected_suggestion_index = None;
+            self.state.nav_bar.ghost_prediction = None;
+            if !matches!(self.state.nav_bar.omnibar_mode, OmnibarMode::Search) {
+                self.state.nav_bar.exit_search_or_palette();
             }
             cx.notify();
         }
@@ -2873,6 +2881,9 @@ impl AppWindow {
                 tab.secondary_pane_path.clone(),
             )
         };
+        let same_primary = new_path == self.state.main_view.primary_path
+            && !matches!(tab_target, crate::ui::views::types::ViewTarget::Settings);
+        self.reset_search_and_filter_state(same_primary, cx);
         self.state.main_view.target = tab_target.clone();
         self.state.main_view.view_mode = view_mode;
         self.state.main_view.zoom_level = zoom;
@@ -4497,13 +4508,66 @@ impl AppWindow {
         }
     }
 
-    /// Called at the start of render(). Ticks active bouncy scroll physics,
-    /// pushes offsets to scroll handles, and calls cx.notify().
-    /// 
-    /// cx.notify() in render() works: draw() calls set_dirty(false) at its
-    /// START, and notify() sets it back to true — the dirty flag persists
-    /// past draw() and the next frame callback will re-render.
-    pub fn tick_bouncy_scrolls(&mut self, _window: &Window, cx: &mut Context<Self>) -> bool {
+    /// Prepare viewport-bounded FLIP reflow offsets for primary & secondary panes
+    /// whenever live viewport width, sidebar width, side-pane width, or zoom changes.
+    /// Returns `true` if any reflow animation is currently active.
+    pub fn prepare_pane_reflows(&mut self) -> bool {
+        let vp_w = f32::from(self.state.last_window_size.width).max(400.0);
+        let sidebar_w = if self.state.sidebar_visible {
+            self.state.sidebar.get_display_width()
+        } else {
+            0.0
+        };
+        let has_side_pane = self.state.main_view.side_pane
+            != crate::ui::views::main_view::SidePaneMode::None
+            && !matches!(
+                self.state.main_view.target,
+                crate::ui::views::types::ViewTarget::Settings
+            );
+        let target_sp_w = self.state.main_view.side_pane_width.unwrap_or(300.0);
+        let sp_anim_w = if has_side_pane && self.state.main_view.side_pane_anim_width <= 0.5 {
+            target_sp_w
+        } else {
+            self.state.main_view.side_pane_anim_width
+        };
+        let sp_w = if has_side_pane || sp_anim_w > 1.0 {
+            sp_anim_w + 6.0
+        } else {
+            0.0
+        };
+        let content_w = (vp_w - sidebar_w - sp_w - 10.0).max(200.0);
+
+        match self.state.main_view.pane_type {
+            crate::ui::views::main_view::PaneType::Single => {
+                self.state.main_view.prepare_reflow_for_pane(content_w);
+            }
+            crate::ui::views::main_view::PaneType::Dual => {
+                let is_horiz = matches!(
+                    self.state.main_view.dual_pane_split,
+                    crate::ui::views::types::DualPaneSplit::Horizontal
+                );
+                let ratio = self.state.main_view.dual_pane_ratio.clamp(0.2, 0.8);
+                let primary_w = if is_horiz {
+                    ((content_w - 6.0) * ratio).max(160.0)
+                } else {
+                    content_w
+                };
+                let secondary_w = if is_horiz {
+                    (content_w - 6.0 - primary_w).max(160.0)
+                } else {
+                    content_w
+                };
+                self.state.main_view.prepare_reflow_for_pane(primary_w);
+                self.state.secondary_view.prepare_reflow_for_pane(secondary_w);
+            }
+        }
+
+        self.state.main_view.reflow_anim.active || self.state.secondary_view.reflow_anim.active
+    }
+
+    /// Called at the start of render(). Ticks active bouncy scroll physics and UI animations,
+    /// pushes offsets to scroll handles, and schedules the next animation frame when active.
+    pub fn tick_bouncy_scrolls(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         // Compute frame-time delta for frame-rate-independent physics
         let dt = if let Some(last) = self.last_render_time {
             let elapsed = std::time::Instant::now()
@@ -4547,6 +4611,259 @@ impl AppWindow {
             .nav_bar
             .tick_animations(dt, self.state.main_view.search_state.loading);
         let status_anim_tick = self.state.status_center.tick_animations(dt);
+        let mut drag_anim_tick = false;
+        if self.state.main_view.drag_state.is_dragging
+            && self.state.main_view.drag_state.anim_progress < 1.0
+        {
+            if self.state.main_view.drag_state.anim_progress == 0.0 {
+                self.state.main_view.drag_state.anim_progress = 0.01;
+            } else {
+                self.state.main_view.drag_state.anim_progress =
+                    (self.state.main_view.drag_state.anim_progress + dt / 0.12).min(1.0);
+            }
+            drag_anim_tick = true;
+        }
+
+        // Detect newly opened dialogs/menus and drive cohesive Fluent entrance animations
+        let cur_dialog_disc = self.state.active_dialog.as_ref().map(std::mem::discriminant);
+        if cur_dialog_disc.is_some() && cur_dialog_disc != self.prev_dialog_disc {
+            self.state.overlay_entrance_progress = 0.0;
+        }
+        self.prev_dialog_disc = cur_dialog_disc;
+
+        let mut overlay_anim_tick = false;
+        if (self.state.active_dialog.is_some()
+            || self
+                .state
+                .main_view
+                .toolbar_customization
+                .active_flyout
+                .is_some())
+            && self.state.overlay_entrance_progress < 1.0
+        {
+            if self.state.overlay_entrance_progress == 0.0 {
+                self.state.overlay_entrance_progress = 0.01;
+            } else {
+                self.state.overlay_entrance_progress =
+                    (self.state.overlay_entrance_progress + dt / 0.13).min(1.0);
+            }
+            overlay_anim_tick = true;
+        }
+
+        let mut nav_entrance_tick = false;
+        for pv in [&mut self.state.main_view, &mut self.state.secondary_view] {
+            if pv.nav_entrance_progress < 1.0 {
+                if pv.nav_entrance_progress == 0.0 {
+                    pv.nav_entrance_progress = 0.01;
+                } else {
+                    pv.nav_entrance_progress = (pv.nav_entrance_progress + dt / 0.15).min(1.0);
+                }
+                nav_entrance_tick = true;
+            }
+        }
+
+        let mut sidebar_width_tick = false;
+        if let Some(start) = self.state.sidebar.anim_start_time {
+            if start.elapsed() < std::time::Duration::from_millis(205) {
+                sidebar_width_tick = true;
+            } else {
+                self.state.sidebar.anim_start_time = None;
+                sidebar_width_tick = true;
+            }
+        }
+
+        let mut side_pane_width_tick = false;
+        {
+            let target_sp_w = if self.state.main_view.side_pane
+                != crate::ui::views::main_view::SidePaneMode::None
+                && !matches!(
+                    self.state.main_view.target,
+                    crate::ui::views::types::ViewTarget::Settings
+                ) {
+                self.state.main_view.side_pane_width.unwrap_or(300.0)
+            } else {
+                0.0
+            };
+            if self.state.main_view.side_pane_resize_start_x.is_some() {
+                self.state.main_view.side_pane_anim_width = target_sp_w;
+            } else {
+                let diff = target_sp_w - self.state.main_view.side_pane_anim_width;
+                if diff.abs() > 0.5 {
+                    if self.state.main_view.side_pane_anim_width == 0.0 && target_sp_w > 0.0 {
+                        self.state.main_view.side_pane_anim_width = 12.0;
+                    } else {
+                        let alpha = 1.0 - (-18.0 * dt).exp();
+                        self.state.main_view.side_pane_anim_width += diff * alpha;
+                    }
+                    side_pane_width_tick = true;
+                } else if diff.abs() > 0.0 {
+                    self.state.main_view.side_pane_anim_width = target_sp_w;
+                    side_pane_width_tick = true;
+                }
+            }
+        }
+
+        let reflow_main_tick = self.state.main_view.reflow_anim.tick(dt);
+        let reflow_sec_tick = self.state.secondary_view.reflow_anim.tick(dt);
+        let reflow_anim_tick = reflow_main_tick || reflow_sec_tick;
+
+        // Edge auto-scroll when dragging files or marquee-selecting near the top/bottom viewport edge
+        let mut edge_scroll_tick = false;
+        {
+            use crate::core::navigation_manager::PaneFocus;
+            use crate::ui::components::bouncy_scroll::{
+                compute_edge_scroll_velocity, uniformlist_scroll_info,
+            };
+
+            let win_w = f32::from(self.state.last_window_size.width).max(400.0);
+            let win_h = f32::from(self.state.last_window_size.height).max(300.0);
+            let sidebar_w = if self.state.sidebar_visible {
+                self.state.sidebar.get_display_width()
+            } else {
+                0.0
+            };
+            let side_pane_w = if self.state.main_view.side_pane
+                != crate::ui::views::main_view::SidePaneMode::None
+                && !matches!(
+                    self.state.main_view.target,
+                    crate::ui::views::types::ViewTarget::Settings
+                )
+            {
+                self.state.main_view.side_pane_width.unwrap_or(300.0) + 6.0
+            } else {
+                0.0
+            };
+            let content_w = (win_w - sidebar_w - side_pane_w - 16.0).max(200.0);
+
+            let active_lasso_pane = if self.state.main_view.is_lasso_active() {
+                Some(PaneFocus::Primary)
+            } else if self.state.secondary_view.is_lasso_active() {
+                Some(PaneFocus::Secondary)
+            } else {
+                None
+            };
+
+            let auto_scroll_target: Option<(PaneFocus, f32, f32, f32, bool)> =
+                if let Some(lasso_pane) = active_lasso_pane {
+                    self.state
+                        .pane_view(lasso_pane)
+                        .lasso_state
+                        .as_ref()
+                        .map(|lasso| {
+                            let wx = lasso.pane_origin.x + lasso.current.x;
+                            let wy = lasso.pane_origin.y + lasso.current.y;
+                            let top = lasso.pane_origin.y.max(120.0);
+                            (lasso_pane, wx, wy, top, true)
+                        })
+                } else if self.state.main_view.drag_state.is_dragging
+                    && !self.state.main_view.drag_state.os_drag_dispatched
+                {
+                    let cur = self.state.main_view.drag_state.current;
+                    let pane_focus = if self.state.main_view.pane_type
+                        == crate::ui::views::main_view::PaneType::Dual
+                    {
+                        match self.state.main_view.dual_pane_split {
+                            crate::ui::views::types::DualPaneSplit::Horizontal => {
+                                let primary_w =
+                                    (content_w - 6.0) * self.state.main_view.dual_pane_ratio;
+                                if cur.x > sidebar_w + primary_w + 6.0 {
+                                    PaneFocus::Secondary
+                                } else {
+                                    PaneFocus::Primary
+                                }
+                            }
+                            crate::ui::views::types::DualPaneSplit::Vertical => {
+                                let mid_y = 128.0 + (win_h - 168.0) * self.state.main_view.dual_pane_ratio;
+                                if cur.y > mid_y {
+                                    PaneFocus::Secondary
+                                } else {
+                                    PaneFocus::Primary
+                                }
+                            }
+                        }
+                    } else {
+                        PaneFocus::Primary
+                    };
+                    Some((pane_focus, cur.x, cur.y, 128.0, false))
+                } else {
+                    None
+                };
+
+            if let Some((pane_focus, wx, wy, list_top, is_lasso)) = auto_scroll_target {
+                let list_bottom = (win_h - 38.0).max(list_top + 80.0);
+                let vel = compute_edge_scroll_velocity(wy, list_top, list_bottom, 68.0);
+                if vel.abs() > 0.1 {
+                    let pane_w = if self.state.main_view.pane_type
+                        == crate::ui::views::main_view::PaneType::Dual
+                        && matches!(
+                            self.state.main_view.dual_pane_split,
+                            crate::ui::views::types::DualPaneSplit::Horizontal
+                        ) {
+                        let r = self.state.main_view.dual_pane_ratio.clamp(0.2, 0.8);
+                        if pane_focus == PaneFocus::Primary {
+                            ((content_w - 6.0) * r).max(160.0)
+                        } else {
+                            (content_w - 6.0 - ((content_w - 6.0) * r).max(160.0)).max(160.0)
+                        }
+                    } else {
+                        content_w
+                    };
+
+                    let (curr_y, raw_max_y, handle_vp_h, content_h) = {
+                        let pv = self.state.pane_view(pane_focus);
+                        uniformlist_scroll_info(&pv.uniform_list_scroll_handle)
+                    };
+                    let fallback_vp_h = (list_bottom - list_top).max(80.0);
+                    let effective_vp_h = if handle_vp_h > 1.0 && (handle_vp_h - content_h).abs() > 1.0
+                    {
+                        handle_vp_h
+                    } else {
+                        handle_vp_h.max(fallback_vp_h)
+                    };
+                    let max_y = (content_h - effective_vp_h).max(0.0).max(
+                        if content_h > effective_vp_h + 1.0 {
+                            raw_max_y
+                        } else {
+                            0.0
+                        },
+                    );
+                    if max_y > 1.0 {
+                        let base_off = {
+                            let pv = self.state.pane_view(pane_focus);
+                            if pv.bouncy_scroll.offset == 0.0 && curr_y.abs() > 0.5 {
+                                curr_y
+                            } else {
+                                pv.bouncy_scroll.offset
+                            }
+                        };
+                        let next_off = (base_off + vel * dt).clamp(-max_y, 0.0);
+                        if (next_off - base_off).abs() > 0.05 {
+                            let selection_changed = {
+                                let pv = self.state.pane_view_mut(pane_focus);
+                                pv.bouncy_scroll.viewport_height = effective_vp_h;
+                                pv.bouncy_scroll.content_height = content_h;
+                                pv.bouncy_scroll.max_offset = -max_y;
+                                pv.bouncy_scroll.set_immediate_offset(next_off);
+                                pv.uniform_list_scroll_handle
+                                    .0
+                                    .borrow()
+                                    .base_handle
+                                    .set_offset(gpui::point(px(0.0), px(next_off)));
+                                if is_lasso {
+                                    pv.lasso_update_at_window_pos(gpui::point(wx, wy), pane_w)
+                                } else {
+                                    false
+                                }
+                            };
+                            if selection_changed {
+                                self.sync_pane_selection_model_during_lasso(pane_focus, cx);
+                            }
+                            edge_scroll_tick = true;
+                        }
+                    }
+                }
+            }
+        }
 
         let sidebar_tick;
         let main_tick;
@@ -4657,6 +4974,13 @@ impl AppWindow {
             || tab_anim_tick
             || nav_anim_tick
             || status_anim_tick
+            || drag_anim_tick
+            || overlay_anim_tick
+            || nav_entrance_tick
+            || sidebar_width_tick
+            || side_pane_width_tick
+            || reflow_anim_tick
+            || edge_scroll_tick
             || os_drag_active
         {
             if main_tick || main_settled {
@@ -4714,7 +5038,7 @@ impl AppWindow {
                     .peek_scroll_handle
                     .set_offset(gpui::point(px(0.0), px(offset)));
             }
-            cx.notify();
+            window.request_animation_frame();
             true
         } else {
             false
@@ -5816,6 +6140,7 @@ impl AppWindow {
                             hovered_target_folder: None,
                             hovered_target_label: None,
                             os_drag_dispatched: false,
+                            anim_progress: 0.0,
                         };
                     }
                 }
@@ -5838,6 +6163,7 @@ impl AppWindow {
                         hovered_target_folder: None,
                         hovered_target_label: None,
                         os_drag_dispatched: false,
+                        anim_progress: 0.0,
                     };
                 }
             }
@@ -5874,19 +6200,9 @@ impl AppWindow {
                 }
             self.state.main_view.drag_state.hovered_target_folder = Some(target_path.clone());
             self.state.main_view.drag_state.hovered_target_label = Some(target_label.clone());
-        } else if hovered_folder.is_none() {
-            // Keep existing hovered target if updated from item, only clear when
-            // over the file-view background. Moves bubbling up from sidebar rows
-            // must never wipe a target a row just set (same-event ordering).
-            let content_left = if self.state.sidebar_visible {
-                self.state.sidebar.width
-            } else {
-                0.0
-            };
-            if self.state.main_view.drag_state.current.x >= content_left {
-                self.state.main_view.drag_state.hovered_target_folder = None;
-                self.state.main_view.drag_state.hovered_target_label = None;
-            }
+        } else {
+            self.state.main_view.drag_state.hovered_target_folder = None;
+            self.state.main_view.drag_state.hovered_target_label = None;
         }
         self.state.main_view.drag_state.is_copy = is_copy;
 
@@ -6481,6 +6797,12 @@ impl AppWindow {
     /// Activate Omnibar Path Edit Mode (`Ctrl+L` / `Alt+D` / clicking address bar).
     pub fn activate_omnibar_path_mode(&mut self, cx: &mut Context<Self>) {
         use crate::ui::components::navigation_bar::OmnibarMode;
+        if self.state.main_view.search_state.is_searching
+            || !self.state.nav_bar.search_query.is_empty()
+            || !self.state.main_view.filter_text.is_empty()
+        {
+            self.reset_search_and_filter_state(true, cx);
+        }
         self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
         self.state.nav_bar.edit_mode = true;
         let path_str = self
@@ -6498,8 +6820,14 @@ impl AppWindow {
     /// Activate Omnibar Command Palette Mode (`Ctrl+Shift+P` / `F1` / `>` prefix).
     pub fn activate_omnibar_command_mode(&mut self, cx: &mut Context<Self>) {
         use crate::ui::components::navigation_bar::OmnibarMode;
+        if self.state.main_view.search_state.is_searching
+            || !self.state.nav_bar.search_query.is_empty()
+            || !self.state.main_view.filter_text.is_empty()
+        {
+            self.reset_search_and_filter_state(true, cx);
+        }
         self.state.nav_bar.omnibar_mode = OmnibarMode::CommandPalette;
-        self.state.nav_bar.edit_mode = false;
+        self.state.nav_bar.edit_mode = true;
         self.state.nav_bar.set_active_text(String::new(), false);
         self.state.nav_bar.show_suggestions = true;
         self.state.nav_bar.selected_suggestion_index = Some(0);
@@ -6510,7 +6838,7 @@ impl AppWindow {
     pub fn activate_omnibar_search_mode(&mut self, cx: &mut Context<Self>) {
         use crate::ui::components::navigation_bar::OmnibarMode;
         self.state.nav_bar.omnibar_mode = OmnibarMode::Search;
-        self.state.nav_bar.edit_mode = false;
+        self.state.nav_bar.edit_mode = true;
         let existing = self.state.nav_bar.search_query.clone();
         self.state.nav_bar.set_active_text(existing, true);
         self.state.nav_bar.show_suggestions = true;
@@ -6791,7 +7119,7 @@ impl AppWindow {
         }
 
         if query.trim().is_empty() {
-            self.clear_search(cx);
+            self.clear_search_results_keep_mode(cx);
             return;
         }
 
@@ -7051,13 +7379,18 @@ impl AppWindow {
         self.start_search(query, cx);
     }
 
-    /// Clear search and return to normal folder view in 0ms using `pre_search_items` snapshot.
-    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+    /// Cancel any in-flight search and restore full folder items while keeping the current Omnibar mode.
+    pub(crate) fn clear_search_results_keep_mode(&mut self, cx: &mut Context<Self>) {
         if let Some(token) = self.state.main_view.search_state.cancel_token.take() {
             token.store(true, Ordering::Relaxed);
         }
+        let had_deep_results = !self.state.main_view.search_state.deep_results.is_empty();
         let restored_items = self.state.main_view.search_state.pre_search_items.take();
         self.state.main_view.search_state = crate::ui::views::main_view::SearchState::default();
+        self.state.main_view.filter_text.clear();
+        self.state.main_view.show_filter_bar = false;
+        self.state.secondary_view.filter_text.clear();
+        self.state.secondary_view.show_filter_bar = false;
 
         if let Some(orig) = restored_items {
             self.state.main_view.items = orig.clone();
@@ -7067,10 +7400,41 @@ impl AppWindow {
                 m.selected_indices.clear();
             });
             cx.notify();
-        } else {
+        } else if had_deep_results {
             self.navigate(self.state.main_view.primary_path.clone(), cx);
             cx.notify();
+        } else {
+            self.state.main_view.bump_items_revision();
+            cx.notify();
         }
+    }
+
+    /// Fully reset search, filter, and omnibar state; optionally restore `pre_search_items` in 0ms.
+    pub(crate) fn reset_search_and_filter_state(
+        &mut self,
+        restore_items: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if restore_items {
+            self.clear_search_results_keep_mode(cx);
+        } else {
+            if let Some(token) = self.state.main_view.search_state.cancel_token.take() {
+                token.store(true, Ordering::Relaxed);
+            }
+            self.state.main_view.search_state = crate::ui::views::main_view::SearchState::default();
+            self.state.main_view.filter_text.clear();
+            self.state.main_view.show_filter_bar = false;
+            self.state.secondary_view.filter_text.clear();
+            self.state.secondary_view.show_filter_bar = false;
+            self.state.main_view.bump_items_revision();
+        }
+        self.state.nav_bar.exit_search_or_palette();
+        cx.notify();
+    }
+
+    /// Clear search/filter and return both the Omnibar and main view to normal folder display in 0ms.
+    pub fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.reset_search_and_filter_state(true, cx);
     }
 
     /// Confirm selected suggestion or raw query from the Omnibar (default no-modifier entry point).
@@ -7093,10 +7457,7 @@ impl AppWindow {
 
         let execute_path_action =
             |this: &mut Self, path: FilesPath, ctrl: bool, shift: bool, alt: bool, cx: &mut Context<Self>| {
-                this.state.nav_bar.edit_mode = false;
-                this.state.nav_bar.show_suggestions = false;
-                this.state.nav_bar.selected_suggestion_index = None;
-                this.state.nav_bar.omnibar_mode = OmnibarMode::Path;
+                this.state.nav_bar.exit_search_or_palette();
 
                 if alt {
                     this.open_properties_for_paths(vec![path.as_path().to_path_buf()], cx);
@@ -7124,6 +7485,9 @@ impl AppWindow {
             && let Some(suggestion) = self.state.nav_bar.suggestions.get(idx).cloned() {
                 match suggestion.kind {
                     SuggestionKind::Path { path } => {
+                        if !ctrl && !shift && !alt {
+                            self.reset_search_and_filter_state(false, cx);
+                        }
                         execute_path_action(self, path, ctrl, shift, alt, cx);
                     }
                     SuggestionKind::SearchItem { path, is_dir } => {
@@ -7131,9 +7495,42 @@ impl AppWindow {
                             let q = self.state.nav_bar.search_query.clone();
                             self.state.nav_bar.record_search_history(&q);
                         }
-                        if is_dir || ctrl || shift || alt {
+                        if ctrl || shift || alt {
+                            self.reset_search_and_filter_state(true, cx);
                             execute_path_action(self, path, ctrl, shift, alt, cx);
+                        } else if is_dir {
+                            self.reset_search_and_filter_state(false, cx);
+                            execute_path_action(self, path, false, false, false, cx);
+                        } else if let Some(parent) = path.parent() {
+                            if parent == self.state.main_view.primary_path {
+                                self.reset_search_and_filter_state(true, cx);
+                                let target_idx = self.state.main_view.items.iter().position(|it| {
+                                    it.path == path
+                                        || it.path
+                                            .to_string_lossy()
+                                            .eq_ignore_ascii_case(&path.to_string_lossy())
+                                });
+                                if let Some(item_idx) = target_idx {
+                                    self.select_item_in_pane(
+                                        crate::core::navigation_manager::PaneFocus::Primary,
+                                        item_idx,
+                                        false,
+                                        false,
+                                        cx,
+                                    );
+                                    self.scroll_item_into_view(
+                                        crate::core::navigation_manager::PaneFocus::Primary,
+                                        item_idx,
+                                    );
+                                } else {
+                                    self.navigate(parent, cx);
+                                }
+                            } else {
+                                self.reset_search_and_filter_state(false, cx);
+                                self.navigate(parent, cx);
+                            }
                         } else {
+                            self.reset_search_and_filter_state(false, cx);
                             execute_path_action(self, path, false, false, false, cx);
                         }
                     }
@@ -7148,9 +7545,7 @@ impl AppWindow {
                         self.update_search(query, cx);
                     }
                     SuggestionKind::Command { action } => {
-                        self.state.nav_bar.show_suggestions = false;
-                        self.state.nav_bar.selected_suggestion_index = None;
-                        self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
+                        self.state.nav_bar.exit_search_or_palette();
                         self.state.nav_bar.record_command_used(action);
                         self.dispatch_action(action, cx);
                     }
@@ -7171,8 +7566,7 @@ impl AppWindow {
                     if let Some(SuggestionKind::Command { action }) =
                         self.state.nav_bar.suggestions.first().map(|s| s.kind.clone())
                     {
-                        self.state.nav_bar.show_suggestions = false;
-                        self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
+                        self.state.nav_bar.exit_search_or_palette();
                         self.state.nav_bar.record_command_used(action);
                         self.dispatch_action(action, cx);
                     }
@@ -7181,7 +7575,7 @@ impl AppWindow {
                 if let Some(search_q) = raw.strip_prefix('?') {
                     let q = search_q.trim().to_string();
                     self.state.nav_bar.omnibar_mode = OmnibarMode::Search;
-                    self.state.nav_bar.edit_mode = false;
+                    self.state.nav_bar.edit_mode = true;
                     self.state.nav_bar.set_active_text(q.clone(), false);
                     self.state.nav_bar.record_search_history(&q);
                     self.update_search(q, cx);
@@ -7189,9 +7583,7 @@ impl AppWindow {
                 }
 
                 let expanded = crate::domain::search::expand_path_input(&raw);
-                self.state.nav_bar.edit_mode = false;
-                self.state.nav_bar.show_suggestions = false;
-                self.state.nav_bar.selected_suggestion_index = None;
+                self.state.nav_bar.exit_search_or_palette();
                 if !expanded.is_empty() {
                     if expanded.eq_ignore_ascii_case("settings") {
                         self.open_settings_tab(cx);
@@ -7208,18 +7600,21 @@ impl AppWindow {
                 }
             }
             OmnibarMode::Search => {
-                self.state.nav_bar.show_suggestions = false;
-                self.state.nav_bar.selected_suggestion_index = None;
                 let query = self.state.nav_bar.search_query.clone();
-                self.state.nav_bar.record_search_history(&query);
-                self.update_search(query, cx);
+                if query.trim().is_empty() {
+                    self.clear_search(cx);
+                } else {
+                    self.state.nav_bar.edit_mode = false;
+                    self.state.nav_bar.show_suggestions = false;
+                    self.state.nav_bar.selected_suggestion_index = None;
+                    self.state.nav_bar.record_search_history(&query);
+                    self.update_search(query, cx);
+                }
             }
             OmnibarMode::CommandPalette => {
                 if let Some(suggestion) = self.state.nav_bar.suggestions.first().cloned()
                     && let SuggestionKind::Command { action } = suggestion.kind {
-                        self.state.nav_bar.show_suggestions = false;
-                        self.state.nav_bar.selected_suggestion_index = None;
-                        self.state.nav_bar.omnibar_mode = OmnibarMode::Path;
+                        self.state.nav_bar.exit_search_or_palette();
                         self.state.nav_bar.record_command_used(action);
                         self.dispatch_action(action, cx);
                     }
@@ -7404,17 +7799,11 @@ impl AppWindow {
 
             // Save to per-directory preferences if lock is enabled
             if view_lock {
-                s.config.set_folder_preferences(
-                    &path,
-                    crate::config::config::FolderPreferences {
-                        view_mode,
-                        zoom_level: level,
-                        sort_by: s.config.view.sort_by.clone(),
-                        sort_ascending: s.config.view.sort_ascending,
-                        folder_on_top: s.config.view.folder_on_top,
-                        group_by: s.config.view.group_by,
-                    },
-                );
+                let mut prefs = s.config.get_folder_preferences(&path);
+                prefs.view_mode = view_mode;
+                prefs.zoom_level = level;
+                prefs.view_locked = true;
+                s.config.set_folder_preferences(&path, prefs);
             }
             let _ = s.config.save();
         });
@@ -8195,7 +8584,6 @@ impl AppWindow {
             ActionKind::Rename => Some("tb-rename"),
             ActionKind::Delete | ActionKind::PermanentDelete => Some("tb-delete"),
             ActionKind::OpenProperties => Some("tb-props"),
-            ActionKind::FilterItems => Some("tb-filter"),
             ActionKind::TogglePreviewPane
             | ActionKind::ToggleDetailsPane
             | ActionKind::ToggleInfoPane => Some("tb-pane"),
@@ -8582,10 +8970,14 @@ impl AppWindow {
                     cx.notify();
                 } else if self.state.splash_state.visible {
                     self.dismiss_splash(cx);
-                } else if self.state.main_view.search_state.is_searching {
+                } else if self.state.main_view.search_state.is_searching
+                    || !self.state.main_view.filter_text.is_empty()
+                    || matches!(
+                        self.state.nav_bar.omnibar_mode,
+                        crate::ui::components::navigation_bar::OmnibarMode::Search
+                    )
+                {
                     self.clear_search(cx);
-                } else if !self.state.main_view.filter_text.is_empty() {
-                    self.set_filter_text(String::new(), cx);
                 } else if !self.state.active_view().selected_indices.is_empty() {
                     self.clear_selection(cx);
                 }

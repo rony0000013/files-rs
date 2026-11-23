@@ -910,6 +910,33 @@ pub fn fluent_exit_ease(t: f32) -> f32 {
     cubic_bezier(0.7, 0.0, 1.0, 0.5, t)
 }
 
+/// Compute edge auto-scroll velocity (in px/sec) for drag-and-drop and lasso marquee selection.
+///
+/// Positive velocity scrolls upward (toward offset `0.0`); negative velocity scrolls downward
+/// (toward `-max_scroll`). Uses a quadratic ramp so inner-edge scrolling is gentle while
+/// reaching or passing the viewport edge accelerates rapidly (Files-community parity).
+pub fn compute_edge_scroll_velocity(
+    cursor_y: f32,
+    list_top: f32,
+    list_bottom: f32,
+    edge_zone: f32,
+) -> f32 {
+    if list_bottom <= list_top + 10.0 || edge_zone <= 1.0 {
+        return 0.0;
+    }
+    let bottom_start = list_bottom - edge_zone;
+    let top_end = list_top + edge_zone;
+    if cursor_y > bottom_start {
+        let depth = ((cursor_y - bottom_start) / edge_zone).clamp(0.0, 1.6);
+        -(240.0 + 2200.0 * depth * depth)
+    } else if cursor_y < top_end {
+        let depth = ((top_end - cursor_y) / edge_zone).clamp(0.0, 1.6);
+        240.0 + 2200.0 * depth * depth
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -967,5 +994,25 @@ mod tests {
         assert_eq!(st.offset, 0.0);
         assert_eq!(st.display_offset(), 0.0);
         assert!(!st.animating);
+    }
+
+    #[test]
+    fn test_edge_scroll_velocity_ramp_and_direction() {
+        // Middle of viewport: zero velocity
+        assert_eq!(compute_edge_scroll_velocity(400.0, 128.0, 800.0, 68.0), 0.0);
+
+        // Near top edge -> positive (scroll up)
+        let top_inner = compute_edge_scroll_velocity(180.0, 128.0, 800.0, 68.0);
+        let top_edge = compute_edge_scroll_velocity(128.0, 128.0, 800.0, 68.0);
+        assert!(top_inner > 0.0);
+        assert!(top_edge > top_inner * 4.0);
+
+        // Near bottom edge -> negative (scroll down), much faster right at edge
+        let bot_inner = compute_edge_scroll_velocity(750.0, 128.0, 800.0, 68.0);
+        let bot_edge = compute_edge_scroll_velocity(800.0, 128.0, 800.0, 68.0);
+        let bot_beyond = compute_edge_scroll_velocity(830.0, 128.0, 800.0, 68.0);
+        assert!(bot_inner < 0.0);
+        assert!(bot_edge.abs() > bot_inner.abs() * 4.0);
+        assert!(bot_beyond.abs() > bot_edge.abs());
     }
 }

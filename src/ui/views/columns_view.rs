@@ -249,6 +249,7 @@ impl MainViewState {
                                 None
                             };
                             this.update_file_drag_move(pos, ev.modifiers, folder_target, cx);
+                            cx.stop_propagation();
                         } else if this.state.pane_view(pane_focus).lasso_state.is_some() {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                         }
@@ -563,6 +564,7 @@ impl MainViewState {
                                 {
                                     let target = p_bg.clone().map(|p| (p, l_bg.clone()));
                                     this.update_file_drag_move(pos, ev.modifiers, target, cx);
+                                    cx.stop_propagation();
                                 }
                             });
                         }
@@ -755,6 +757,7 @@ impl MainViewState {
                                                                 )),
                                                                 cx,
                                                             );
+                                                            cx.stop_propagation();
                                                         }
                                                     });
                                                 })
@@ -1009,6 +1012,7 @@ impl MainViewState {
                                                 pane_target,
                                                 cx,
                                             );
+                                            cx.stop_propagation();
                                         } else {
                                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
                                         }
@@ -1326,6 +1330,7 @@ impl MainViewState {
                                 None
                             };
                             this.update_file_drag_move(pos, ev.modifiers, target, cx);
+                            cx.stop_propagation();
                         }
                     });
                 }
@@ -1558,6 +1563,7 @@ impl MainViewState {
                                                         folder_target,
                                                         cx,
                                                     );
+                                                    cx.stop_propagation();
                                                 }
                                             });
                                         })

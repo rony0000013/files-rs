@@ -743,7 +743,7 @@ impl GroupColumn {
 
 pub type GroupBy = GroupColumn;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FolderPreferences {
     pub view_mode: ViewMode,
@@ -751,7 +751,15 @@ pub struct FolderPreferences {
     pub sort_by: SortBy,
     pub sort_ascending: bool,
     pub folder_on_top: bool,
+    #[serde(default)]
+    pub files_first: bool,
     pub group_by: GroupColumn,
+    #[serde(default = "default_true")]
+    pub group_ascending: bool,
+    /// Whether `view_mode` and `zoom_level` were explicitly locked for this folder.
+    /// `false` when only per-folder sort or grouping preferences were saved.
+    #[serde(default = "default_true")]
+    pub view_locked: bool,
 }
 
 impl Default for FolderPreferences {
@@ -762,7 +770,10 @@ impl Default for FolderPreferences {
             sort_by: SortBy::default(),
             sort_ascending: true,
             folder_on_top: true,
+            files_first: false,
             group_by: GroupColumn::default(),
+            group_ascending: true,
+            view_locked: false,
         }
     }
 }
@@ -920,16 +931,25 @@ impl AppConfig {
         }
     }
 
-    /// Returns the layout preferences for a specific folder.
+    /// Returns the layout, sorting, and grouping preferences for a specific folder.
     pub fn get_folder_preferences(&self, path: &FilesPath) -> FolderPreferences {
+        let global_folders_first = self.view.sort_priority == "folders_first"
+            || (self.view.folder_on_top
+                && self.view.sort_priority != "files_first"
+                && self.view.sort_priority != "together");
+        let global_files_first = self.view.sort_priority == "files_first";
+
         if self.view.sync_folder_preferences {
             return FolderPreferences {
                 view_mode: self.view.default_view_mode,
                 zoom_level: self.view.last_zoom_level,
                 sort_by: self.view.sort_by.clone(),
                 sort_ascending: self.view.sort_ascending,
-                folder_on_top: self.view.folder_on_top,
+                folder_on_top: global_folders_first,
+                files_first: global_files_first,
                 group_by: self.view.group_by,
+                group_ascending: true,
+                view_locked: false,
             };
         }
         let key = path.to_string_lossy().into_owned();
@@ -941,8 +961,11 @@ impl AppConfig {
                 zoom_level: self.view.last_zoom_level,
                 sort_by: self.view.sort_by.clone(),
                 sort_ascending: self.view.sort_ascending,
-                folder_on_top: self.view.folder_on_top,
+                folder_on_top: global_folders_first,
+                files_first: global_files_first,
                 group_by: self.view.group_by,
+                group_ascending: true,
+                view_locked: false,
             })
     }
 
@@ -952,16 +975,74 @@ impl AppConfig {
         self.folder_preferences.insert(key, prefs);
     }
 
+    /// Persist sort and grouping changes either globally (when `sync_folder_preferences`
+    /// is enabled or outside a real directory) or specifically for `path` without altering
+    /// unrelated folders' defaults.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_folder_sort_and_group(
+        &mut self,
+        path: &FilesPath,
+        is_directory: bool,
+        view_mode: ViewMode,
+        zoom_level: f32,
+        sort_by: SortBy,
+        sort_ascending: bool,
+        folder_on_top: bool,
+        files_first: bool,
+        group_by: GroupColumn,
+        group_ascending: bool,
+        view_locked: bool,
+    ) {
+        if self.view.sync_folder_preferences || !is_directory {
+            self.view.sort_by = sort_by;
+            self.view.sort_ascending = sort_ascending;
+            self.view.folder_on_top = folder_on_top;
+            self.view.sort_priority = if folder_on_top {
+                "folders_first".to_string()
+            } else if files_first {
+                "files_first".to_string()
+            } else {
+                "together".to_string()
+            };
+            self.view.group_by = group_by;
+        } else {
+            let mut prefs = self.get_folder_preferences(path);
+            if !prefs.view_locked && !view_locked {
+                prefs.view_mode = view_mode;
+                prefs.zoom_level = zoom_level;
+            }
+            prefs.view_locked = prefs.view_locked || view_locked;
+            prefs.sort_by = sort_by;
+            prefs.sort_ascending = sort_ascending;
+            prefs.folder_on_top = folder_on_top;
+            prefs.files_first = files_first;
+            prefs.group_by = group_by;
+            prefs.group_ascending = group_ascending;
+            self.set_folder_preferences(path, prefs);
+        }
+    }
+
     /// Remove saved layout preferences for a specific folder (unlocking it).
     pub fn remove_folder_preferences(&mut self, path: &FilesPath) {
         let key = path.to_string_lossy().into_owned();
         self.folder_preferences.remove(&key);
     }
 
-    /// Check if a specific folder has locked layout preferences.
+    /// Check if a specific folder has saved preferences.
     pub fn has_folder_preferences(&self, path: &FilesPath) -> bool {
         let key = path.to_string_lossy().into_owned();
         self.folder_preferences.contains_key(&key)
+    }
+
+    /// Check whether a specific folder explicitly locked its `view_mode` and `zoom_level`.
+    pub fn is_folder_view_locked(&self, path: &FilesPath) -> bool {
+        if self.view.sync_folder_preferences {
+            return false;
+        }
+        let key = path.to_string_lossy().into_owned();
+        self.folder_preferences
+            .get(&key)
+            .is_some_and(|prefs| prefs.view_locked)
     }
 
     /// Load settings from disk, or return default if not found.
@@ -1102,5 +1183,97 @@ impl AppConfig {
         let json = serde_json::to_string_pretty(self)?;
         fs::write(dest, json)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod folder_preferences_tests {
+    use super::*;
+
+    #[test]
+    fn test_per_folder_sort_and_group_isolated_from_other_folders() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.view.sync_folder_preferences);
+
+        let downloads = FilesPath::from(r"C:\Users\demo\Downloads");
+        let documents = FilesPath::from(r"C:\Users\demo\Documents");
+
+        cfg.update_folder_sort_and_group(
+            &downloads,
+            true,
+            ViewMode::Grid,
+            0.5,
+            SortBy::DateModified,
+            false,
+            false,
+            true,
+            GroupColumn::FileType,
+            false,
+            false,
+        );
+
+        // Downloads keeps its custom sort and grouping without locking view_mode/zoom
+        let dl = cfg.get_folder_preferences(&downloads);
+        assert_eq!(dl.sort_by, SortBy::DateModified);
+        assert!(!dl.sort_ascending);
+        assert!(!dl.folder_on_top);
+        assert!(dl.files_first);
+        assert_eq!(dl.group_by, GroupColumn::FileType);
+        assert!(!dl.group_ascending);
+        assert!(!cfg.is_folder_view_locked(&downloads));
+
+        // Unrelated folders remain at global defaults (Name asc, folders_first, Group None)
+        let docs = cfg.get_folder_preferences(&documents);
+        assert_eq!(docs.sort_by, SortBy::Name);
+        assert!(docs.sort_ascending);
+        assert!(docs.folder_on_top);
+        assert!(!docs.files_first);
+        assert_eq!(docs.group_by, GroupColumn::None);
+    }
+
+    #[test]
+    fn test_sync_folder_preferences_uses_global_sort_and_group() {
+        let mut cfg = AppConfig::default();
+        cfg.view.sync_folder_preferences = true;
+
+        let downloads = FilesPath::from(r"C:\Users\demo\Downloads");
+        let documents = FilesPath::from(r"C:\Users\demo\Documents");
+
+        cfg.update_folder_sort_and_group(
+            &downloads,
+            true,
+            ViewMode::Details,
+            0.25,
+            SortBy::Size,
+            false,
+            true,
+            false,
+            GroupColumn::DateModified,
+            true,
+            false,
+        );
+
+        let docs = cfg.get_folder_preferences(&documents);
+        assert_eq!(docs.sort_by, SortBy::Size);
+        assert!(!docs.sort_ascending);
+        assert_eq!(docs.group_by, GroupColumn::DateModified);
+    }
+
+    #[test]
+    fn test_legacy_folder_preferences_json_defaults_to_view_locked() {
+        let json = r#"{
+            "view_mode": "grid",
+            "zoom_level": 0.6,
+            "sort_by": "datemodified",
+            "sort_ascending": false,
+            "folder_on_top": true,
+            "group_by": "none"
+        }"#;
+        let prefs: FolderPreferences = serde_json::from_str(json).unwrap();
+        assert!(prefs.view_locked);
+        assert!(prefs.group_ascending);
+        assert!(!prefs.files_first);
+        assert_eq!(prefs.view_mode, ViewMode::Grid);
+        assert_eq!(prefs.sort_by, SortBy::DateModified);
     }
 }
