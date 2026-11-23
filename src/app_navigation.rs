@@ -216,7 +216,8 @@ impl AppWindow {
             if !same_path_refresh {
                 self.state.secondary_view.filter_text.clear();
                 self.state.secondary_view.show_filter_bar = false;
-                self.state.secondary_view.nav_entrance_progress = 0.0;
+                self.state.secondary_view.reflow_anim =
+                    crate::ui::views::main_view::ReflowAnimState::new();
                 self.state.secondary_view.selected_indices.clear();
                 self.state.secondary_view.selection_anchor_index = None;
                 self.state.secondary_view.last_clicked_index = None;
@@ -233,8 +234,11 @@ impl AppWindow {
             self.state.nav_cancel_guard_secondary.reset()
         } else {
             if !same_path_refresh {
-                self.reset_search_and_filter_state(false, cx);
-                self.state.main_view.nav_entrance_progress = 0.0;
+                if self.has_active_search_or_filter() {
+                    self.reset_search_and_filter_state(false, cx);
+                }
+                self.state.main_view.reflow_anim =
+                    crate::ui::views::main_view::ReflowAnimState::new();
                 self.state.main_view.selected_indices.clear();
                 self.state.main_view.selection_anchor_index = None;
                 self.state.main_view.last_clicked_index = None;
@@ -307,16 +311,24 @@ impl AppWindow {
         let is_virtual_archive = virtual_archive_target.is_some();
         let is_virtual_location = is_home || is_recycle_bin || is_virtual_archive;
 
-        // Start watching this folder for changes (only recreate watcher if path changed or not yet watching)
+        // Start watching this folder asynchronously off the UI thread
         if !is_virtual_location {
             if is_secondary {
                 if !same_path_refresh || self.file_watcher_secondary.is_none() {
-                    self.stop_file_watcher(true);
-                    self.start_file_watcher_secondary(path.clone());
+                    self.start_file_watcher_async(
+                        path.clone(),
+                        true,
+                        cancel_token.clone(),
+                        cx,
+                    );
                 }
             } else if !same_path_refresh || self.file_watcher.is_none() {
-                self.stop_file_watcher(false);
-                self.start_file_watcher(path.clone());
+                self.start_file_watcher_async(
+                    path.clone(),
+                    false,
+                    cancel_token.clone(),
+                    cx,
+                );
             }
         } else {
             self.stop_file_watcher(is_secondary);
@@ -355,8 +367,9 @@ impl AppWindow {
                 target_view.group_ascending = prefs.group_ascending;
                 if !same_path_refresh {
                     target_view.collapsed_groups.clear();
+                } else {
+                    target_view.bump_items_revision();
                 }
-                target_view.bump_items_revision();
             }
 
             if !same_path_refresh {

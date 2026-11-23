@@ -2595,21 +2595,47 @@ impl AppWindow {
         }
         .to_string();
 
-        settings.update(cx, move |s, _cx| {
+        static SESSION_CONFIG_SAVE_GEN: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let save_gen =
+            SESSION_CONFIG_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        let cfg_snapshot = settings.update(cx, move |s, _cx| {
             s.config.session.open_tabs = open_tabs;
             s.config.session.active_tab_index = active_index;
             s.config.session.pane_layout = pane_layout_str;
             s.config.session.active_pane = active_pane_str;
-            let _ = s.config.save();
+            s.config.clone()
         });
+        cx.background_executor()
+            .spawn(async move {
+                if SESSION_CONFIG_SAVE_GEN.load(std::sync::atomic::Ordering::Acquire) == save_gen {
+                    let _ = cfg_snapshot.save();
+                }
+            })
+            .detach();
     }
 
-    /// Save the current active path to the session service for crash recovery.
+    /// Update the active session path in memory and flush `session.json` off the UI thread.
     pub fn save_session_path(&mut self, cx: &mut Context<Self>) {
+        static SESSION_PATH_SAVE_GEN: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
         let path = self.state.navigation.read(cx).active_pane_path();
-        self.state
+        let (session_path, snapshot) = self
+            .state
             .session_service
-            .set_last_path(path.to_string_lossy().as_ref());
+            .set_last_path_snapshot(path.to_string_lossy().as_ref());
+        let save_gen =
+            SESSION_PATH_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        cx.background_executor()
+            .spawn(async move {
+                if SESSION_PATH_SAVE_GEN.load(std::sync::atomic::Ordering::Acquire) == save_gen {
+                    crate::core::session_service::SessionService::save_snapshot(
+                        &session_path,
+                        &snapshot,
+                    );
+                }
+            })
+            .detach();
     }
 
     /// Open the documentation URL in the default browser.
@@ -2860,12 +2886,34 @@ impl AppWindow {
         if already_active {
             return;
         }
-        self.state.navigation.update(cx, |nav, _cx| {
+        let is_settings_tab = self.state.navigation.update(cx, |nav, _cx| {
             nav.tabs.switch_tab(index);
+            matches!(
+                nav.tabs.active_tab().target,
+                crate::ui::views::types::ViewTarget::Settings
+            )
         });
-        self.save_session(cx);
+        if is_settings_tab {
+            self.save_session(cx);
+        }
         self.ensure_active_tab_visible(cx);
         self.sync_active_tab_to_views(cx);
+    }
+
+    /// Returns `true` when omnibar search, filter bar, or non-Path edit mode is currently active.
+    #[inline]
+    pub(crate) fn has_active_search_or_filter(&self) -> bool {
+        self.state.main_view.search_state.is_searching
+            || !self.state.main_view.filter_text.is_empty()
+            || self.state.main_view.show_filter_bar
+            || !self.state.secondary_view.filter_text.is_empty()
+            || self.state.secondary_view.show_filter_bar
+            || !self.state.nav_bar.search_query.is_empty()
+            || !matches!(
+                self.state.nav_bar.omnibar_mode,
+                crate::ui::components::navigation_bar::OmnibarMode::Path
+            )
+            || self.state.nav_bar.edit_mode
     }
 
     /// Synchronize the newly active tab's target, primary path, view mode, zoom, and secondary pane.
@@ -2883,7 +2931,9 @@ impl AppWindow {
         };
         let same_primary = new_path == self.state.main_view.primary_path
             && !matches!(tab_target, crate::ui::views::types::ViewTarget::Settings);
-        self.reset_search_and_filter_state(same_primary, cx);
+        if self.has_active_search_or_filter() {
+            self.reset_search_and_filter_state(same_primary, cx);
+        }
         self.state.main_view.target = tab_target.clone();
         self.state.main_view.view_mode = view_mode;
         self.state.main_view.zoom_level = zoom;
@@ -4351,7 +4401,12 @@ impl AppWindow {
     // ---- Navigation Operations ----
     /// Start watching a folder for file system changes.
     /// `secondary` determines if this is for the secondary pane (split view).
-    pub fn start_file_watcher_for(&mut self, path: FilesPath, secondary: bool) {
+    fn create_directory_watcher(
+        watch_path: &std::path::Path,
+    ) -> Option<(
+        notify::RecommendedWatcher,
+        tokio::sync::mpsc::UnboundedReceiver<crate::storage::storage::FileEvent>,
+    )> {
         use notify::{event::ModifyKind, Config, EventKind, RecursiveMode, Watcher};
         use tokio::sync::mpsc;
 
@@ -4399,21 +4454,79 @@ impl AppWindow {
 
         match watcher {
             Ok(mut w) => {
-                if let Err(e) = w.watch(path.as_path(), RecursiveMode::NonRecursive) {
-                    tracing::warn!("Failed to watch {:?}: {}", path.as_path(), e);
+                if let Err(e) = w.watch(watch_path, RecursiveMode::NonRecursive) {
+                    tracing::warn!("Failed to watch {:?}: {}", watch_path, e);
                 }
-                if secondary {
-                    self.file_watcher_secondary = Some(w);
-                    self.file_event_rx_secondary = Some(rx);
-                } else {
-                    self.file_watcher = Some(w);
-                    self.file_event_rx = Some(rx);
-                }
+                Some((w, rx))
             }
             Err(e) => {
                 tracing::warn!("Failed to create file watcher: {}", e);
+                None
             }
         }
+    }
+
+    pub fn start_file_watcher_for(&mut self, path: FilesPath, secondary: bool) {
+        if let Some((w, rx)) = Self::create_directory_watcher(path.as_path()) {
+            if secondary {
+                self.file_watcher_secondary = Some(w);
+                self.file_event_rx_secondary = Some(rx);
+            } else {
+                self.file_watcher = Some(w);
+                self.file_event_rx = Some(rx);
+            }
+        }
+    }
+
+    /// Start watching a folder off the UI thread so `notify`'s synchronous Windows watch
+    /// acknowledgment never stalls tab or folder navigation.
+    pub fn start_file_watcher_async(
+        &mut self,
+        path: FilesPath,
+        secondary: bool,
+        cancel_token: crate::core::perf::cancellable_load::CancellationToken,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_file_watcher(secondary);
+        let watch_path = path.as_path().to_path_buf();
+        let bg = cx
+            .background_executor()
+            .spawn(async move { Self::create_directory_watcher(&watch_path) });
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                let Some((w, rx)) = bg.await else {
+                    return;
+                };
+                if cancel_token.is_cancelled() {
+                    std::thread::spawn(move || drop(w));
+                    return;
+                }
+                let _ = weak.update(&mut async_cx, |this, _cx| {
+                    let current_matches = if secondary {
+                        this.state.secondary_view.primary_path == path
+                    } else {
+                        this.state.main_view.primary_path == path
+                    };
+                    if !current_matches || cancel_token.is_cancelled() {
+                        std::thread::spawn(move || drop(w));
+                        return;
+                    }
+                    if secondary {
+                        if let Some(old) = this.file_watcher_secondary.replace(w) {
+                            std::thread::spawn(move || drop(old));
+                        }
+                        this.file_event_rx_secondary = Some(rx);
+                    } else {
+                        if let Some(old) = this.file_watcher.replace(w) {
+                            std::thread::spawn(move || drop(old));
+                        }
+                        this.file_event_rx = Some(rx);
+                    }
+                });
+            })
+            .detach();
     }
 
     /// Start watching primary folder
@@ -4565,9 +4678,9 @@ impl AppWindow {
         self.state.main_view.reflow_anim.active || self.state.secondary_view.reflow_anim.active
     }
 
-    /// Called at the start of render(). Ticks active bouncy scroll physics and UI animations,
-    /// pushes offsets to scroll handles, and schedules the next animation frame when active.
-    pub fn tick_bouncy_scrolls(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    /// Called at the start of render(). Ticks active bouncy scroll physics and UI animations
+    /// and pushes offsets to scroll handles. Next-frame scheduling is handled once in `render()`.
+    pub fn tick_bouncy_scrolls(&mut self, _window: &Window, cx: &mut Context<Self>) -> bool {
         // Compute frame-time delta for frame-rate-independent physics
         let dt = if let Some(last) = self.last_render_time {
             let elapsed = std::time::Instant::now()
@@ -5038,7 +5151,6 @@ impl AppWindow {
                     .peek_scroll_handle
                     .set_offset(gpui::point(px(0.0), px(offset)));
             }
-            window.request_animation_frame();
             true
         } else {
             false

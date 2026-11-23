@@ -167,10 +167,16 @@ impl SessionService {
         }
     }
 
-    /// Update the last active path.
+    /// Update the last active path synchronously on disk (for tests and shutdown).
     pub fn set_last_path(&mut self, path: &str) {
         self.info.last_path = path.to_string();
         self.save();
+    }
+
+    /// Update the in-memory last active path and return a snapshot for background persistence.
+    pub fn set_last_path_snapshot(&mut self, path: &str) -> (PathBuf, SessionInfo) {
+        self.info.last_path = path.to_string();
+        (self.session_path.clone(), self.info.clone())
     }
 
     /// Get the last active path.
@@ -218,14 +224,20 @@ impl SessionService {
 
     /// Persist the current session info to disk.
     pub fn save(&self) {
-        if let Some(parent) = self.session_path.parent()
-            && let Err(e) = std::fs::create_dir_all(parent) {
-                tracing::error!("Failed to create session directory: {}", e);
-                return;
-            }
-        match serde_json::to_string_pretty(&self.info) {
+        Self::save_snapshot(&self.session_path, &self.info);
+    }
+
+    /// Persist a `SessionInfo` snapshot to disk cleanly (safe to execute off the UI thread).
+    pub fn save_snapshot(session_path: &std::path::Path, info: &SessionInfo) {
+        if let Some(parent) = session_path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            tracing::error!("Failed to create session directory: {}", e);
+            return;
+        }
+        match serde_json::to_string_pretty(info) {
             Ok(json) => {
-                if let Err(e) = std::fs::write(&self.session_path, json) {
+                if let Err(e) = std::fs::write(session_path, json) {
                     tracing::error!("Failed to write session file: {}", e);
                 }
             }
