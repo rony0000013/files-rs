@@ -4622,33 +4622,12 @@ impl AppWindow {
     }
 
     /// Prepare viewport-bounded FLIP reflow offsets for primary & secondary panes
-    /// whenever live viewport width, sidebar width, side-pane width, or zoom changes.
+    /// whenever target content width or zoom changes.
     /// Returns `true` if any reflow animation is currently active.
     pub fn prepare_pane_reflows(&mut self) -> bool {
-        let vp_w = f32::from(self.state.last_window_size.width).max(400.0);
-        let sidebar_w = if self.state.sidebar_visible {
-            self.state.sidebar.get_display_width()
-        } else {
-            0.0
-        };
-        let has_side_pane = self.state.main_view.side_pane
-            != crate::ui::views::main_view::SidePaneMode::None
-            && !matches!(
-                self.state.main_view.target,
-                crate::ui::views::types::ViewTarget::Settings
-            );
-        let target_sp_w = self.state.main_view.side_pane_width.unwrap_or(300.0);
-        let sp_anim_w = if has_side_pane && self.state.main_view.side_pane_anim_width <= 0.5 {
-            target_sp_w
-        } else {
-            self.state.main_view.side_pane_anim_width
-        };
-        let sp_w = if has_side_pane || sp_anim_w > 1.0 {
-            sp_anim_w + 6.0
-        } else {
-            0.0
-        };
-        let content_w = (vp_w - sidebar_w - sp_w - 10.0).max(200.0);
+        let content_w = self
+            .state
+            .pane_layout_content_width(f32::from(self.state.last_window_size.width));
 
         match self.state.main_view.pane_type {
             crate::ui::views::main_view::PaneType::Single => {
@@ -4816,6 +4795,9 @@ impl AppWindow {
             }
         }
 
+        // Prepare FLIP reflow animations after updating pane dimensions so offsets match
+        // the exact same-frame layout width used by MainView::build_with_secondary.
+        self.prepare_pane_reflows();
         let reflow_main_tick = self.state.main_view.reflow_anim.tick(dt);
         let reflow_sec_tick = self.state.secondary_view.reflow_anim.tick(dt);
         let reflow_anim_tick = reflow_main_tick || reflow_sec_tick;

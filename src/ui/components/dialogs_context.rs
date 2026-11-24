@@ -1006,11 +1006,7 @@ impl crate::ui::components::dialogs::DialogsView {
             card = card.child(sub);
         }
 
-        card.with_animation(
-            "ctx-menu-entrance",
-            Animation::new(std::time::Duration::from_millis(120)),
-            |elem, delta| elem.opacity(delta),
-        )
+        card
     }
 
     pub(crate) fn context_menu_item(

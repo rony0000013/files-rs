@@ -124,9 +124,6 @@ impl Render for AppWindow {
             self.state.sidebar.bouncy_scroll.update_bounds(ch, vh);
         }
 
-        // Prepare FLIP reflow animations before ticking physics so same-frame zoom/width changes
-        // start animating immediately without requiring mouse input to schedule the next frame.
-        self.prepare_pane_reflows();
         // Tick all active bouncy scroll states (momentum + spring-back) and UI animations at
         // display refresh rate — no background timer latency.
         let animations_active = self.tick_bouncy_scrolls(window, cx);
@@ -698,6 +695,7 @@ impl Render for AppWindow {
                                                                 0.0
                                                             };
                                                             let content_w = vp_w - sidebar_w;
+                                                            let layout_content_w = state.pane_layout_content_width(vp_w);
                                                             let sidebar_offset_x = sidebar_w;
                                                             let status_bar_el = if show_status_bar {
                                                                 let has_sp = state.main_view.side_pane
@@ -706,12 +704,7 @@ impl Render for AppWindow {
                                                                         state.main_view.target,
                                                                         crate::ui::views::types::ViewTarget::Settings
                                                                     );
-                                                                let target_sp = state.main_view.side_pane_width.unwrap_or(300.0);
-                                                                let anim_sp = if has_sp && state.main_view.side_pane_anim_width <= 0.5 {
-                                                                    target_sp
-                                                                } else {
-                                                                    state.main_view.side_pane_anim_width
-                                                                };
+                                                                let anim_sp = state.main_view.side_pane_anim_width;
                                                                 let side_pane_w = if has_sp || anim_sp > 1.0 {
                                                                     anim_sp + 6.0
                                                                 } else {
@@ -738,7 +731,7 @@ impl Render for AppWindow {
                                                                 state.secondary_file_items.clone(),
                                                                 cx.entity(),
                                                                 settings_data,
-                                                                content_w,
+                                                                layout_content_w,
                                                                 sidebar_offset_x,
                                                                 status_bar_el,
                                                             );
@@ -908,20 +901,16 @@ impl Render for AppWindow {
                 mica_geo.clone(),
             )
             .into_any_element();
-            let animated_dialog: AnyElement = if overlay_progress < 0.999 {
+            let mut dialog_wrap = div().absolute().inset_0();
+            if overlay_progress < 0.999 {
                 let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
                     overlay_progress.clamp(0.0, 1.0),
                 );
-                div()
-                    .absolute()
-                    .inset_0()
+                dialog_wrap = dialog_wrap
                     .top(px(-6.0 * (1.0 - ease)))
-                    .opacity(0.2 + 0.8 * ease)
-                    .child(dialog_el)
-                    .into_any_element()
-            } else {
-                dialog_el
-            };
+                    .opacity(0.2 + 0.8 * ease);
+            }
+            let animated_dialog: AnyElement = dialog_wrap.child(dialog_el).into_any_element();
             base = base
                 .child(main_content)
                 .children(tab_floating_overlays)

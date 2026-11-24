@@ -480,6 +480,8 @@ impl MainViewState {
             || self.group_by != GroupColumn::None
             || self.items.is_empty()
         {
+            self.reflow_anim.last_cols = 0;
+            self.reflow_anim.last_rows = 0;
             self.reflow_anim.active = false;
             self.reflow_anim.offsets.clear();
             return;
@@ -516,6 +518,8 @@ impl MainViewState {
             }
             _ => {
                 self.reflow_anim.last_view_mode = self.view_mode;
+                self.reflow_anim.last_cols = 0;
+                self.reflow_anim.last_rows = 0;
                 self.reflow_anim.active = false;
                 self.reflow_anim.offsets.clear();
                 return;
@@ -602,21 +606,11 @@ impl MainView {
     ) -> impl IntoElement {
         let has_side_pane = state.side_pane != SidePaneMode::None
             && !matches!(state.target, ViewTarget::Settings);
-        let target_sp_w = state.side_pane_width.unwrap_or(300.0);
-        let sp_anim_w = if has_side_pane && state.side_pane_anim_width <= 0.5 {
-            target_sp_w
-        } else {
-            state.side_pane_anim_width
-        };
+        let sp_anim_w = state.side_pane_anim_width;
         let show_side_pane = has_side_pane || sp_anim_w > 1.0;
         let show_shelf = state.shelf_visible;
         let v2 = view.clone();
         let v3 = view.clone();
-        let content_w = if show_side_pane {
-            (content_w - sp_anim_w - 6.0).max(200.0)
-        } else {
-            content_w
-        };
 
         // MainPage.xaml ContentGrid + ModernShellPage.xaml RootGrid:
         // Left child is the ModernShellPage floating rounded card (FileArea + Shelf + StatusBar),
@@ -1092,11 +1086,7 @@ impl MainView {
             .next()
             .and_then(|&i| state.items.get(i));
         let target_w = state.side_pane_width.unwrap_or(300.0);
-        let pane_w = if state.side_pane != SidePaneMode::None && state.side_pane_anim_width <= 0.5 {
-            target_w
-        } else {
-            state.side_pane_anim_width.max(1.0)
-        };
+        let pane_w = state.side_pane_anim_width.max(1.0);
 
         let v_details = view.clone();
         let v_preview = view.clone();
@@ -2946,5 +2936,120 @@ mod tests {
         assert!(reflow.active);
         reflow.update_layout(ViewMode::List, 2, 260.0, 36.0, 8.0, Some(10), paths.iter().copied());
         assert!(!reflow.active);
+    }
+
+    #[test]
+    fn test_prepare_reflow_for_pane_resets_cols_on_non_directory_or_grouped() {
+        let dir = FilesPath::new("C:\\test");
+        let mut st = MainViewState::new(dir.clone(), ViewMode::Grid);
+        st.items = (0..12)
+            .map(|i| FileItem {
+                name: format!("item_{}.txt", i),
+                path: FilesPath::new(format!("C:\\test\\item_{}.txt", i)),
+                file_type: FileType::File,
+                size: 100,
+                is_hidden: false,
+                is_system: false,
+                modified: None,
+                created: None,
+                tags: Vec::new(),
+            })
+            .collect();
+        st.bump_items_revision();
+
+        // Establish baseline columns at 1200px
+        st.prepare_reflow_for_pane(1200.0);
+        assert!(st.reflow_anim.last_cols > 0);
+        assert!(!st.reflow_anim.active);
+
+        // Entering Home resets last_cols/last_rows so returning at another width does not fire stale reflow
+        st.target = ViewTarget::Home;
+        st.prepare_reflow_for_pane(800.0);
+        assert_eq!(st.reflow_anim.last_cols, 0);
+        assert_eq!(st.reflow_anim.last_rows, 0);
+        assert!(!st.reflow_anim.active);
+
+        st.target = ViewTarget::Directory(dir);
+        st.prepare_reflow_for_pane(800.0);
+        assert!(st.reflow_anim.last_cols > 0);
+        assert!(!st.reflow_anim.active);
+
+        // Switching to grouped view also resets last_cols/last_rows
+        st.group_by = GroupColumn::Name;
+        st.prepare_reflow_for_pane(1200.0);
+        assert_eq!(st.reflow_anim.last_cols, 0);
+        assert_eq!(st.reflow_anim.last_rows, 0);
+        assert!(!st.reflow_anim.active);
+
+        st.group_by = GroupColumn::None;
+        st.prepare_reflow_for_pane(1200.0);
+        assert!(!st.reflow_anim.active);
+    }
+
+    #[test]
+    fn test_pane_layout_content_width_single_shot_while_panes_animate() {
+        let mut sidebar = crate::ui::components::sidebar_state::SidebarState::new();
+        sidebar.toggle_collapsed();
+        assert!(sidebar.anim_start_time.is_some());
+        let collapsed_w = crate::ui::constants::UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32;
+        assert_eq!(sidebar.width, collapsed_w);
+
+        // Even while sidebar/side_pane animate visually, layout width immediately targets final width
+        let with_sp = crate::app_state::compute_pane_layout_content_width(
+            1400.0,
+            true,
+            sidebar.width,
+            true,
+            300.0,
+        );
+        assert_eq!(with_sp, 1400.0 - collapsed_w - 306.0);
+
+        let without_sp = crate::app_state::compute_pane_layout_content_width(
+            1400.0,
+            true,
+            sidebar.width,
+            false,
+            300.0,
+        );
+        assert_eq!(without_sp, 1400.0 - collapsed_w);
+
+        // Single-shot reflow between those two target widths completes in one animation pass
+        let mut st = MainViewState::new(FilesPath::new("C:\\test"), ViewMode::Grid);
+        st.items = (0..20)
+            .map(|i| FileItem {
+                name: format!("file_{}.txt", i),
+                path: FilesPath::new(format!("C:\\test\\file_{}.txt", i)),
+                file_type: FileType::File,
+                size: 100,
+                is_hidden: false,
+                is_system: false,
+                modified: None,
+                created: None,
+                tags: Vec::new(),
+            })
+            .collect();
+        st.bump_items_revision();
+
+        st.prepare_reflow_for_pane(with_sp);
+        assert!(!st.reflow_anim.active);
+
+        st.prepare_reflow_for_pane(without_sp);
+        assert!(st.reflow_anim.active);
+        let initial_progress = st.reflow_anim.progress;
+        assert_eq!(initial_progress, 0.0);
+
+        // Subsequent frames with the same target width must NOT restart reflow_anim
+        st.reflow_anim.tick(0.016);
+        st.reflow_anim.tick(0.016);
+        let progressed = st.reflow_anim.progress;
+        assert!(progressed > 0.01);
+        st.prepare_reflow_for_pane(without_sp);
+        assert_eq!(st.reflow_anim.progress, progressed);
+
+        // Minimum clamp check
+        assert_eq!(
+            crate::app_state::compute_pane_layout_content_width(300.0, true, 220.0, true, 300.0),
+            200.0
+        );
     }
 }

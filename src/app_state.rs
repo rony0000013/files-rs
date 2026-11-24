@@ -398,6 +398,47 @@ impl AppState {
     pub fn expire_button_highlight(&mut self) -> bool {
         highlight_expire(&mut self.highlighted_button, std::time::Instant::now())
     }
+
+    /// Target main-view content width (excluding target sidebar & side-pane widths).
+    /// Using target widths rather than animated widths ensures Grid/Cards/List perform a
+    /// single-shot FLIP reflow directly to the final column count when toggling panes.
+    pub fn pane_layout_content_width(&self, vp_w: f32) -> f32 {
+        let has_side_pane = self.main_view.side_pane
+            != crate::ui::views::main_view::SidePaneMode::None
+            && !matches!(
+                self.main_view.target,
+                crate::ui::views::types::ViewTarget::Settings
+            );
+        compute_pane_layout_content_width(
+            vp_w,
+            self.sidebar_visible,
+            self.sidebar.width,
+            has_side_pane,
+            self.main_view.side_pane_width.unwrap_or(300.0),
+        )
+    }
+}
+
+/// Pure helper for `AppState::pane_layout_content_width` using target pane widths.
+#[inline]
+pub fn compute_pane_layout_content_width(
+    vp_w: f32,
+    sidebar_visible: bool,
+    sidebar_target_w: f32,
+    has_side_pane: bool,
+    side_pane_target_w: f32,
+) -> f32 {
+    let target_sidebar_w = if sidebar_visible {
+        sidebar_target_w
+    } else {
+        0.0
+    };
+    let target_sp_w = if has_side_pane {
+        side_pane_target_w + 6.0
+    } else {
+        0.0
+    };
+    (vp_w.max(400.0) - target_sidebar_w - target_sp_w).max(200.0)
 }
 
 const BUTTON_HIGHLIGHT_DURATION: std::time::Duration = std::time::Duration::from_millis(320);

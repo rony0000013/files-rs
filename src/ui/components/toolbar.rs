@@ -1091,19 +1091,16 @@ impl ToolbarView {
             _ => return None,
         };
 
-        let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
-            state.overlay_entrance_progress.clamp(0.0, 1.0),
-        );
-        let animated_card: AnyElement = if state.overlay_entrance_progress < 0.999 {
-            div()
-                .relative()
+        let mut card_wrap = div().relative();
+        if state.overlay_entrance_progress < 0.999 {
+            let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
+                state.overlay_entrance_progress.clamp(0.0, 1.0),
+            );
+            card_wrap = card_wrap
                 .top(px(-6.0 * (1.0 - ease)))
-                .opacity(0.2 + 0.8 * ease)
-                .child(menu_card)
-                .into_any_element()
-        } else {
-            menu_card
-        };
+                .opacity(0.2 + 0.8 * ease);
+        }
+        let animated_card: AnyElement = card_wrap.child(menu_card).into_any_element();
 
         let v_backdrop = view;
         Some(
