@@ -449,6 +449,7 @@ impl Render for AppWindow {
                                     })
                                     .child({
                                         let view = cx.entity();
+                                        let palette = crate::ui::constants::ThemePalette::current();
                                         let mut row = div()
                                             .flex()
                                             .flex_row()
@@ -456,7 +457,7 @@ impl Render for AppWindow {
                                             .flex_grow()
                                             .h_full()
                                             .w_full()
-                                            .bg(rgba(UiConstants::BG_SIDEBAR_RGBA))
+                                            .bg(rgba(palette.bg_sidebar_rgba))
                                             // Track mouse moves ANYWHERE in this row during sidebar resize
                                             .on_mouse_move({
                                                 let view = view.clone();
@@ -838,6 +839,12 @@ impl Render for AppWindow {
                         if this.apply_active_text_drag_move(click_x, click_y, pressed_left, win) {
                             cx.notify();
                         }
+                        if let Some(DialogType::CustomProperties { ref mut state }) =
+                            this.state.active_dialog
+                            && state.drag_anchor.is_some()
+                        {
+                            state.drag_anchor = None;
+                        }
                         if this.state.settings_ui.thumb_slider_dragging {
                             let (left, width) = this
                                 .state
@@ -852,6 +859,23 @@ impl Render for AppWindow {
                             let snapped = ((raw / 512.0).round() * 512.0).clamp(1024.0, 32768.0) as u32;
                             this.preview_thumbnail_cache_limit(snapped, cx);
                         }
+                        if let Some(DialogType::CustomProperties { ref mut state }) =
+                            this.state.active_dialog
+                            && let Some((sx, sy, ox, oy)) = state.drag_anchor
+                        {
+                            if pressed_left {
+                                let vp = win.viewport_size();
+                                let max_x = ((f32::from(vp.width) - 620.0) * 0.5).max(0.0);
+                                let max_y = ((f32::from(vp.height) - 530.0) * 0.5).max(0.0);
+                                state.dialog_offset = (
+                                    (ox + (click_x - sx)).clamp(-max_x, max_x),
+                                    (oy + (click_y - sy)).clamp(-max_y, max_y),
+                                );
+                                cx.notify();
+                            } else {
+                                state.drag_anchor = None;
+                            }
+                        }
                         if this.state.main_view.drag_state.is_dragging
                             || this.state.main_view.drag_state.pending_candidate.is_some()
                             || this.state.main_view.drag_state.pending_path_candidate.is_some()
@@ -864,6 +888,12 @@ impl Render for AppWindow {
                     view_slider_up.update(cx, |this, cx| {
                         if this.finish_active_text_drag() {
                             cx.notify();
+                        }
+                        if let Some(DialogType::CustomProperties { ref mut state }) =
+                            this.state.active_dialog
+                            && state.drag_anchor.is_some()
+                        {
+                            state.drag_anchor = None;
                         }
                         if this.state.settings_ui.thumb_slider_dragging {
                             this.state.settings_ui.thumb_slider_dragging = false;
@@ -1448,7 +1478,7 @@ impl Render for AppWindow {
                     .rounded(px(6.0))
                     .shadow_lg()
                     .px(px(12.0))
-                    .py(px(8.0))
+                    .py(px(9.0))
                     .overflow_hidden()
                     .flex()
                     .flex_col()
@@ -1462,51 +1492,51 @@ impl Render for AppWindow {
                             .child(tip.title.clone()),
                     );
 
-                if let Some(sub) = &tip.subtitle {
+                if let Some(detail) = &tip.detail_line {
                     card = card.child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(0xB5B5B5u32))
-                            .child(sub.clone()),
+                            .text_color(rgb(0xE0E0E0u32))
+                            .child(detail.clone()),
                     );
                 }
 
                 if let Some(pct) = tip.usage_percent {
                     let ratio = if pct.is_finite() {
-                        (pct / 100.0).clamp(0.0, 1.0)
+                        (pct / 100.0).clamp(0.02, 1.0)
                     } else {
                         0.0
                     };
                     let bar_color = if pct >= 90.0 {
-                        0xFF99A4u32
-                    } else if pct >= 75.0 {
-                        0xFCE100u32
+                        0xE81123u32
+                    } else if pct >= 78.0 {
+                        0xF7931Eu32
                     } else {
                         0x60CDFFu32
                     };
                     card = card.child(
                         div()
                             .w_full()
-                            .h(px(5.0))
-                            .rounded(px(2.5))
-                            .bg(rgba(0xFFFFFF18u32))
+                            .h(px(6.0))
+                            .rounded(px(3.0))
+                            .bg(rgba(0xFFFFFF1Cu32))
                             .overflow_hidden()
                             .child(
                                 div()
                                     .h_full()
                                     .w(relative(ratio))
-                                    .rounded(px(2.5))
+                                    .rounded(px(3.0))
                                     .bg(rgb(bar_color)),
                             ),
                     );
                 }
 
-                if let Some(detail) = &tip.detail_line {
+                if let Some(sub) = &tip.subtitle {
                     card = card.child(
                         div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(0xCFCFCFu32))
-                            .child(detail.clone()),
+                            .text_size(px(11.0))
+                            .text_color(rgb(0xA5A5A5u32))
+                            .child(sub.clone()),
                     );
                 }
 

@@ -52,6 +52,7 @@ fn load_single_metadata(path: &FilesPath) -> Option<FileMetadata> {
                 file_type,
                 is_hidden: false,
                 is_system: false,
+                cloud_status: Default::default(),
             })
         }
         Err(e) => {

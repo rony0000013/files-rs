@@ -9,11 +9,15 @@ use std::collections::HashMap;
 use std::sync::RwLock;
 
 /// Cloud file sync status
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CloudSyncStatus {
     Unknown,
+    #[default]
     NotTracked,      // File is not in the cloud
     Synced,          // File is synced and up-to-date
+    CloudOnly,       // Online-only placeholder (not hydrated locally)
+    LocallyAvailable,// Synced and available locally
+    AlwaysAvailable, // Pinned to always keep on this device
     Syncing,         // File is currently syncing
     PendingUpload,   // Local changes pending upload
     PendingDownload, // Remote changes pending download
@@ -129,12 +133,57 @@ impl CloudFilterService {
         Ok(CloudSyncStatus::NotTracked)
     }
 
+    /// Fast zero-syscall sync status classification from Win32 `dwFileAttributes`
+    /// (already obtained from `std::fs::metadata`).
+    pub fn status_from_win32_attrs(
+        attrs: u32,
+        path: &std::path::Path,
+        is_cloud_root: bool,
+    ) -> CloudSyncStatus {
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+        const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const FILE_ATTRIBUTE_PINNED: u32 = 0x0008_0000;
+        const FILE_ATTRIBUTE_UNPINNED: u32 = 0x0010_0000;
+        const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+        if (attrs & FILE_ATTRIBUTE_PINNED) != 0 {
+            return CloudSyncStatus::AlwaysAvailable;
+        }
+        if (attrs
+            & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_OFFLINE))
+            != 0
+        {
+            return CloudSyncStatus::CloudOnly;
+        }
+        if (attrs & FILE_ATTRIBUTE_UNPINNED) != 0 {
+            return CloudSyncStatus::LocallyAvailable;
+        }
+        if is_cloud_root {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                let ext_l = ext.to_ascii_lowercase();
+                if matches!(
+                    ext_l.as_str(),
+                    "gdoc" | "gsheet" | "gslides" | "gdraw" | "gform" | "gmap" | "gsite" | "gscript"
+                ) {
+                    return CloudSyncStatus::CloudOnly;
+                }
+            }
+            return CloudSyncStatus::LocallyAvailable;
+        }
+        CloudSyncStatus::NotTracked
+    }
+
     /// Get the sync status description (human-readable)
     pub fn get_sync_status_description(status: CloudSyncStatus) -> &'static str {
         match status {
             CloudSyncStatus::Unknown => "Unknown",
             CloudSyncStatus::NotTracked => "Not tracked",
             CloudSyncStatus::Synced => "Synced",
+            CloudSyncStatus::CloudOnly => "Online-only",
+            CloudSyncStatus::LocallyAvailable => "Available on this device",
+            CloudSyncStatus::AlwaysAvailable => "Always available on this device",
             CloudSyncStatus::Syncing => "Syncing",
             CloudSyncStatus::PendingUpload => "Pending upload",
             CloudSyncStatus::PendingDownload => "Pending download",
@@ -157,6 +206,8 @@ impl CloudFilterService {
         let cloud_indicators = [
             "onedrive",
             "google drive",
+            "my drive",
+            "shared drives",
             "dropbox",
             "icloud",
             "box",
@@ -166,6 +217,19 @@ impl CloudFilterService {
         for indicator in &cloud_indicators {
             if path_str.contains(indicator) {
                 return true;
+            }
+        }
+
+        // Check if drive root is a known mounted cloud drive (e.g. G:\ Google Drive)
+        if path_str.len() >= 2 && path_str.as_bytes()[1] == b':' {
+            let root_prefix = format!("{}\\", &path_str[..2]);
+            for cd in crate::platform::windows::cloud_drive_service::enumerate_cloud_drives() {
+                let cd_root = cd.root.to_string_lossy().to_lowercase();
+                if !cd_root.is_empty()
+                    && (path_str.starts_with(&cd_root) || root_prefix.eq_ignore_ascii_case(&cd_root))
+                {
+                    return true;
+                }
             }
         }
 
@@ -401,5 +465,38 @@ mod tests {
         let path = FilesPath::from("C:\\Users");
         let status = CloudFilterService::get_sync_status(&path);
         assert!(status.is_ok());
+    }
+
+    #[test]
+    fn test_status_from_win32_attrs() {
+        use std::path::Path;
+        const PINNED: u32 = 0x0008_0000;
+        const UNPINNED: u32 = 0x0010_0000;
+        const RECALL: u32 = 0x0040_0000;
+
+        assert_eq!(
+            CloudFilterService::status_from_win32_attrs(PINNED, Path::new("G:\\a.pdf"), true),
+            CloudSyncStatus::AlwaysAvailable
+        );
+        assert_eq!(
+            CloudFilterService::status_from_win32_attrs(RECALL, Path::new("G:\\b.pdf"), true),
+            CloudSyncStatus::CloudOnly
+        );
+        assert_eq!(
+            CloudFilterService::status_from_win32_attrs(UNPINNED, Path::new("G:\\c.pdf"), true),
+            CloudSyncStatus::LocallyAvailable
+        );
+        assert_eq!(
+            CloudFilterService::status_from_win32_attrs(0, Path::new("G:\\doc.gdoc"), true),
+            CloudSyncStatus::CloudOnly
+        );
+        assert_eq!(
+            CloudFilterService::status_from_win32_attrs(0, Path::new("G:\\local.zip"), true),
+            CloudSyncStatus::LocallyAvailable
+        );
+        assert_eq!(
+            CloudFilterService::status_from_win32_attrs(0, Path::new("C:\\local.zip"), false),
+            CloudSyncStatus::NotTracked
+        );
     }
 }

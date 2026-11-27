@@ -96,9 +96,14 @@ pub enum SidebarItemId {
         drive_type: (),
     },
     #[cfg(windows)]
-    CloudDrive(CloudProvider),
+    CloudDrive {
+        provider: CloudProvider,
+        root: FilesPath,
+    },
     #[cfg(not(windows))]
-    CloudDrive(()),
+    CloudDrive {
+        root: FilesPath,
+    },
     Network,
     WslDistro(String),
     RecycleBin,
@@ -119,6 +124,7 @@ impl SidebarItemId {
             },
             #[cfg(windows)]
             Self::Drive { root, .. } => Some(root.clone()),
+            Self::CloudDrive { root, .. } => Some(root.clone()),
             Self::RecycleBin => {
                 #[cfg(windows)]
                 {
@@ -294,16 +300,7 @@ pub struct SidebarState {
 impl SidebarState {
     pub fn new() -> Self {
         let config = AppConfig::load();
-        let width = config
-            .sidebar
-            .sidebar_width
-            .unwrap_or(UiConstants::SIDEBAR_WIDTH_RAW as f32)
-            .max(UiConstants::SIDEBAR_WIDTH_MIN_RAW as f32)
-            .min(UiConstants::SIDEBAR_WIDTH_MAX_RAW as f32);
-        let mut state = Self {
-            width,
-            ..Self::default()
-        };
+        let mut state = Self::default();
         state.reload(&config);
         state
     }
@@ -311,6 +308,30 @@ impl SidebarState {
     pub fn reload(&mut self, config: &AppConfig) {
         self.sections = build_all_sections_with_config(config);
         self.drive_meta_by_root = build_drives_meta();
+
+        let restored_width = config
+            .sidebar
+            .sidebar_width
+            .unwrap_or(UiConstants::SIDEBAR_WIDTH_RAW as f32)
+            .clamp(
+                UiConstants::SIDEBAR_WIDTH_MIN_RAW as f32,
+                UiConstants::SIDEBAR_WIDTH_MAX_RAW as f32,
+            );
+        self.previous_width = restored_width;
+        self.collapsed = config.sidebar.sidebar_collapsed;
+        self.width = if self.collapsed {
+            UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32
+        } else {
+            restored_width
+        };
+
+        self.expanded_paths.clear();
+        for p in &config.sidebar.expanded_paths {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                self.expanded_paths.insert(FilesPath::new(trimmed));
+            }
+        }
 
         // Apply saved section order if available
         if let Some(order) = &config.sidebar.section_order {
@@ -369,6 +390,68 @@ impl SidebarState {
         self.section_display_order = self.sections.iter().map(|s| s.id).collect();
     }
 
+    /// Update drive metadata and rebuild the Drives and Cloud Drives sidebar sections
+    /// in-place while preserving section display order and collapsed states.
+    #[cfg(windows)]
+    pub fn refresh_drives_and_cloud(
+        &mut self,
+        drives: &[DriveInfo],
+        cloud_drives: &[crate::platform::windows::cloud_drive_service::CloudDriveInfo],
+    ) {
+        DriveInfo::update_label_cache(drives);
+        self.drive_meta_by_root = drives
+            .iter()
+            .map(|d| {
+                let meta = SidebarDriveMeta {
+                    display_name: d.display_name(),
+                    file_system: d.file_system.clone(),
+                    total_bytes: d.total_bytes,
+                    free_bytes: d.free_bytes,
+                    usage_percent: d.usage_percent() as f32,
+                    capacity_summary: d.capacity_summary(),
+                };
+                (d.root.clone(), meta)
+            })
+            .collect();
+
+        if let Some(sec) = self.sections.iter_mut().find(|s| s.id == SectionId::ThisPc) {
+            sec.items = drives
+                .iter()
+                .map(|d| SidebarItem {
+                    id: SidebarItemId::Drive {
+                        root: d.root.clone(),
+                        drive_type: d.drive_type,
+                    },
+                    label: d.display_name(),
+                    icon: drive_icon(d.drive_type).to_string(),
+                    badge: None,
+                })
+                .collect();
+        }
+
+        if let Some(sec) = self
+            .sections
+            .iter_mut()
+            .find(|s| s.id == SectionId::CloudDrives)
+        {
+            sec.items = cloud_drives
+                .iter()
+                .map(|d| SidebarItem {
+                    id: SidebarItemId::CloudDrive {
+                        provider: d.provider,
+                        root: d.root.clone(),
+                    },
+                    label: d.display_name.clone(),
+                    icon: cloud_icon(d.provider).to_string(),
+                    badge: None,
+                })
+                .collect();
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn refresh_drives_and_cloud(&mut self, _drives: &[()], _cloud_drives: &[()]) {}
+
     pub fn is_path_expanded(&self, path: &FilesPath) -> bool {
         self.expanded_paths.contains(path)
     }
@@ -413,6 +496,7 @@ impl SidebarState {
         match &item.id {
             SidebarItemId::Pinned(path) if is_expandable_fs_path(path) => Some(path),
             SidebarItemId::Drive { root, .. } if is_expandable_fs_path(root) => Some(root),
+            SidebarItemId::CloudDrive { root, .. } if is_expandable_fs_path(root) => Some(root),
             SidebarItemId::Library(name) => {
                 Self::cached_library_path(name).filter(|path| is_expandable_fs_path(path))
             }
@@ -484,7 +568,12 @@ impl SidebarState {
 
     pub fn save_width(&self) {
         let mut config = AppConfig::load();
-        config.sidebar.sidebar_width = Some(self.width);
+        if !self.collapsed {
+            config.sidebar.sidebar_width = Some(self.width);
+        } else if self.previous_width >= UiConstants::SIDEBAR_WIDTH_MIN_RAW as f32 {
+            config.sidebar.sidebar_width = Some(self.previous_width);
+        }
+        config.sidebar.sidebar_collapsed = self.collapsed;
         let _ = config.save();
     }
 
@@ -781,12 +870,33 @@ impl SidebarState {
         self.drag_item = None;
     }
 
-    /// Swap two items within a section during reorder.
+    /// Swap two items within a section during reorder (never moves RecycleBin).
     pub fn swap_items(&mut self, section_id: SectionId, from_idx: usize, to_idx: usize) {
         if let Some(section) = self.sections.iter_mut().find(|s| s.id == section_id)
-            && from_idx < section.items.len() && to_idx < section.items.len() {
-                section.items.swap(from_idx, to_idx);
-            }
+            && from_idx < section.items.len()
+            && to_idx < section.items.len()
+            && !matches!(section.items[from_idx].id, SidebarItemId::RecycleBin)
+            && !matches!(section.items[to_idx].id, SidebarItemId::RecycleBin)
+        {
+            section.items.swap(from_idx, to_idx);
+        }
+    }
+
+    /// Return the ordered list of pinned folder paths currently in the Pinned section.
+    pub fn pinned_paths_ordered(&self) -> Vec<String> {
+        self.sections
+            .iter()
+            .find(|s| s.id == SectionId::Favorites)
+            .map(|sec| {
+                sec.items
+                    .iter()
+                    .filter_map(|it| match &it.id {
+                        SidebarItemId::Pinned(p) => Some(p.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -814,10 +924,23 @@ fn normalize_pinned_dedup_key(path: &std::path::Path) -> String {
 fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData {
     let mut items: Vec<SidebarItem> = Vec::new();
     let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let unpinned_keys: std::collections::HashSet<String> = config
+        .sidebar
+        .unpinned_explorer_locations
+        .iter()
+        .map(|s| normalize_pinned_dedup_key(std::path::Path::new(s)))
+        .filter(|k| !k.is_empty())
+        .collect();
 
-    let mut push_pinned = |path: FilesPath, label: String| {
+    let mut push_pinned = |path: FilesPath, label: String, respect_unpinned: bool| {
         let key = normalize_pinned_dedup_key(path.as_path());
-        if !key.is_empty() && seen_keys.insert(key) {
+        if key.is_empty() {
+            return;
+        }
+        if respect_unpinned && unpinned_keys.contains(&key) {
+            return;
+        }
+        if seen_keys.insert(key) {
             items.push(SidebarItem {
                 id: SidebarItemId::Pinned(path),
                 label,
@@ -827,7 +950,7 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
         }
     };
 
-    // 1. User-pinned folders from config (preserving user pin order)
+    // 1. User-pinned folders from config (preserving user pin/reorder order)
     for path_str in &config.sidebar.pinned_locations {
         if path_str.trim().is_empty() {
             continue;
@@ -839,7 +962,7 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
             .map(|n| n.to_string_lossy().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| path_str.clone());
-        push_pinned(path, label);
+        push_pinned(path, label, false);
     }
 
     // 2. Standard user folders (Downloads, Documents, Pictures, Videos) if not already pinned
@@ -850,7 +973,7 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
         ("Videos", dirs::video_dir()),
     ] {
         if let Some(path) = SidebarItemId::library_path(primary, name) {
-            push_pinned(path, name.to_string());
+            push_pinned(path, name.to_string(), true);
         }
     }
 
@@ -864,8 +987,11 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Pinned Folder".to_string());
-                push_pinned(pin, label);
+                    .unwrap_or_else(|| {
+                        let s = pin.to_string_lossy().to_string();
+                        s.trim_end_matches(['\\', '/']).to_string()
+                    });
+                push_pinned(pin, label, true);
             }
         }
 
@@ -885,10 +1011,15 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
     }
 }
 
-/// Read Quick Access pinned folders from Windows %APPDATA%\\Microsoft\\Windows\\Quick Access\\
-/// Resolves .lnk shortcut targets to get the actual folder paths.
+/// Read Quick Access pinned folders from Windows Explorer via COM Shell API
+/// (with `.lnk` directory fallback).
 #[cfg(windows)]
 fn read_quick_access_pins() -> Result<Vec<FilesPath>, Box<dyn std::error::Error>> {
+    let com_pins = crate::platform::windows::quick_access_service::enumerate_quick_access_pinned_dirs();
+    if !com_pins.is_empty() {
+        return Ok(com_pins);
+    }
+
     let appdata = std::env::var("APPDATA")?;
     let qa_path = std::path::PathBuf::from(&appdata)
         .join("Microsoft")
@@ -1091,7 +1222,10 @@ fn build_cloud_drives_section() -> SidebarSectionData {
         .map(|d| {
             let icon = cloud_icon(d.provider);
             SidebarItem {
-                id: SidebarItemId::CloudDrive(d.provider),
+                id: SidebarItemId::CloudDrive {
+                    provider: d.provider,
+                    root: d.root,
+                },
                 label: d.display_name,
                 icon: icon.to_string(),
                 badge: None,

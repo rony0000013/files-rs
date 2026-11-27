@@ -2473,6 +2473,7 @@ impl NavigationBarView {
                                 } else {
                                     this.state.sidebar.toggle_collapsed();
                                 }
+                                this.sync_sidebar_config(cx);
                                 cx.notify();
                             });
                         },

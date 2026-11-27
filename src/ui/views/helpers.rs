@@ -138,8 +138,21 @@ pub fn adaptive_three_line_label(
     }
 }
 
-/// Format a `SystemTime` into `YYYY-MM-DD HH:MM` using O(1) civil-from-days arithmetic
-/// (zero loops, zero intermediate heap allocations). Returns `"—"` if `None`.
+static DATE_FORMAT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Set active date format mode (`"system"` = 0, `"iso8601"` = 1, `"universal"` = 2, `"application"` = 3).
+pub fn set_date_format_mode(mode: &str) {
+    let code = match mode {
+        "iso8601" => 1,
+        "universal" => 2,
+        "application" => 3,
+        _ => 0,
+    };
+    DATE_FORMAT_MODE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Format a `SystemTime` into `YYYY-MM-DD HH:MM` (or ISO-8601 / Universal / Relative)
+/// using O(1) civil-from-days arithmetic. Returns `"—"` if `None`.
 pub fn format_system_time(time: Option<SystemTime>) -> String {
     let Some(t) = time else {
         return "\u{2014}".to_string();
@@ -147,11 +160,25 @@ pub fn format_system_time(time: Option<SystemTime>) -> String {
     let Ok(dur) = t.duration_since(UNIX_EPOCH) else {
         return "\u{2014}".to_string();
     };
+    let mode = DATE_FORMAT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode == 3
+        && let Ok(elapsed) = SystemTime::now().duration_since(t)
+    {
+        let secs = elapsed.as_secs();
+        if secs < 60 {
+            return "Just now".to_string();
+        } else if secs < 3600 {
+            return format!("{}m ago", secs / 60);
+        } else if secs < 86_400 {
+            return format!("{}h ago", secs / 3600);
+        }
+    }
     let total_secs = dur.as_secs();
     let days = (total_secs / 86_400) as i64 + 719_468;
     let rem_secs = total_secs % 86_400;
     let hours = rem_secs / 3600;
     let minutes = (rem_secs % 3600) / 60;
+    let seconds = rem_secs % 60;
 
     let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
     let doe = (days - era * 146_097) as u32;
@@ -163,7 +190,11 @@ pub fn format_system_time(time: Option<SystemTime>) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
 
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", year, m, d, hours, minutes)
+    match mode {
+        1 => format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, m, d, hours, minutes, seconds),
+        2 => format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", year, m, d, hours, minutes, seconds),
+        _ => format!("{:04}-{:02}-{:02} {:02}:{:02}", year, m, d, hours, minutes),
+    }
 }
 
 /// Zero-allocation, case-insensitive natural alphanumeric comparator
@@ -442,6 +473,59 @@ pub fn zoom_mode_icon(mode: &ViewMode) -> &'static str {
 /// ViewMode display names.
 pub fn zoom_mode_name(mode: &ViewMode) -> &'static str {
     zoom_mode_label(mode).1
+}
+
+/// Render a small cloud sync status badge (cloud, refresh/syncing, check, or alert)
+/// positioned in the bottom-left corner of an item's icon/thumbnail container.
+pub fn render_cloud_status_badge(
+    status: crate::platform::windows::cloud_filter_service::CloudSyncStatus,
+    badge_size: f32,
+) -> Option<AnyElement> {
+    use crate::platform::windows::cloud_filter_service::CloudSyncStatus;
+    let (glyph, color_rgb, bg_rgba) = match status {
+        CloudSyncStatus::CloudOnly => ("\u{E753}", 0x60CDFFu32, 0x1F1F1FE6u32),
+        CloudSyncStatus::Syncing
+        | CloudSyncStatus::PendingUpload
+        | CloudSyncStatus::PendingDownload => ("\u{E895}", 0x60CDFFu32, 0x1F1F1FE6u32),
+        CloudSyncStatus::AlwaysAvailable | CloudSyncStatus::Synced => {
+            ("\u{E73E}", 0x6CCB5Fu32, 0x1F1F1FE6u32)
+        }
+        CloudSyncStatus::LocallyAvailable => ("\u{E73E}", 0x6CCB5Fu32, 0x1F1F1FE6u32),
+        CloudSyncStatus::Conflict | CloudSyncStatus::Error => {
+            ("\u{EA39}", 0xFF6B6Bu32, 0x1F1F1FE6u32)
+        }
+        CloudSyncStatus::NotTracked
+        | CloudSyncStatus::Unknown
+        | CloudSyncStatus::Excluded
+        | CloudSyncStatus::PendingDelete => {
+            return None;
+        }
+    };
+    let icon_px = (badge_size * 0.68).max(8.0);
+    Some(
+        div()
+            .absolute()
+            .left(px(0.0))
+            .bottom(px(0.0))
+            .w(px(badge_size))
+            .h(px(badge_size))
+            .rounded(px(badge_size * 0.5))
+            .bg(rgba(bg_rgba))
+            .border(px(1.0))
+            .border_color(rgba(0xFFFFFF28u32))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .text_size(px(icon_px))
+                    .line_height(px(icon_px))
+                    .font_family(UiConstants::FONT_ICONS)
+                    .text_color(rgb(color_rgb))
+                    .child(glyph),
+            )
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

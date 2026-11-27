@@ -1514,19 +1514,52 @@ impl crate::ui::components::dialogs::DialogsView {
                         .child(if *is_pinned {
                             let v = v_unpin.clone();
                             let p = path_for_unpin.clone();
-                            div().child(Self::context_menu_item(
-                                "\u{E718}",
-                                "Unpin from sidebar",
-                                move |_, _, cx| {
-                                    if let Some(ref path_str) = p {
-                                        let path = crate::core::path_util::FilesPath::new(path_str);
-                                        v.update(cx, |this, cx| {
-                                            this.unpin_folder(path, cx);
-                                            this.close_dialog(cx);
-                                        });
-                                    }
-                                },
-                            ))
+                            let v_up = v_unpin.clone();
+                            let p_up = path_for_unpin.clone();
+                            let v_down = v_unpin.clone();
+                            let p_down = path_for_unpin.clone();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(Self::context_menu_item(
+                                    "\u{E70E}",
+                                    "Move Up",
+                                    move |_, _, cx| {
+                                        if let Some(ref path_str) = p_up {
+                                            let path = crate::core::path_util::FilesPath::new(path_str);
+                                            v_up.update(cx, |this, cx| {
+                                                this.move_pinned_item(&path, -1, cx);
+                                                this.close_dialog(cx);
+                                            });
+                                        }
+                                    },
+                                ))
+                                .child(Self::context_menu_item(
+                                    "\u{E70D}",
+                                    "Move Down",
+                                    move |_, _, cx| {
+                                        if let Some(ref path_str) = p_down {
+                                            let path = crate::core::path_util::FilesPath::new(path_str);
+                                            v_down.update(cx, |this, cx| {
+                                                this.move_pinned_item(&path, 1, cx);
+                                                this.close_dialog(cx);
+                                            });
+                                        }
+                                    },
+                                ))
+                                .child(Self::context_menu_item(
+                                    "\u{E718}",
+                                    "Unpin from sidebar",
+                                    move |_, _, cx| {
+                                        if let Some(ref path_str) = p {
+                                            let path = crate::core::path_util::FilesPath::new(path_str);
+                                            v.update(cx, |this, cx| {
+                                                this.unpin_folder(path, cx);
+                                                this.close_dialog(cx);
+                                            });
+                                        }
+                                    },
+                                ))
                         } else {
                             let v = v_pin.clone();
                             let p = path_for_pin_action.clone();

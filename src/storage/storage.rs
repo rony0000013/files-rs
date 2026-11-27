@@ -1,4 +1,5 @@
 use crate::core::path_util::FilesPath;
+use crate::platform::windows::cloud_filter_service::CloudSyncStatus;
 use anyhow::Result;
 use async_trait::async_trait;
 use notify::{Config, Event, EventKind, RecursiveMode, Watcher};
@@ -22,6 +23,8 @@ pub struct FileMetadata {
     pub file_type: FileType,
     pub is_hidden: bool,
     pub is_system: bool,
+    #[serde(default)]
+    pub cloud_status: CloudSyncStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +111,7 @@ impl StorageService for LocalFileSystem {
                 file_type,
                 is_hidden,
                 is_system,
+                cloud_status: CloudSyncStatus::NotTracked,
             },
         })
     }
@@ -338,6 +342,7 @@ async fn get_metadata_from_entry(
             file_type,
             is_hidden,
             is_system,
+            cloud_status: CloudSyncStatus::NotTracked,
         },
     })
 }

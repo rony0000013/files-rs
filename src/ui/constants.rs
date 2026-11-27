@@ -163,3 +163,208 @@ impl UiConstants {
 
     pub const SELECTED_BORDER_WIDTH: f64 = 3.0;
 }
+
+/// Live theme & color palette resolved from `AppearanceConfig` (`theme` + `theme_preset`).
+#[derive(Debug, Clone, Copy)]
+pub struct ThemePalette {
+    pub is_dark: bool,
+    pub is_high_contrast: bool,
+    pub bg_main_rgb: u32,
+    pub bg_mica_root_rgba: u32,
+    pub bg_mica_alt_rgba: u32,
+    pub bg_sidebar_rgba: u32,
+    pub bg_content_rgba: u32,
+    pub bg_card_rgba: u32,
+    pub bg_dialog_rgb: u32,
+    pub bg_flyout_rgba: u32,
+    pub bg_hover_rgba: u32,
+    pub bg_selected_rgba: u32,
+    pub text_primary_rgba: u32,
+    pub text_secondary_rgba: u32,
+    pub text_muted_rgba: u32,
+    pub text_primary_rgb: u32,
+    pub accent_rgb: u32,
+    pub accent_rgba: u32,
+    pub accent_light_rgb: u32,
+    pub card_stroke_rgba: u32,
+    pub divider_rgba: u32,
+}
+
+impl Default for ThemePalette {
+    fn default() -> Self {
+        Self::from_appearance(&crate::config::config::AppearanceConfig::default())
+    }
+}
+
+impl ThemePalette {
+    fn global_lock() -> &'static std::sync::RwLock<ThemePalette> {
+        static PALETTE: std::sync::OnceLock<std::sync::RwLock<ThemePalette>> =
+            std::sync::OnceLock::new();
+        PALETTE.get_or_init(|| std::sync::RwLock::new(ThemePalette::default()))
+    }
+
+    pub fn current() -> ThemePalette {
+        *Self::global_lock()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn apply_from_appearance(appearance: &crate::config::config::AppearanceConfig) {
+        let next = Self::from_appearance(appearance);
+        if let Ok(mut guard) = Self::global_lock().write() {
+            *guard = next;
+        }
+    }
+
+    #[cfg(windows)]
+    fn system_prefers_light() -> bool {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) =
+            hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+            && let Ok(val) = key.get_value::<u32, _>("AppsUseLightTheme")
+        {
+            return val != 0;
+        }
+        false
+    }
+
+    #[cfg(not(windows))]
+    fn system_prefers_light() -> bool {
+        false
+    }
+
+    pub fn from_appearance(appearance: &crate::config::config::AppearanceConfig) -> Self {
+        let is_high_contrast = appearance.theme == "high_contrast";
+        let is_light = match appearance.theme.as_str() {
+            "light" => true,
+            "dark" | "high_contrast" => false,
+            _ => Self::system_prefers_light(),
+        };
+
+        let (preset_dark_bg, preset_accent, preset_accent_light) =
+            match appearance.theme_preset.as_str() {
+                "Cool Blue" => (0x132235u32, 0x3B9EFFu32, 0x70B8FFu32),
+                "Emerald" => (0x132A22u32, 0x10B981u32, 0x34D399u32),
+                "Amethyst" => (0x241734u32, 0xA855F7u32, 0xC084FCu32),
+                "Sunset Gold" => (0x2B2114u32, 0xF59E0Bu32, 0xFBBF24u32),
+                "Crimson" => (0x2D161Bu32, 0xEF4444u32, 0xF87171u32),
+                "Slate" => (0x1E242Bu32, 0x64748Bu32, 0x94A3B8u32),
+                _ => (0x191919u32, 0x0078D4u32, 0x60CDFFu32),
+            };
+
+        if is_high_contrast {
+            return Self {
+                is_dark: true,
+                is_high_contrast: true,
+                bg_main_rgb: 0x000000,
+                bg_mica_root_rgba: 0x000000FF,
+                bg_mica_alt_rgba: 0x000000FF,
+                bg_sidebar_rgba: 0x000000FF,
+                bg_content_rgba: 0x000000FF,
+                bg_card_rgba: 0x0A0A0AFF,
+                bg_dialog_rgb: 0x000000,
+                bg_flyout_rgba: 0x000000FF,
+                bg_hover_rgba: 0xFFFFFF28,
+                bg_selected_rgba: 0x1AEBFF44,
+                text_primary_rgba: 0xFFFFFFFF,
+                text_secondary_rgba: 0xE0E0E0FF,
+                text_muted_rgba: 0xB0B0B0FF,
+                text_primary_rgb: 0xFFFFFF,
+                accent_rgb: 0x1AEBFF,
+                accent_rgba: 0x1AEBFF << 8 | 0xFF,
+                accent_light_rgb: 0x1AEBFF,
+                card_stroke_rgba: 0xFFFFFFFF,
+                divider_rgba: 0xFFFFFFFF,
+            };
+        }
+
+        if is_light {
+            let light_tint = match appearance.theme_preset.as_str() {
+                "Cool Blue" => 0xEAF3FCu32,
+                "Emerald" => 0xE9F7F1u32,
+                "Amethyst" => 0xF3ECFCu32,
+                "Sunset Gold" => 0xFCF4E8u32,
+                "Crimson" => 0xFCECEEu32,
+                "Slate" => 0xEDF0F4u32,
+                _ => 0xF3F3F3u32,
+            };
+            return Self {
+                is_dark: false,
+                is_high_contrast: false,
+                bg_main_rgb: light_tint,
+                bg_mica_root_rgba: (light_tint << 8) | 0xD8,
+                bg_mica_alt_rgba: (light_tint << 8) | 0xE0,
+                bg_sidebar_rgba: 0x00000008,
+                bg_content_rgba: 0xFFFFFFB8,
+                bg_card_rgba: 0xFFFFFFCC,
+                bg_dialog_rgb: 0xF7F7F7,
+                bg_flyout_rgba: 0xF9F9F9F5,
+                bg_hover_rgba: 0x0000000F,
+                bg_selected_rgba: 0x00000018,
+                text_primary_rgba: 0x1A1A1AE8,
+                text_secondary_rgba: 0x4A4A4AE0,
+                text_muted_rgba: 0x6E6E6ECC,
+                text_primary_rgb: 0x1A1A1A,
+                accent_rgb: preset_accent,
+                accent_rgba: (preset_accent << 8) | 0xFF,
+                accent_light_rgb: preset_accent,
+                card_stroke_rgba: 0x00000018,
+                divider_rgba: 0x00000014,
+            };
+        }
+
+        Self {
+            is_dark: true,
+            is_high_contrast: false,
+            bg_main_rgb: preset_dark_bg,
+            bg_mica_root_rgba: (preset_dark_bg << 8) | 0xB8,
+            bg_mica_alt_rgba: (preset_dark_bg << 8) | 0xD4,
+            bg_sidebar_rgba: UiConstants::BG_SIDEBAR_RGBA,
+            bg_content_rgba: UiConstants::BG_MICA_CONTENT_RGBA,
+            bg_card_rgba: 0xFFFFFF09,
+            bg_dialog_rgb: UiConstants::BG_DIALOG_RGB,
+            bg_flyout_rgba: UiConstants::BG_FLYOUT_MICA_RGBA,
+            bg_hover_rgba: UiConstants::BG_ITEM_HOVER_RGBA,
+            bg_selected_rgba: UiConstants::BG_ITEM_SELECTED_RGBA,
+            text_primary_rgba: UiConstants::TEXT_PRIMARY_RGBA,
+            text_secondary_rgba: UiConstants::TEXT_SECONDARY_RGBA,
+            text_muted_rgba: UiConstants::TEXT_MUTED_RGBA,
+            text_primary_rgb: UiConstants::TEXT_PRIMARY_RGB,
+            accent_rgb: preset_accent,
+            accent_rgba: (preset_accent << 8) | 0xFF,
+            accent_light_rgb: preset_accent_light,
+            card_stroke_rgba: UiConstants::CARD_STROKE_RGBA,
+            divider_rgba: UiConstants::DIVIDER_RGBA,
+        }
+    }
+}
+
+#[cfg(test)]
+mod theme_palette_tests {
+    use super::*;
+    use crate::config::config::AppearanceConfig;
+
+    #[test]
+    fn test_theme_palette_variants_and_presets() {
+        let mut cfg = AppearanceConfig::default();
+        cfg.theme = "dark".to_string();
+        cfg.theme_preset = "Emerald".to_string();
+        let dark_emerald = ThemePalette::from_appearance(&cfg);
+        assert!(dark_emerald.is_dark);
+        assert_eq!(dark_emerald.accent_rgb, 0x10B981);
+
+        cfg.theme = "light".to_string();
+        cfg.theme_preset = "Crimson".to_string();
+        let light_crimson = ThemePalette::from_appearance(&cfg);
+        assert!(!light_crimson.is_dark);
+        assert_eq!(light_crimson.accent_rgb, 0xEF4444);
+
+        cfg.theme = "high_contrast".to_string();
+        let hc = ThemePalette::from_appearance(&cfg);
+        assert!(hc.is_high_contrast);
+        assert_eq!(hc.bg_main_rgb, 0x000000);
+        assert_eq!(hc.text_primary_rgb, 0xFFFFFF);
+    }
+}

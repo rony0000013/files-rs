@@ -5,6 +5,7 @@ pub mod default_file_manager_service;
 pub mod desktop_ini_service;
 pub mod drive_service;
 pub mod format_drive_service;
+pub mod gpu_preference_service;
 pub mod install_service;
 pub mod jump_list_service;
 pub mod media_player;

@@ -2446,6 +2446,10 @@ impl AppWindow {
                     s.config.preferences.use_classic_properties_dialog =
                         !s.config.preferences.use_classic_properties_dialog
                 }
+                "open_properties_in_separate_window" => {
+                    s.config.preferences.open_properties_in_separate_window =
+                        !s.config.preferences.open_properties_in_separate_window
+                }
                 "show_file_extension_warning" => {
                     s.config.preferences.show_file_extension_warning =
                         !s.config.preferences.show_file_extension_warning
@@ -2637,7 +2641,104 @@ impl AppWindow {
             view.column_visibility.date = show_date;
             view.column_visibility.type_col = show_type;
             view.column_visibility.size = show_size;
+            if needs_resort {
+                view.apply_sort();
+            }
             view.bump_items_revision();
+        }
+
+        if matches!(key, "mica_enabled" | "mica_alt" | "transparent_window") {
+            let appearance = self.state.settings.read(cx).config().appearance.clone();
+            crate::ui::constants::ThemePalette::apply_from_appearance(&appearance);
+        }
+
+        if matches!(
+            key,
+            "open_on_windows_startup"
+                | "set_as_default_file_manager"
+                | "replace_open_file_dialog"
+                | "show_system_tray_icon"
+        ) {
+            let exp = self.state.settings.read(cx).config().experimental.clone();
+            let key_owned = key.to_string();
+            let mut async_cx = cx.to_async();
+            let weak = cx.weak_entity();
+            let bg = cx.background_executor().spawn(async move {
+                match key_owned.as_str() {
+                    "open_on_windows_startup" => {
+                        use crate::core::startup_service::{StartupConfig, StartupService};
+                        let res = if exp.open_on_windows_startup {
+                            StartupService::enable(&StartupConfig::default())
+                        } else {
+                            StartupService::disable()
+                        };
+                        if res.success {
+                            Ok(if exp.open_on_windows_startup {
+                                "Enabled Windows startup launch".to_string()
+                            } else {
+                                "Disabled Windows startup launch".to_string()
+                            })
+                        } else {
+                            Err(anyhow::anyhow!(
+                                res.error.unwrap_or_else(|| "Unknown startup error".to_string())
+                            ))
+                        }
+                    }
+                    "set_as_default_file_manager" => {
+                        #[cfg(windows)]
+                        {
+                            let svc = crate::platform::windows::default_file_manager_service::DefaultFileManagerService::new();
+                            if exp.set_as_default_file_manager {
+                                svc.set_as_default().map(|_| "Registered as default file manager".to_string())
+                            } else {
+                                svc.remove_as_default().map(|_| "Restored Windows Explorer as default".to_string())
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        Ok("Default file manager setting saved".to_string())
+                    }
+                    "replace_open_file_dialog" => {
+                        let mut svc = crate::core::dialog_replacement_service::DialogReplacementService::new();
+                        let exe = std::env::current_exe()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let res = if exp.replace_open_file_dialog {
+                            svc.register(&exe).map(|_| "Enabled Open/Save dialog replacement".to_string())
+                        } else {
+                            svc.unregister().map(|_| "Disabled Open/Save dialog replacement".to_string())
+                        };
+                        res.map_err(|e| anyhow::anyhow!(e))
+                    }
+                    "show_system_tray_icon" => {
+                        let mut svc = crate::core::tray_service::SystemTrayManager::new();
+                        let res = if exp.show_system_tray_icon {
+                            svc.initialize("Files-Rust").map(|_| "System tray icon enabled".to_string())
+                        } else {
+                            svc.remove_icon().map(|_| "System tray icon hidden".to_string())
+                        };
+                        res.map_err(|e| anyhow::anyhow!(e))
+                    }
+                    _ => Ok(String::new()),
+                }
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    let res = bg.await;
+                    let _ = weak.update(&mut async_cx, |this, cx| match res {
+                        Ok(msg) if !msg.is_empty() => this.push_toast(
+                            msg,
+                            crate::ui::components::status_center::ToastSeverity::Success,
+                            cx,
+                        ),
+                        Err(e) => this.push_toast(
+                            format!("Setting failed: {}", e),
+                            crate::ui::components::status_center::ToastSeverity::Warning,
+                            cx,
+                        ),
+                        _ => {}
+                    });
+                })
+                .detach();
         }
 
         let show_chk = self
@@ -4115,6 +4216,7 @@ impl AppWindow {
         let settings = self.state.settings.clone();
         settings.update(cx, move |s, _cx| {
             s.config.appearance.theme = theme;
+            crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
             let _ = s.config.save();
         });
         cx.notify();
@@ -4316,6 +4418,7 @@ impl AppWindow {
                                 modified,
                                 created,
                                 tags: Vec::new(),
+                                cloud_status: Default::default(),
                             });
                         }
                         list
@@ -4613,21 +4716,39 @@ impl AppWindow {
     pub fn set_string_setting(&mut self, key: &str, value: String, cx: &mut Context<Self>) {
         let mut new_pane_layout: Option<String> = None;
         let mut new_sort_priority: Option<String> = None;
+        let mut new_locale: Option<String> = None;
+        let mut new_render_backend: Option<String> = None;
         let settings = self.state.settings.clone();
         settings.update(cx, |s, _cx| {
             match key {
-                "locale" => s.config.preferences.locale = value,
+                "locale" => {
+                    s.config.preferences.locale = value.clone();
+                    new_locale = Some(value);
+                }
                 "startup_mode" => s.config.session.startup_mode = value,
-                "date_format" => s.config.preferences.date_format = value,
-                "size_unit_format" => s.config.preferences.size_unit_format = value,
+                "date_format" => {
+                    crate::ui::views::helpers::set_date_format_mode(&value);
+                    s.config.preferences.date_format = value;
+                }
+                "size_unit_format" => {
+                    crate::ui::components::status_bar::set_size_unit_mode(&value);
+                    s.config.preferences.size_unit_format = value;
+                }
                 "status_center_visibility" => {
-                s.config.appearance.status_center_visibility = value
+                    s.config.appearance.status_center_visibility = value
                 }
                 "delete_confirmation_policy" => {
                     s.config.preferences.confirm_delete = value != "never";
                     s.config.preferences.delete_confirmation_policy = value;
                 }
-                "theme_preset" => s.config.appearance.theme_preset = value,
+                "theme_preset" => {
+                    s.config.appearance.theme_preset = value;
+                    crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
+                }
+                "render_backend" => {
+                    s.config.experimental.render_backend = value.clone();
+                    new_render_backend = Some(value);
+                }
                 "sort_priority" => {
                     s.config.view.folder_on_top = value == "folders_first";
                     s.config.view.sort_priority = value.clone();
@@ -4657,6 +4778,33 @@ impl AppWindow {
             }
             let _ = s.config.save();
         });
+
+        if let Some(loc_code) = new_locale {
+            self.state.localization.update(cx, |loc, _| {
+                loc.set_language(&loc_code);
+            });
+        }
+
+        if let Some(backend) = new_render_backend {
+            if let Err(e) =
+                crate::platform::windows::gpu_preference_service::apply_render_backend(&backend)
+            {
+                self.push_toast(
+                    format!("Failed to apply GPU preference: {}", e),
+                    crate::ui::components::status_center::ToastSeverity::Warning,
+                    cx,
+                );
+            } else {
+                self.push_toast(
+                    format!(
+                        "Render backend set to {}. Restart app to switch GPU adapter.",
+                        backend.to_uppercase()
+                    ),
+                    crate::ui::components::status_center::ToastSeverity::Info,
+                    cx,
+                );
+            }
+        }
 
         if let Some(layout_str) = new_pane_layout {
             use crate::core::navigation_manager::PaneLayout;
@@ -4742,18 +4890,18 @@ impl AppWindow {
     pub fn set_backdrop_material(&mut self, material: String, cx: &mut Context<Self>) {
         let settings = self.state.settings.clone();
         settings.update(cx, move |s, _cx| {
-            match material.as_str() {
-                "MicaAlt" => {
+            match material.to_ascii_lowercase().as_str() {
+                "mica_alt" | "micaalt" => {
                     s.config.appearance.mica_enabled = true;
                     s.config.appearance.mica_alt = true;
                     s.config.appearance.transparent_window = false;
                 }
-                "Mica" => {
+                "mica" => {
                     s.config.appearance.mica_enabled = true;
                     s.config.appearance.mica_alt = false;
                     s.config.appearance.transparent_window = false;
                 }
-                "Acrylic" | "Transparent" => {
+                "acrylic" | "transparent" => {
                     s.config.appearance.mica_enabled = false;
                     s.config.appearance.mica_alt = false;
                     s.config.appearance.transparent_window = true;
@@ -4765,6 +4913,7 @@ impl AppWindow {
                 }
             }
             s.config.appearance.backdrop_material = material;
+            crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
             let _ = s.config.save();
         });
         cx.notify();
@@ -5926,23 +6075,146 @@ impl AppWindow {
             .detach();
     }
 
-    /// Toggle expansion of a directory node in the sidebar tree and lazily load its immediate subfolders.
-    pub fn toggle_sidebar_item_expand(&mut self, path: FilesPath, cx: &mut Context<Self>) {
-        if self.state.sidebar.expanded_paths.remove(&path) {
-            cx.notify();
+    /// Refresh mounted drives and cloud drives off the UI thread, updating Home view
+    /// capacity bars and Sidebar drive metadata only when something meaningfully changed.
+    pub fn refresh_drives_async(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            let mut async_cx = cx.to_async();
+            let weak = cx.weak_entity();
+            let bg = cx.background_executor().spawn(async move {
+                let drives = crate::platform::windows::drive_service::enumerate_drives();
+                let cloud = crate::platform::windows::cloud_drive_service::enumerate_cloud_drives();
+                (drives, cloud)
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    let (drives, cloud) = bg.await;
+                    let _ = weak.update(&mut async_cx, |this, cx| {
+                        let prev = &this.state.main_view.cached_drives;
+                        let changed = prev.len() != drives.len()
+                            || prev.iter().zip(drives.iter()).any(|(a, b)| {
+                                a.root != b.root
+                                    || a.total_bytes != b.total_bytes
+                                    || a.free_bytes.abs_diff(b.free_bytes) >= 1_048_576
+                                    || a.label != b.label
+                            });
+                        this.state.main_view.cached_drives = drives.clone();
+                        this.state.secondary_view.cached_drives = drives.clone();
+                        this.state.sidebar.refresh_drives_and_cloud(&drives, &cloud);
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+        }
+        #[cfg(not(windows))]
+        let _ = cx;
+    }
+
+    /// Synchronize all sidebar visibility, collapsed, width, section order/collapse,
+    /// hidden sections, and expanded folder tree paths into `SettingsModel` and persist.
+    pub fn sync_sidebar_config(&mut self, cx: &mut Context<Self>) {
+        let sidebar_visible = self.state.sidebar_visible;
+        let sidebar_collapsed = self.state.sidebar.collapsed;
+        let sidebar_width = if sidebar_collapsed {
+            if self.state.sidebar.previous_width
+                >= crate::ui::constants::UiConstants::SIDEBAR_WIDTH_MIN_RAW as f32
+            {
+                Some(self.state.sidebar.previous_width)
+            } else {
+                None
+            }
+        } else {
+            Some(self.state.sidebar.width)
+        };
+        let section_order: Vec<String> = self
+            .state
+            .sidebar
+            .section_display_order
+            .iter()
+            .map(|id| format!("{:?}", id))
+            .collect();
+        let hidden_sections: Vec<String> = self
+            .state
+            .sidebar
+            .hidden_sections
+            .iter()
+            .map(|id| format!("{:?}", id))
+            .collect();
+        let mut section_collapsed = std::collections::HashMap::new();
+        for section in &self.state.sidebar.sections {
+            section_collapsed.insert(format!("{:?}", section.id), section.collapsed);
+        }
+        let expanded_paths: Vec<String> = self
+            .state
+            .sidebar
+            .expanded_paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let pinned_locations = self.state.sidebar.pinned_paths_ordered();
+
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _cx| {
+            s.config.sidebar.sidebar_visible = sidebar_visible;
+            s.config.sidebar.sidebar_collapsed = sidebar_collapsed;
+            if let Some(w) = sidebar_width {
+                s.config.sidebar.sidebar_width = Some(w);
+            }
+            s.config.sidebar.section_order = Some(section_order);
+            s.config.sidebar.hidden_sections = Some(hidden_sections);
+            s.config.sidebar.section_collapsed = Some(section_collapsed);
+            s.config.sidebar.expanded_paths = expanded_paths;
+            if !pinned_locations.is_empty() {
+                s.config.sidebar.pinned_locations = pinned_locations;
+            }
+            let _ = s.config.save();
+        });
+    }
+
+    /// Move a pinned sidebar item up (`delta = -1`) or down (`delta = 1`) and persist.
+    pub fn move_pinned_item(&mut self, path: &FilesPath, delta: isize, cx: &mut Context<Self>) {
+        let Some(sec_idx) = self
+            .state
+            .sidebar
+            .sections
+            .iter()
+            .position(|s| s.id == crate::ui::components::sidebar_state::SectionId::Favorites)
+        else {
+            return;
+        };
+        let Some(item_idx) = self.state.sidebar.sections[sec_idx].items.iter().position(|it| {
+            matches!(
+                &it.id,
+                crate::ui::components::sidebar_state::SidebarItemId::Pinned(p) if p == path
+            )
+        }) else {
+            return;
+        };
+        let target = item_idx as isize + delta;
+        if target < 0 || target >= self.state.sidebar.sections[sec_idx].items.len() as isize {
             return;
         }
+        self.state.sidebar.swap_items(
+            crate::ui::components::sidebar_state::SectionId::Favorites,
+            item_idx,
+            target as usize,
+        );
+        self.sync_sidebar_config(cx);
+        cx.notify();
+    }
 
-        self.state.sidebar.expanded_paths.insert(path.clone());
+    /// Lazily load immediate subfolders for an expanded sidebar tree node.
+    pub fn load_sidebar_tree_children(&mut self, path: FilesPath, cx: &mut Context<Self>) {
         if self.state.sidebar.tree_children.contains_key(&path)
             || self.state.sidebar.tree_loading.contains(&path)
         {
-            cx.notify();
             return;
         }
 
         self.state.sidebar.tree_loading.insert(path.clone());
-        cx.notify();
 
         let mut async_cx = cx.to_async();
         let weak = cx.weak_entity();
@@ -5990,6 +6262,20 @@ impl AppWindow {
                 });
             })
             .detach();
+    }
+
+    /// Toggle expansion of a directory node in the sidebar tree and lazily load its immediate subfolders.
+    pub fn toggle_sidebar_item_expand(&mut self, path: FilesPath, cx: &mut Context<Self>) {
+        if self.state.sidebar.expanded_paths.remove(&path) {
+            self.sync_sidebar_config(cx);
+            cx.notify();
+            return;
+        }
+
+        self.state.sidebar.expanded_paths.insert(path.clone());
+        self.sync_sidebar_config(cx);
+        self.load_sidebar_tree_children(path, cx);
+        cx.notify();
     }
 }
 

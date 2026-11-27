@@ -1,4 +1,4 @@
-use crate::ui::constants::UiConstants;
+use crate::ui::constants::ThemePalette;
 use crate::ui::views::main_view::{BackgroundFit, FolderBackground};
 use gpui::*;
 
@@ -12,14 +12,15 @@ impl AppBackground {
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
         children: Vec<AnyElement>,
     ) -> impl IntoElement {
-        let base_bg = if mica_enabled {
+        let palette = ThemePalette::current();
+        let base_bg = if mica_enabled && !palette.is_high_contrast {
             if mica_alt {
-                rgba(UiConstants::BG_MAIN_MICA_ALT_RGBA)
+                rgba(palette.bg_mica_alt_rgba)
             } else {
-                rgba(UiConstants::BG_MICA_ROOT_RGBA)
+                rgba(palette.bg_mica_root_rgba)
             }
         } else {
-            rgb(UiConstants::BG_MAIN_RGB)
+            rgb(palette.bg_main_rgb)
         };
 
         let object_fit = match folder_bg.fit {

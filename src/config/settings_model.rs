@@ -32,6 +32,18 @@ impl SettingsModel {
         &self.config
     }
 
+    fn normalize_pin_key(s: &str) -> String {
+        let trimmed = s.trim().trim_end_matches(['\\', '/']);
+        #[cfg(windows)]
+        {
+            trimmed.replace('/', "\\").to_ascii_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            trimmed.to_ascii_lowercase()
+        }
+    }
+
     pub fn pin_folder(
         &mut self,
         path: &crate::core::path_util::FilesPath,
@@ -41,7 +53,17 @@ impl SettingsModel {
         self.update(
             |config| {
                 let path_str = path.to_string_lossy().into_owned();
-                if !config.sidebar.pinned_locations.contains(&path_str) {
+                let key = Self::normalize_pin_key(&path_str);
+                config
+                    .sidebar
+                    .unpinned_explorer_locations
+                    .retain(|p| Self::normalize_pin_key(p) != key);
+                if !config
+                    .sidebar
+                    .pinned_locations
+                    .iter()
+                    .any(|p| Self::normalize_pin_key(p) == key)
+                {
                     config.sidebar.pinned_locations.push(path_str);
                 }
             },
@@ -59,7 +81,35 @@ impl SettingsModel {
         self.update(
             |config| {
                 let path_str = path.to_string_lossy().into_owned();
-                config.sidebar.pinned_locations.retain(|p| p != &path_str);
+                let key = Self::normalize_pin_key(&path_str);
+                config
+                    .sidebar
+                    .pinned_locations
+                    .retain(|p| Self::normalize_pin_key(p) != key);
+                if !key.is_empty()
+                    && !config
+                        .sidebar
+                        .unpinned_explorer_locations
+                        .iter()
+                        .any(|p| Self::normalize_pin_key(p) == key)
+                {
+                    config.sidebar.unpinned_explorer_locations.push(key);
+                }
+            },
+            cx,
+            entity_id,
+        );
+    }
+
+    pub fn set_pinned_locations(
+        &mut self,
+        locations: Vec<String>,
+        cx: &mut App,
+        entity_id: EntityId,
+    ) {
+        self.update(
+            |config| {
+                config.sidebar.pinned_locations = locations;
             },
             cx,
             entity_id,

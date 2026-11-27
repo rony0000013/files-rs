@@ -1,4 +1,5 @@
 use crate::core::path_util::FilesPath;
+use crate::platform::windows::cloud_filter_service::CloudSyncStatus;
 use crate::storage::storage::{FileMetadata, FileType, StorableItem};
 use anyhow::Result;
 use std::fs;
@@ -17,6 +18,9 @@ pub struct FileItem {
     /// File tags (matched by name via tag service cache; empty = untagged).
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Cloud sync status (CloudOnly, LocallyAvailable, AlwaysAvailable, Syncing, etc.).
+    #[serde(default)]
+    pub cloud_status: CloudSyncStatus,
 }
 
 pub struct MetadataExtractor;
@@ -41,6 +45,7 @@ impl MetadataExtractor {
                 file_type,
                 is_hidden: false,
                 is_system: false,
+                cloud_status: Default::default(),
             },
         })
     }

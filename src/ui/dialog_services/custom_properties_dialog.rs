@@ -420,6 +420,12 @@ pub struct CustomPropertiesState {
     /// Optional cached PNG path on disk for the 56x56 overview preview box
     #[serde(skip)]
     pub thumbnail_path: Option<PathBuf>,
+    /// Drag offset `(dx, dy)` when moving the in-app Properties modal within the window
+    #[serde(skip)]
+    pub dialog_offset: (f32, f32),
+    /// Active drag anchor `(start_mouse_x, start_mouse_y, start_offset_x, start_offset_y)`
+    #[serde(skip)]
+    pub drag_anchor: Option<(f32, f32, f32, f32)>,
 }
 
 impl Default for CustomPropertiesState {
@@ -498,6 +504,8 @@ impl Default for CustomPropertiesState {
             error: None,
             thumbnail: None,
             thumbnail_path: None,
+            dialog_offset: (0.0, 0.0),
+            drag_anchor: None,
         }
     }
 }

@@ -14,6 +14,7 @@ use crate::app_state::SidebarTooltipData;
 use crate::core::path_util::FilesPath;
 use crate::ui::components::dialogs::DialogType;
 use crate::ui::constants::UiConstants;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -143,18 +144,82 @@ impl SidebarView {
                         cx.notify();
                     });
                 }
-            })
-            .on_mouse_down(MouseButton::Left, {
-                let view = view.clone();
-                move |_event, _win, cx| {
-                    view.update(cx, |this, cx| {
-                        if this.state.sidebar.reorder_mode {
-                            this.state.sidebar.exit_reorder_mode();
-                            cx.notify();
-                        }
-                    });
-                }
-            })
+            });
+
+        if reorder_mode {
+            let v_done = view.clone();
+            sidebar_el = sidebar_el.child(
+                div()
+                    .mx(px(8.0))
+                    .mb(px(4.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x60CDFF18u32))
+                    .border(px(1.0))
+                    .border_color(rgba(0x60CDFF55u32))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgb(0x60CDFF))
+                                    .child("\u{E76F}"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child("Reorder"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(UiConstants::ACCENT_RGBA))
+                            .hover(|s| s.bg(rgb(0x1A86D9)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                v_done.update(cx, |this, cx| {
+                                    this.state.sidebar.exit_reorder_mode();
+                                    this.sync_sidebar_config(cx);
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .child("\u{E73E}"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .child("Done"),
+                            ),
+                    ),
+            );
+        }
+
+        sidebar_el = sidebar_el
             // Home item (top of navigation pane; Hamburger toggle is in NavigationToolbar per Files-community)
             .child(Self::render_home_item(
                 collapsed,
@@ -492,7 +557,7 @@ impl SidebarView {
             SidebarItemId::Tag(_) => 0xB4A0FF,
             SidebarItemId::Library(_) => 0xFCE100,
             SidebarItemId::Drive { .. } => 0x60CDFF,
-            SidebarItemId::CloudDrive(_) => 0x60CDFF,
+            SidebarItemId::CloudDrive { .. } => 0x60CDFF,
             SidebarItemId::Network => 0x6CCB5F,
             SidebarItemId::WslDistro(_) => 0xFF99A4,
             SidebarItemId::RecycleBin => 0x4CC2FF,
@@ -588,14 +653,116 @@ impl SidebarView {
             );
 
         if reorder_mode {
+            let visible_count = state
+                .sections
+                .iter()
+                .filter(|s| !state.hidden_sections.contains(&s.id))
+                .count();
+            let can_up = section_idx > 0;
+            let can_down = section_idx + 1 < visible_count;
+            let v_up = view.clone();
+            let v_down = view.clone();
+
             header = header
+                .mx(px(6.0))
+                .px(px(10.0))
+                .rounded(px(5.0))
+                .border(px(1.0))
+                .border_color(if is_dragging_this {
+                    rgb(0x60CDFF)
+                } else {
+                    rgba(0xFFFFFF1Au32)
+                })
                 .cursor_row_resize()
                 .bg(if is_dragging_this {
-                    rgba(0xFFFFFF20u32)
+                    rgba(0x60CDFF22u32)
                 } else {
-                    rgba(0x00000000u32)
+                    rgba(0xFFFFFF08u32)
                 })
                 .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                .child(
+                    div()
+                        .ml_auto()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(3.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .font_family(UiConstants::FONT_ICONS)
+                                .text_color(if can_up {
+                                    rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                                } else {
+                                    rgba(UiConstants::TEXT_MUTED_RGBA)
+                                })
+                                .when(can_up, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            v_up.update(cx, |this, cx| {
+                                                this.state.sidebar.swap_sections(
+                                                    section_idx,
+                                                    section_idx - 1,
+                                                );
+                                                this.sync_sidebar_config(cx);
+                                                cx.notify();
+                                            });
+                                        })
+                                })
+                                .child("\u{E70E}"),
+                        )
+                        .child(
+                            div()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(px(3.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .font_family(UiConstants::FONT_ICONS)
+                                .text_color(if can_down {
+                                    rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                                } else {
+                                    rgba(UiConstants::TEXT_MUTED_RGBA)
+                                })
+                                .when(can_down, |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            v_down.update(cx, |this, cx| {
+                                                this.state.sidebar.swap_sections(
+                                                    section_idx,
+                                                    section_idx + 1,
+                                                );
+                                                this.sync_sidebar_config(cx);
+                                                cx.notify();
+                                            });
+                                        })
+                                })
+                                .child("\u{E70D}"),
+                        )
+                        .child(
+                            div()
+                                .w(px(18.0))
+                                .h(px(20.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .font_family(UiConstants::FONT_ICONS)
+                                .text_color(rgb(0x60CDFF))
+                                .child("\u{E76F}"),
+                        ),
+                )
                 .on_mouse_down(MouseButton::Left, {
                     let view = view.clone();
                     move |ev: &MouseDownEvent, _win, cx| {
@@ -616,6 +783,7 @@ impl SidebarView {
                                 && dragged_idx != section_idx {
                                     this.state.sidebar.swap_sections(dragged_idx, section_idx);
                                     this.state.sidebar.drag_section_idx = Some(section_idx);
+                                    this.sync_sidebar_config(cx);
                                     cx.notify();
                                 }
                         });
@@ -632,6 +800,7 @@ impl SidebarView {
                         view.update(cx, |this, cx| {
                             this.stop_sidebar_tooltip(cx);
                             this.state.sidebar.toggle_section(section_id);
+                            this.sync_sidebar_config(cx);
                             let ch = compute_sidebar_content_height(&this.state.sidebar);
                             let vh = this.state.sidebar.bouncy_scroll.viewport_height.max(100.0);
                             this.state.sidebar.bouncy_scroll.update_bounds(ch, vh);
@@ -1043,13 +1212,29 @@ impl SidebarView {
                 detail_line: None,
                 position: pos,
             }),
-            SidebarItemId::CloudDrive(_) => Some(SidebarTooltipData {
-                title: item.label.clone(),
-                subtitle: Some("Cloud Drive".to_string()),
-                usage_percent: None,
-                detail_line: None,
-                position: pos,
-            }),
+            SidebarItemId::CloudDrive { root, .. } => {
+                if let Some(meta) = state.drive_meta_by_root.get(root) {
+                    Some(SidebarTooltipData {
+                        title: item.label.clone(),
+                        subtitle: Some(format!(
+                            "{} • {:.1}% used",
+                            root.to_string_lossy(),
+                            meta.usage_percent
+                        )),
+                        usage_percent: Some(meta.usage_percent),
+                        detail_line: Some(meta.capacity_summary.clone()),
+                        position: pos,
+                    })
+                } else {
+                    Some(SidebarTooltipData {
+                        title: item.label.clone(),
+                        subtitle: Some(root.to_string_lossy().to_string()),
+                        usage_percent: None,
+                        detail_line: None,
+                        position: pos,
+                    })
+                }
+            }
             SidebarItemId::Network => Some(SidebarTooltipData {
                 title: item.label.clone(),
                 subtitle: Some("Network Locations".to_string()),
@@ -1198,8 +1383,9 @@ impl SidebarView {
                 }));
         let reorder_mode = state.reorder_mode;
 
-        // Pinned locations and Tags are draggable/reorderable!
-        let is_draggable = section.id == SectionId::Favorites || section.id == SectionId::Tags;
+        // Pinned locations (excluding RecycleBin) and Tags are draggable/reorderable!
+        let is_draggable = !matches!(item_id, SidebarItemId::RecycleBin)
+            && (section.id == SectionId::Favorites || section.id == SectionId::Tags);
         let is_dragging_this = state.drag_item == Some((section.id, idx));
 
         let mut item_el = div()
@@ -1267,15 +1453,29 @@ impl SidebarView {
 
         if reorder_mode {
             if is_draggable {
-                // Draggable: grab cursor, swap on mouse enter, start drag on mouse down
+                let can_up = idx > 0
+                    && !matches!(section.items[idx - 1].id, SidebarItemId::RecycleBin);
+                let can_down = idx + 1 < section.items.len()
+                    && !matches!(section.items[idx + 1].id, SidebarItemId::RecycleBin);
+                let v_up = view.clone();
+                let v_down = view.clone();
+                let sec_id = section.id;
+
+                // Draggable: grip + up/down icons, grab cursor, swap on mouse move, start drag on mouse down
                 item_el = item_el
                     .cursor_row_resize()
+                    .border(px(1.0))
+                    .border_color(if is_dragging_this {
+                        rgb(0x60CDFF)
+                    } else {
+                        rgba(0xFFFFFF12u32)
+                    })
                     .bg(if is_dragging_this {
-                        rgba(0xFFFFFF20u32)
+                        rgba(0x60CDFF22u32)
                     } else if is_active {
                         rgba(UiConstants::BG_ITEM_SELECTED_RGBA)
                     } else {
-                        rgba(0x00000000u32)
+                        rgba(0xFFFFFF06u32)
                     })
                     .hover(|style| {
                         style.bg(if is_active {
@@ -1284,6 +1484,83 @@ impl SidebarView {
                             rgba(UiConstants::BG_ITEM_HOVER_RGBA)
                         })
                     })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(9.5))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(if can_up {
+                                        rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                                    } else {
+                                        rgba(UiConstants::TEXT_MUTED_RGBA)
+                                    })
+                                    .when(can_up, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                v_up.update(cx, |this, cx| {
+                                                    this.state.sidebar.swap_items(sec_id, idx, idx - 1);
+                                                    this.sync_sidebar_config(cx);
+                                                    cx.notify();
+                                                });
+                                            })
+                                    })
+                                    .child("\u{E70E}"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(9.5))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(if can_down {
+                                        rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                                    } else {
+                                        rgba(UiConstants::TEXT_MUTED_RGBA)
+                                    })
+                                    .when(can_down, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                v_down.update(cx, |this, cx| {
+                                                    this.state.sidebar.swap_items(sec_id, idx, idx + 1);
+                                                    this.sync_sidebar_config(cx);
+                                                    cx.notify();
+                                                });
+                                            })
+                                    })
+                                    .child("\u{E70D}"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(16.0))
+                                    .h(px(18.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgb(0x60CDFF))
+                                    .child("\u{E76F}"),
+                            ),
+                    )
                     .on_mouse_down(MouseButton::Left, {
                         let view = view.clone();
                         let section_id = section.id;
@@ -1304,6 +1581,7 @@ impl SidebarView {
                                     && drag_sect == section_id && drag_idx != idx {
                                         this.state.sidebar.swap_items(section_id, drag_idx, idx);
                                         this.state.sidebar.drag_item = Some((section_id, idx));
+                                        this.sync_sidebar_config(cx);
                                         cx.notify();
                                     }
                             });
@@ -1835,11 +2113,16 @@ mod tests {
         assert!(pinned_tip.detail_line.is_none());
 
         #[cfg(windows)]
-        let cloud_provider = crate::platform::windows::cloud_drive_service::CloudProvider::OneDrive;
+        let cloud_id = SidebarItemId::CloudDrive {
+            provider: crate::platform::windows::cloud_drive_service::CloudProvider::OneDrive,
+            root: FilesPath::new(r"C:\Users\Demo\OneDrive"),
+        };
         #[cfg(not(windows))]
-        let cloud_provider = ();
+        let cloud_id = SidebarItemId::CloudDrive {
+            root: FilesPath::new("/home/demo/OneDrive"),
+        };
         let cloud_item = SidebarItem {
-            id: SidebarItemId::CloudDrive(cloud_provider),
+            id: cloud_id,
             label: "OneDrive".to_string(),
             icon: "\u{E753}".to_string(),
             badge: None,

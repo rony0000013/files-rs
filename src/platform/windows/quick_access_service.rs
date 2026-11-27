@@ -4,6 +4,73 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
+/// Enumerate pinned folders from Windows Explorer's Quick Access shell namespace
+/// (`shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}`) filtering by `System.Home.IsPinned == true`.
+#[cfg(windows)]
+pub fn enumerate_quick_access_pinned_dirs() -> Vec<FilesPath> {
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName,
+        SIGDN_FILESYSPATH,
+    };
+    use windows::core::{w, GUID, Interface};
+
+    // System.Home.IsPinned: {A09F084E-AD41-489F-8076-AA5BE3082BCA}, pid 2
+    const PKEY_HOME_IS_PINNED: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xA09F084E_AD41_489F_8076_AA5BE3082BCA),
+        pid: 2,
+    };
+
+    let mut pins = Vec::new();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let qa_item: Result<IShellItem, _> = SHCreateItemFromParsingName(
+            w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"),
+            None,
+        );
+        if let Ok(qa_item) = qa_item
+            && let Ok(enum_items) = qa_item.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems)
+        {
+            loop {
+                let mut item_opt: [Option<IShellItem>; 1] = [None];
+                let mut fetched: u32 = 0;
+                let hr = enum_items.Next(&mut item_opt, Some(&mut fetched));
+                if hr.is_err() || fetched == 0 {
+                    break;
+                }
+                let Some(item) = item_opt[0].take() else {
+                    break;
+                };
+                // Filter to pinned items (or include if IsPinned == true)
+                let is_pinned = item
+                    .cast::<IShellItem2>()
+                    .and_then(|item2| item2.GetBool(&PKEY_HOME_IS_PINNED))
+                    .map(|b| b.as_bool())
+                    .unwrap_or(false);
+                if !is_pinned {
+                    continue;
+                }
+                if let Ok(pwstr) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                    let s = pwstr.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(pwstr.0 as *const std::ffi::c_void));
+                    if !s.is_empty() && std::path::Path::new(&s).is_dir() {
+                        pins.push(FilesPath::new(s));
+                    }
+                }
+            }
+        }
+    }
+    pins
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_quick_access_pinned_dirs() -> Vec<FilesPath> {
+    Vec::new()
+}
+
 /// Windows Quick Access Service
 /// Reads and manages Windows Quick Access pinned items
 pub struct QuickAccessService {
@@ -21,9 +88,11 @@ impl QuickAccessService {
 
     /// Refresh the cached Quick Access pins from the Windows shell
     pub async fn refresh_pins(&self) -> Result<Vec<FilesPath>> {
-        let mut pins = Vec::new();
+        let mut pins = enumerate_quick_access_pinned_dirs();
 
-        if let Some(pins_from_dir) = self.read_quick_access_directory() {
+        if pins.is_empty()
+            && let Some(pins_from_dir) = self.read_quick_access_directory()
+        {
             pins.extend(pins_from_dir);
         }
 

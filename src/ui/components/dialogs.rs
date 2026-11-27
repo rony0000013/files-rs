@@ -900,8 +900,13 @@ impl DialogsView {
                     .w(px(412.0))
                     .p(px(12.0));
             }
-            DialogType::CustomProperties { .. } => {
-                container = container.p(px(0.0)).overflow_hidden();
+            DialogType::CustomProperties { state } => {
+                container = container
+                    .relative()
+                    .left(px(state.dialog_offset.0))
+                    .top(px(state.dialog_offset.1))
+                    .p(px(0.0))
+                    .overflow_hidden();
             }
             DialogType::DecompressArchive { .. } => {
                 container = container.w(px(580.0)).p(px(0.0)).overflow_hidden();

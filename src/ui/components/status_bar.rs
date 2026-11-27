@@ -68,20 +68,37 @@ impl StatusBarState {
 }
 
 /// Format bytes as human-readable string (KB, MB, GB, TB).
-pub fn format_size(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-    const TB: u64 = GB * 1024;
+static SIZE_UNIT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-    if bytes >= TB {
-        format!("{:.1} TB", bytes as f64 / TB as f64)
-    } else if bytes >= GB {
-        format!("{:.1} GB", bytes as f64 / GB as f64)
-    } else if bytes >= MB {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
-    } else if bytes >= KB {
-        format!("{:.1} KB", bytes as f64 / KB as f64)
+/// Set active size unit mode (`"binary"` = 0, `"decimal"` = 1, `"bytes"` = 2).
+pub fn set_size_unit_mode(mode: &str) {
+    let code = match mode {
+        "decimal" => 1,
+        "bytes" => 2,
+        _ => 0,
+    };
+    SIZE_UNIT_MODE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn format_size(bytes: u64) -> String {
+    let mode = SIZE_UNIT_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode == 2 {
+        return format!("{} B", bytes);
+    }
+    let base: u64 = if mode == 1 { 1000 } else { 1024 };
+    let kb = base;
+    let mb = kb * base;
+    let gb = mb * base;
+    let tb = gb * base;
+
+    if bytes >= tb {
+        format!("{:.1} TB", bytes as f64 / tb as f64)
+    } else if bytes >= gb {
+        format!("{:.1} GB", bytes as f64 / gb as f64)
+    } else if bytes >= mb {
+        format!("{:.1} MB", bytes as f64 / mb as f64)
+    } else if bytes >= kb {
+        format!("{:.1} KB", bytes as f64 / kb as f64)
     } else {
         format!("{} B", bytes)
     }

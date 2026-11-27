@@ -351,6 +351,7 @@ impl MainView {
         name_row = name_row
             .child(
                 div()
+                    .relative()
                     .w(px(icon_box))
                     .h(px(icon_box))
                     .p(px(2.0))
@@ -381,7 +382,11 @@ impl MainView {
                             .text_color(rgb(fallback_color))
                             .child(fallback_glyph)
                             .into_any_element()
-                    }),
+                    })
+                    .children(crate::ui::views::helpers::render_cloud_status_badge(
+                        item.cloud_status,
+                        (icon_size * 0.45).clamp(10.0, 14.0),
+                    )),
             )
             .child(
                 div()

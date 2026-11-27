@@ -155,9 +155,30 @@ fn standard_quick_access_bases() -> &'static Vec<(&'static str, &'static str, u3
     })
 }
 
-fn collect_quick_access_cards(pinned_folders: &[String]) -> Vec<QuickAccessCard> {
+fn collect_quick_access_cards(
+    pinned_folders: &[String],
+    unpinned_explorer: &[String],
+) -> Vec<QuickAccessCard> {
+    let normalize = |p: &std::path::Path| -> String {
+        let raw = p.to_string_lossy();
+        let trimmed = raw.trim_end_matches(['\\', '/']);
+        #[cfg(windows)]
+        {
+            trimmed.replace('/', "\\").to_ascii_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            trimmed.to_ascii_lowercase()
+        }
+    };
+    let unpinned_keys: std::collections::HashSet<String> = unpinned_explorer
+        .iter()
+        .map(|s| normalize(std::path::Path::new(s)))
+        .collect();
+
     let mut cards: Vec<QuickAccessCard> = standard_quick_access_bases()
         .iter()
+        .filter(|(_, _, _, path)| !unpinned_keys.contains(&normalize(path)))
         .map(|(label, glyph, accent_rgb, path)| QuickAccessCard {
             label: (*label).to_string(),
             glyph,
@@ -167,18 +188,17 @@ fn collect_quick_access_cards(pinned_folders: &[String]) -> Vec<QuickAccessCard>
         })
         .collect();
 
-    for pinned in pinned_folders {
-        let trimmed = pinned.trim();
-        if trimmed.is_empty() {
-            continue;
+    let mut push_custom = |pb: PathBuf| {
+        let key = normalize(&pb);
+        if key.is_empty() || unpinned_keys.contains(&key) {
+            return;
         }
-        let pb = PathBuf::from(trimmed);
-        if !cards.iter().any(|c| c.path == pb) {
+        if !cards.iter().any(|c| normalize(&c.path) == key) {
             let label = pb
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| trimmed.to_string());
+                .unwrap_or_else(|| pb.to_string_lossy().to_string());
             cards.push(QuickAccessCard {
                 label,
                 glyph: "\u{E8B7}",
@@ -187,6 +207,20 @@ fn collect_quick_access_cards(pinned_folders: &[String]) -> Vec<QuickAccessCard>
                 is_custom_pinned: true,
             });
         }
+    };
+
+    for pinned in pinned_folders {
+        let trimmed = pinned.trim();
+        if !trimmed.is_empty() {
+            push_custom(PathBuf::from(trimmed));
+        }
+    }
+
+    #[cfg(windows)]
+    for explorer_pin in
+        crate::platform::windows::quick_access_service::enumerate_quick_access_pinned_dirs()
+    {
+        push_custom(explorer_pin.as_path().to_path_buf());
     }
 
     cards
@@ -315,6 +349,7 @@ impl MainView {
             show_tags,
             show_recent,
             pinned_folders,
+            unpinned_explorer,
             recent_paths,
             defined_tags,
             expanded_sections,
@@ -326,6 +361,7 @@ impl MainView {
                 d.config.home_widgets.show_file_tags,
                 d.config.home_widgets.show_recent_files,
                 d.config.sidebar.pinned_locations.clone(),
+                d.config.sidebar.unpinned_explorer_locations.clone(),
                 d.config.session.recent_paths.clone(),
                 d.config.tag_definitions.clone(),
                 d.ui_state.expanded_sections.clone(),
@@ -347,6 +383,7 @@ impl MainView {
                 true,
                 true,
                 true,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -376,8 +413,14 @@ impl MainView {
         if show_quick_access {
             let expanded = expanded_sections.contains("home_quick_access");
             widgets.push(
-                Self::build_quick_access_widget(state, expanded, &pinned_folders, view.clone())
-                    .into_any_element(),
+                Self::build_quick_access_widget(
+                    state,
+                    expanded,
+                    &pinned_folders,
+                    &unpinned_explorer,
+                    view.clone(),
+                )
+                .into_any_element(),
             );
         }
 
@@ -561,9 +604,10 @@ impl MainView {
         state: &MainViewState,
         expanded: bool,
         pinned_folders: &[String],
+        unpinned_explorer: &[String],
         view: Entity<crate::app::AppWindow>,
     ) -> Div {
-        let all_cards = collect_quick_access_cards(pinned_folders);
+        let all_cards = collect_quick_access_cards(pinned_folders, unpinned_explorer);
         let mut grid = div().w_full().flex().flex_row().flex_wrap().gap(px(10.0));
 
         for card in all_cards {
@@ -1494,7 +1538,7 @@ mod tests {
 
     #[::core::prelude::rust_2024::test]
     fn test_collect_quick_access_cards_dedups_and_appends_custom_pins() {
-        let std_only = collect_quick_access_cards(&[]);
+        let std_only = collect_quick_access_cards(&[], &[]);
         assert_eq!(std_only.len(), 6);
         assert!(std_only.iter().all(|c| !c.is_custom_pinned));
 
@@ -1508,7 +1552,7 @@ mod tests {
             "".to_string(),
             desktop_str,
             custom_dir,
-        ]);
+        ], &[]);
         assert_eq!(with_custom.len(), 7);
         assert_eq!(with_custom[6].label, "files-rs");
         assert!(with_custom[6].is_custom_pinned);

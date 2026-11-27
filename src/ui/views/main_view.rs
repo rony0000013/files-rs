@@ -2233,6 +2233,7 @@ mod tests {
             modified: None,
             created: None,
             tags: Vec::new(),
+            cloud_status: Default::default(),
         }
     }
 
@@ -2709,6 +2710,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             },
             FileItem {
                 name: "file2.txt".to_string(),
@@ -2720,6 +2722,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             },
         ];
         st.bump_items_revision();
@@ -2758,6 +2761,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             },
             FileItem {
                 name: "c_folder".to_string(),
@@ -2769,6 +2773,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             },
             FileItem {
                 name: "a_folder".to_string(),
@@ -2780,6 +2785,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             },
             FileItem {
                 name: "d_file.txt".to_string(),
@@ -2791,6 +2797,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             },
         ];
         st.bump_items_revision();
@@ -2865,6 +2872,7 @@ mod tests {
             modified: None,
             created: None,
             tags: Vec::new(),
+            cloud_status: Default::default(),
         };
         let child_file = FileItem {
             name: "notes.md".to_string(),
@@ -2876,6 +2884,7 @@ mod tests {
             modified: None,
             created: None,
             tags: Vec::new(),
+            cloud_status: Default::default(),
         };
         st.tree_children_cache.insert(
             folder_a.path.as_path().to_path_buf(),
@@ -2953,6 +2962,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             })
             .collect();
         st.bump_items_revision();
@@ -2989,6 +2999,9 @@ mod tests {
     #[test]
     fn test_pane_layout_content_width_single_shot_while_panes_animate() {
         let mut sidebar = crate::ui::components::sidebar_state::SidebarState::new();
+        if sidebar.collapsed {
+            sidebar.toggle_collapsed();
+        }
         sidebar.toggle_collapsed();
         assert!(sidebar.anim_start_time.is_some());
         let collapsed_w = crate::ui::constants::UiConstants::SIDEBAR_WIDTH_COLLAPSED_RAW as f32;
@@ -3026,6 +3039,7 @@ mod tests {
                 modified: None,
                 created: None,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             })
             .collect();
         st.bump_items_revision();

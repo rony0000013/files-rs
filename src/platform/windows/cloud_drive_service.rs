@@ -115,24 +115,55 @@ fn detect_dropbox() -> Option<CloudDriveInfo> {
 }
 
 #[cfg(windows)]
+fn normalize_drive_root_str(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        format!("{}\\", trimmed.to_ascii_uppercase())
+    } else if trimmed.len() == 3
+        && trimmed.as_bytes()[1] == b':'
+        && (trimmed.ends_with('\\') || trimmed.ends_with('/'))
+    {
+        format!("{}\\", trimmed[..2].to_ascii_uppercase())
+    } else {
+        trimmed.trim_end_matches(['\\', '/']).to_string()
+    }
+}
+
+#[cfg(windows)]
 fn detect_google_drive() -> Option<CloudDriveInfo> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    if let Ok(key) = hkcu.open_subkey("Software\\Google\\DriveFS")
-        && let Ok(mount) = key.get_value::<String, _>("MountPoint") {
-            let root_str = if mount.ends_with(':') {
-                format!("{}\\", mount)
-            } else {
-                mount
-            };
-            if std::path::Path::new(&root_str).exists() {
-                return Some(CloudDriveInfo {
-                    provider: CloudProvider::GoogleDrive,
-                    root: FilesPath::from(root_str.as_str()),
-                    display_name: "Google Drive".to_string(),
-                    is_connected: true,
-                });
+    for subkey in ["Software\\Google\\DriveFS", "Software\\Google\\DriveFS\\Share"] {
+        if let Ok(key) = hkcu.open_subkey(subkey) {
+            for val_name in ["MountPoint", "DefaultMountPoint"] {
+                if let Ok(mount) = key.get_value::<String, _>(val_name) {
+                    let root_str = normalize_drive_root_str(&mount);
+                    if !root_str.is_empty() && std::path::Path::new(&root_str).exists() {
+                        return Some(CloudDriveInfo {
+                            provider: CloudProvider::GoogleDrive,
+                            root: FilesPath::from(root_str.as_str()),
+                            display_name: "Google Drive".to_string(),
+                            is_connected: true,
+                        });
+                    }
+                }
             }
         }
+    }
+
+    // Also scan mounted logical drives for Google Drive virtual drive (e.g. G:\ GoogleDriveFS / WinFsp / label "Google Drive")
+    for drive in crate::platform::windows::drive_service::enumerate_drives() {
+        let lbl = drive.label.to_ascii_lowercase();
+        let fs = drive.file_system.to_ascii_lowercase();
+        if lbl.contains("google drive") || fs.contains("googledrive") || fs == "drivefs" {
+            return Some(CloudDriveInfo {
+                provider: CloudProvider::GoogleDrive,
+                root: drive.root,
+                display_name: "Google Drive".to_string(),
+                is_connected: drive.is_ready,
+            });
+        }
+    }
+
     if let Ok(user_profile) = std::env::var("USERPROFILE") {
         for cand in [
             format!("{}\\Google Drive", user_profile),

@@ -311,6 +311,7 @@ impl MainViewState {
         cell = cell
             .child(
                 div()
+                    .relative()
                     .w(px(icon_box))
                     .h(px(icon_box))
                     .p(px(2.0))
@@ -332,7 +333,11 @@ impl MainViewState {
                             .text_color(rgb(fallback_color))
                             .child(fallback_glyph)
                             .into_any_element()
-                    }),
+                    })
+                    .children(crate::ui::views::helpers::render_cloud_status_badge(
+                        item.cloud_status,
+                        (icon_size * 0.45).clamp(10.0, 14.0),
+                    )),
             )
             .child(
                 div()
@@ -1543,6 +1548,7 @@ impl MainViewState {
         card = card
             .child(
                 div()
+                    .relative()
                     .w(px(spec.preview_width))
                     .h(px(spec.preview_height))
                     .flex_shrink_0()
@@ -1551,7 +1557,20 @@ impl MainViewState {
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
-                    .child(icon_el),
+                    .child(icon_el)
+                    .children(
+                        crate::ui::views::helpers::render_cloud_status_badge(
+                            item.cloud_status,
+                            (spec.icon_size * 0.28).clamp(12.0, 18.0),
+                        )
+                        .map(|b| {
+                            div()
+                                .absolute()
+                                .left(px(4.0))
+                                .bottom(px(4.0))
+                                .child(b)
+                        }),
+                    ),
             )
             .child(
                 div()

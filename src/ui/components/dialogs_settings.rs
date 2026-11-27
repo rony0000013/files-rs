@@ -557,6 +557,7 @@ impl crate::ui::components::dialogs::DialogsView {
             ("Dual pane mode & split direction", "General › Dual Pane", SettingsTab::General, None),
             ("Right-click context menu options", "General › Context Menu", SettingsTab::General, Some("general_context_menu")),
             ("Properties dialog style (Files modern vs Windows classic)", "General › Properties dialog", SettingsTab::General, None),
+            ("Open properties in a separate window", "General › Properties dialog", SettingsTab::General, None),
             ("Smooth scrolling & tab wheel direction", "General › Scrolling", SettingsTab::General, None),
             ("Theme (Dark, Light, System)", "Appearance › Theme", SettingsTab::Appearance, None),
             ("Backdrop material (Mica Alt, Mica, Acrylic)", "Appearance › Backdrop material", SettingsTab::Appearance, None),
@@ -582,6 +583,7 @@ impl crate::ui::components::dialogs::DialogsView {
             ("Open in IDE (VS Code, Zed, Cursor, RustRover)", "Dev tools › IDE integration", SettingsTab::DevTools, Some("devtools_ide")),
             ("Export / Import settings & edit settings.json", "Advanced › Settings file", SettingsTab::Advanced, None),
             ("Thumbnail cache size & clear cache", "Advanced › Experimental › Cache thumbnails", SettingsTab::Advanced, Some("advanced_cache")),
+            ("Render backend (Auto, CPU, iGPU, Dedicated GPU)", "Advanced › Render backend", SettingsTab::Advanced, None),
             ("Set as default file manager & startup", "Advanced › System integration", SettingsTab::Advanced, None),
             ("Version info, GitHub repo, documentation & licenses", "About › Application info", SettingsTab::About, Some("about_oss")),
         ];
@@ -1207,6 +1209,16 @@ impl crate::ui::components::dialogs::DialogsView {
                         },
                     )),
             ))
+            .child(Self::settings_card(
+                Some("\u{E8A7}"),
+                "Open properties in a separate window",
+                Some("Show the modern Properties panel in its own OS window instead of an in-app modal"),
+                Self::settings_toggle_switch(
+                    config.preferences.open_properties_in_separate_window,
+                    "open_properties_in_separate_window",
+                    view.clone(),
+                ),
+            ))
             // Scrolling
             .child(Self::settings_section_heading("Scrolling"))
             .child(Self::settings_card(
@@ -1295,10 +1307,11 @@ impl crate::ui::components::dialogs::DialogsView {
             theme_pills = theme_pills.child(Self::build_compact_btn(
                 label,
                 is_sel,
-                move |_, _, cx| {
+                move |_, win, cx| {
                     v.update(cx, |this, cx| {
                         this.set_theme(c_str.clone(), cx);
                     });
+                    Self::apply_chrome_live("mica_enabled", win, &v, cx);
                 },
             ));
         }
@@ -1363,10 +1376,11 @@ impl crate::ui::components::dialogs::DialogsView {
                     })
                     .overflow_hidden()
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    .on_mouse_down(MouseButton::Left, move |_, win, cx| {
                         v.update(cx, |this, cx| {
                             this.set_string_setting("theme_preset", n_str.clone(), cx);
                         });
+                        Self::apply_chrome_live("mica_enabled", win, &v, cx);
                     })
                     .child(
                         // Mini Unibody Window Preview
@@ -1786,8 +1800,36 @@ impl crate::ui::components::dialogs::DialogsView {
                 move |_, _, cx| {
                     let c = col_clone.clone();
                     v.update(cx, move |this, cx| {
-                        this.state.main_view.sort.column = c.clone();
-                        this.state.main_view.bump_items_revision();
+                        let c_apply = c.clone();
+                        let sync_all = this
+                            .state
+                            .settings
+                            .read(cx)
+                            .config()
+                            .view
+                            .sync_folder_preferences;
+                        let has_override_primary = this
+                            .state
+                            .settings
+                            .read(cx)
+                            .config()
+                            .has_folder_preferences(&this.state.main_view.primary_path);
+                        if sync_all || !has_override_primary {
+                            this.state.main_view.sort.column = c_apply.clone();
+                            this.state.main_view.apply_sort();
+                            this.state.main_view.bump_items_revision();
+                        }
+                        let has_override_secondary = this
+                            .state
+                            .settings
+                            .read(cx)
+                            .config()
+                            .has_folder_preferences(&this.state.secondary_view.primary_path);
+                        if sync_all || !has_override_secondary {
+                            this.state.secondary_view.sort.column = c_apply;
+                            this.state.secondary_view.apply_sort();
+                            this.state.secondary_view.bump_items_revision();
+                        }
                         this.state.settings.update(cx, |s, _| {
                             s.config.view.sort_by = c.clone();
                             let _ = s.config.save();
@@ -1864,6 +1906,41 @@ impl crate::ui::components::dialogs::DialogsView {
                             }
                         },
                     )),
+            )
+            .into_any_element(),
+            Self::settings_expander_row(
+                "Reset folder sort overrides",
+                Some("Clear custom per-folder sorting and revert all folders to the default sort"),
+                Self::build_compact_btn("Reset to Default", false, {
+                    let v = view.clone();
+                    move |_, _, cx| {
+                        v.update(cx, |this, cx| {
+                            let (def_col, def_asc, def_ff, def_files) = {
+                                let mut res = (SortBy::Name, true, true, false);
+                                this.state.settings.update(cx, |s, _| {
+                                    s.config.folder_preferences.clear();
+                                    res = (
+                                        s.config.view.sort_by.clone(),
+                                        s.config.view.sort_ascending,
+                                        s.config.view.sort_priority == "folders_first",
+                                        s.config.view.sort_priority == "files_first",
+                                    );
+                                    let _ = s.config.save();
+                                });
+                                res
+                            };
+                            for view_pane in [&mut this.state.main_view, &mut this.state.secondary_view] {
+                                view_pane.sort.column = def_col.clone();
+                                view_pane.sort.ascending = def_asc;
+                                view_pane.sort.folders_first = def_ff;
+                                view_pane.sort.files_first = def_files;
+                                view_pane.apply_sort();
+                                view_pane.bump_items_revision();
+                            }
+                            cx.notify();
+                        });
+                    }
+                }),
             )
             .into_any_element(),
         ];
@@ -4511,9 +4588,53 @@ impl crate::ui::components::dialogs::DialogsView {
                 Self::settings_toggle_switch(
                     config.experimental.show_flatten_options,
                     "show_flatten_options",
-                    view,
+                    view.clone(),
                 ),
             ))
+            .child(Self::settings_section_heading("Graphics & Rendering"))
+            .child({
+                let backends = [
+                    ("auto", "Auto"),
+                    ("cpu", "CPU (Software)"),
+                    ("igpu", "iGPU (Power Saving)"),
+                    ("dgpu", "Dedicated GPU"),
+                ];
+                let mut backend_pills = div().flex().flex_row().items_center().gap(px(4.0)).flex_wrap();
+                for (code, label) in backends {
+                    let v = view.clone();
+                    let c_str = code.to_string();
+                    let is_sel = config.experimental.render_backend == code;
+                    backend_pills = backend_pills.child(Self::build_compact_btn(
+                        label,
+                        is_sel,
+                        move |_, _, cx| {
+                            v.update(cx, |this, cx| {
+                                this.set_string_setting("render_backend", c_str.clone(), cx);
+                            });
+                        },
+                    ));
+                }
+                backend_pills = backend_pills.child(Self::build_compact_btn(
+                    "Restart App",
+                    false,
+                    move |_, _, cx| {
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe).spawn();
+                            cx.quit();
+                        }
+                    },
+                ));
+                let gpu_desc = format!(
+                    "Select preferred GPU/CPU adapter (restart required). Detected: {}",
+                    crate::platform::windows::gpu_preference_service::detected_gpu_summary()
+                );
+                Self::settings_card(
+                    Some("\u{E7F4}"),
+                    "Render backend",
+                    Some(&gpu_desc),
+                    backend_pills,
+                )
+            })
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -4759,12 +4880,13 @@ impl crate::ui::components::dialogs::DialogsView {
         if !matches!(key, "mica_enabled" | "mica_alt" | "transparent_window") {
             return;
         }
-        let (mica, alt, transp) = {
+        let (mica, alt, transp, material) = {
             let app = view.read(cx);
             let s = app.state.settings.read(cx);
             let a = &s.config.appearance;
-            (a.mica_enabled, a.mica_alt, a.transparent_window)
+            (a.mica_enabled, a.mica_alt, a.transparent_window, a.backdrop_material.clone())
         };
+        let is_dark = crate::ui::constants::ThemePalette::current().is_dark;
         #[cfg(windows)]
         {
             use gpui::WindowBackgroundAppearance;
@@ -4773,17 +4895,24 @@ impl crate::ui::components::dialogs::DialogsView {
             } else {
                 WindowBackgroundAppearance::Opaque
             });
+            let _ = window_vibrancy::clear_mica(&*window);
+            let _ = window_vibrancy::clear_acrylic(&*window);
             if mica {
                 if alt {
-                    let _ = window_vibrancy::apply_tabbed(&*window, Some(true));
-                } else if let Err(e) = window_vibrancy::apply_mica(&*window, Some(true)) {
+                    let _ = window_vibrancy::apply_tabbed(&*window, Some(is_dark));
+                } else if let Err(e) = window_vibrancy::apply_mica(&*window, Some(is_dark)) {
                     tracing::warn!("apply_mica failed: {:?}", e);
                 }
-            } else {
-                let _ = window_vibrancy::clear_mica(&*window);
+            } else if material.eq_ignore_ascii_case("acrylic") {
+                let tint = if is_dark {
+                    Some((32, 32, 32, 180))
+                } else {
+                    Some((243, 243, 243, 180))
+                };
+                let _ = window_vibrancy::apply_acrylic(&*window, tint);
             }
         }
-        let _ = (mica, alt, transp);
+        let _ = (mica, alt, transp, material, is_dark);
     }
 }
 

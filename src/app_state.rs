@@ -224,6 +224,9 @@ pub struct AppState {
     pub highlighted_button: Option<(String, std::time::Instant)>,
     /// Fluent entrance animation progress (0.0..=1.0) for dialogs, context menus, and toolbar flyouts
     pub overlay_entrance_progress: f32,
+    /// State for the separate OS Properties window (when `open_properties_in_separate_window` is enabled)
+    pub standalone_properties:
+        Option<Box<crate::ui::dialog_services::custom_properties_dialog::CustomPropertiesState>>,
 }
 
 impl AppState {
@@ -263,7 +266,7 @@ impl AppState {
             secondary_file_items: file_items,
             nav_bar: NavigationBarState::new(root),
             sidebar: SidebarState::new(),
-            sidebar_visible: true,
+            sidebar_visible: config.config().sidebar.sidebar_visible,
             status_bar: StatusBarState::new(),
             status_center: crate::ui::components::status_center::StatusCenterState::new(),
             compact_overlay: crate::ui::components::compact_overlay::CompactOverlayState::new(),
@@ -318,6 +321,7 @@ impl AppState {
             keytips_visible: false,
             highlighted_button: None,
             overlay_entrance_progress: 1.0,
+            standalone_properties: None,
         }
     }
 

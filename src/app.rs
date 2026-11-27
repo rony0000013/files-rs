@@ -353,7 +353,45 @@ impl AppWindow {
             }
         }
 
+        let expanded_on_start: Vec<FilesPath> = window_view
+            .state
+            .sidebar
+            .expanded_paths
+            .iter()
+            .cloned()
+            .collect();
+        for p in expanded_on_start {
+            window_view.load_sidebar_tree_children(p, cx);
+        }
         window_view.load_sidebar_shell_icons(cx);
+
+        // Background 10s drive capacity & hot-plug refresh so Home drive bars stay live
+        {
+            let mut poll_cx = cx.to_async();
+            cx.spawn(move |this_weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
+                loop {
+                    poll_cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_secs(10))
+                        .await;
+                    let still_alive = this_weak
+                        .update(&mut poll_cx, |this, cx| {
+                            if matches!(
+                                this.state.main_view.target,
+                                crate::ui::views::types::ViewTarget::Home
+                                    | crate::ui::views::types::ViewTarget::ThisPc
+                            ) {
+                                this.refresh_drives_async(cx);
+                            }
+                        })
+                        .is_ok();
+                    if !still_alive {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
 
         window_view
     }
@@ -2393,6 +2431,40 @@ impl AppWindow {
         self.open_modern_properties_for_paths(paths, cx);
     }
 
+    /// Mutable access to whichever modern Properties state is active (in-app modal or standalone window).
+    pub fn properties_state_mut(
+        &mut self,
+    ) -> Option<&mut crate::ui::dialog_services::custom_properties_dialog::CustomPropertiesState>
+    {
+        if let Some(DialogType::CustomProperties { ref mut state }) = self.state.active_dialog {
+            return Some(state.as_mut());
+        }
+        self.state.standalone_properties.as_deref_mut()
+    }
+
+    /// Save changes from the standalone Properties window; returns `true` on success so the caller can close the OS window.
+    pub fn save_standalone_properties(&mut self, cx: &mut Context<Self>) -> bool {
+        let res = self
+            .state
+            .standalone_properties
+            .as_ref()
+            .map(|s| s.apply_changes());
+        if let Some(r) = res {
+            if let Err(err_msg) = r {
+                if let Some(ref mut s) = self.state.standalone_properties {
+                    s.error = Some(err_msg);
+                }
+                cx.notify();
+                return false;
+            }
+            self.state.standalone_properties = None;
+            self.refresh(cx);
+            cx.notify();
+            return true;
+        }
+        true
+    }
+
     /// Open the modern redesigned Files-community Properties dialog for one or more paths,
     /// spawning non-blocking background tasks for recursive folder size and streaming file hashes.
     pub fn open_modern_properties_for_paths(
@@ -2404,6 +2476,14 @@ impl AppWindow {
             CustomPropertiesState, build_details_sections_multi, build_details_sections_single,
             compute_file_hashes, compute_selection_sizes,
         };
+
+        let open_separate = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .preferences
+            .open_properties_in_separate_window;
 
         let mut prop_state = CustomPropertiesState::from_paths(paths.clone());
 
@@ -2421,9 +2501,35 @@ impl AppWindow {
         let need_hashes = prop_state.loading_hashes;
         let primary_path = prop_state.path.clone();
 
-        self.state.active_dialog = Some(DialogType::CustomProperties {
-            state: Box::new(prop_state),
-        });
+        if open_separate {
+            self.state.standalone_properties = Some(Box::new(prop_state));
+            let parent_view = cx.entity();
+            cx.defer(move |cx| {
+                let opts = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(620.0), px(530.0)),
+                        cx,
+                    ))),
+                    window_min_size: Some(size(px(520.0), px(420.0))),
+                    titlebar: None,
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    ..Default::default()
+                };
+                let _ = cx.open_window(opts, move |_win, cx| {
+                    cx.new(|cx| {
+                        crate::ui::components::dialogs_panels::PropertiesWindow::new(
+                            parent_view,
+                            cx,
+                        )
+                    })
+                });
+            });
+        } else {
+            self.state.active_dialog = Some(DialogType::CustomProperties {
+                state: Box::new(prop_state),
+            });
+        }
         cx.notify();
 
         if need_size {
@@ -2434,21 +2540,21 @@ impl AppWindow {
                     .spawn(async move { compute_selection_sizes(&paths_for_size) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(DialogType::CustomProperties { ref mut state }) =
-                        this.state.active_dialog
-                        && state.paths == paths {
-                            state.size = total_size;
-                            state.size_on_disk = total_disk;
-                            state.files_count = files_count;
-                            state.folders_count = folders_count;
-                            state.calculating_size = false;
-                            state.details_sections = if state.is_multi() {
-                                build_details_sections_multi(state)
-                            } else {
-                                build_details_sections_single(state)
-                            };
-                            cx.notify();
-                        }
+                    if let Some(state) = this.properties_state_mut()
+                        && state.paths == paths
+                    {
+                        state.size = total_size;
+                        state.size_on_disk = total_disk;
+                        state.files_count = files_count;
+                        state.folders_count = folders_count;
+                        state.calculating_size = false;
+                        state.details_sections = if state.is_multi() {
+                            build_details_sections_multi(state)
+                        } else {
+                            build_details_sections_single(state)
+                        };
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -2462,9 +2568,9 @@ impl AppWindow {
                     .spawn(async move { compute_file_hashes(&path_for_hash) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(DialogType::CustomProperties { ref mut state }) =
-                        this.state.active_dialog
-                        && state.path == primary_path {
+                    if let Some(state) = this.properties_state_mut()
+                        && state.path == primary_path
+                    {
                             match hashes_res {
                                 Ok(hashes) => state.hashes = hashes,
                                 Err(err) => state.error = Some(err),
@@ -2507,13 +2613,7 @@ impl AppWindow {
     /// Switch from the modern Properties dialog directly to the classic Windows Properties dialog
     /// for the same single or multi-item selection.
     pub fn open_classic_properties_from_dialog(&mut self, cx: &mut Context<Self>) {
-        let paths_opt = if let Some(DialogType::CustomProperties { ref state }) =
-            self.state.active_dialog
-        {
-            Some(state.paths.clone())
-        } else {
-            None
-        };
+        let paths_opt = self.properties_state_mut().map(|s| s.paths.clone());
 
         if let Some(paths) = paths_opt {
             self.close_dialog(cx);
@@ -5179,6 +5279,7 @@ impl AppWindow {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
         let path = self.state.pane_view(pane_focus).primary_path.clone();
+        self.refresh_drives_async(cx);
         self.navigate_pane(path, pane_focus, cx);
     }
 
@@ -5411,6 +5512,7 @@ impl AppWindow {
     }
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.state.sidebar_visible = !self.state.sidebar_visible;
+        self.sync_sidebar_config(cx);
         cx.notify();
     }
 
@@ -7328,6 +7430,7 @@ impl AppWindow {
                                     modified,
                                     created,
                                     tags: Vec::new(),
+                                    cloud_status: Default::default(),
                                 }
                             })
                             .collect();
@@ -7428,6 +7531,7 @@ impl AppWindow {
                 modified: modified_time,
                 created: created_time,
                 tags: Vec::new(),
+                cloud_status: Default::default(),
             };
 
             if let Some((score, match_indices, match_snippet)) =
@@ -8634,7 +8738,7 @@ impl AppWindow {
             move |this_weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
                 async_app
                     .background_executor()
-                    .timer(std::time::Duration::from_millis(500))
+                    .timer(std::time::Duration::from_millis(250))
                     .await;
 
                 this_weak
@@ -9101,6 +9205,7 @@ impl AppWindow {
             ActionKind::ToggleInfoPane => self.toggle_info_pane(cx),
             ActionKind::ToggleSidebar => {
                 self.state.sidebar_visible = !self.state.sidebar_visible;
+                self.sync_sidebar_config(cx);
                 cx.notify();
             }
             ActionKind::ToggleShelfPane => self.toggle_shelf_pane(cx),

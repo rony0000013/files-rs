@@ -40,6 +40,14 @@ fn main() {
 
     Application::new().run(move |cx| {
         let config = AppConfig::load();
+        files_rs::ui::constants::ThemePalette::apply_from_appearance(&config.appearance);
+        files_rs::ui::views::helpers::set_date_format_mode(&config.preferences.date_format);
+        files_rs::ui::components::status_bar::set_size_unit_mode(&config.preferences.size_unit_format);
+        if let Err(e) = files_rs::platform::windows::gpu_preference_service::apply_render_backend(
+            &config.experimental.render_backend,
+        ) {
+            tracing::warn!("apply_render_backend failed: {:?}", e);
+        }
         let initial_view_mode = config.view.last_view_mode;
         let mica_enabled = config.appearance.mica_enabled;
         let mica_alt = config.appearance.mica_alt;
@@ -102,13 +110,14 @@ fn main() {
                         }
                     }
                 if mica_enabled {
+                    let is_dark = files_rs::ui::constants::ThemePalette::current().is_dark;
                     if mica_alt {
-                        if let Err(e) = window_vibrancy::apply_tabbed(&*window, Some(true)) {
+                        if let Err(e) = window_vibrancy::apply_tabbed(&*window, Some(is_dark)) {
                             tracing::error!("apply_tabbed (MicaAlt) failed: {:?}", e);
                         } else {
                             tracing::info!("apply_tabbed (MicaAlt) applied");
                         }
-                    } else if let Err(e) = window_vibrancy::apply_mica(&*window, Some(true)) {
+                    } else if let Err(e) = window_vibrancy::apply_mica(&*window, Some(is_dark)) {
                         tracing::error!("apply_mica failed: {:?}", e);
                     } else {
                         tracing::info!("apply_mica applied");

@@ -23,6 +23,7 @@ impl MainView {
         let active_tab = data.active_tab;
         let config = &data.config;
         let is_searching = !data.ui_state.search_query.trim().is_empty();
+        let palette = crate::ui::constants::ThemePalette::current();
 
         div()
             .flex()
@@ -63,7 +64,7 @@ impl MainView {
                                 vec![
                                     div()
                                         .text_size(px(22.0))
-                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                        .text_color(rgba(palette.text_primary_rgba))
                                         .font_weight(FontWeight(600.0))
                                         .pb(px(14.0))
                                         .child(Self::settings_page_title(active_tab))

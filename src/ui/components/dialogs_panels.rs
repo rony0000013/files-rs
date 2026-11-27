@@ -9,6 +9,42 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::rc::Rc;
 
+/// Standalone OS window root view for the modern Properties panel
+/// (used when `open_properties_in_separate_window` is enabled).
+pub struct PropertiesWindow {
+    pub parent_view: Entity<crate::app::AppWindow>,
+    _subscription: Subscription,
+}
+
+impl PropertiesWindow {
+    pub fn new(parent_view: Entity<crate::app::AppWindow>, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&parent_view, |_, _, cx| cx.notify());
+        Self {
+            parent_view,
+            _subscription: sub,
+        }
+    }
+}
+
+impl Render for PropertiesWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let parent = self.parent_view.clone();
+        let state_opt = parent.read(cx).state.standalone_properties.clone();
+        if let Some(state) = state_opt {
+            crate::ui::components::dialogs::DialogsView::build_custom_properties_dialog_inner(
+                &state,
+                parent,
+                true,
+            )
+            .w_full()
+            .h_full()
+            .into_any_element()
+        } else {
+            div().w_full().h_full().bg(rgb(0x1F1F1F)).into_any_element()
+        }
+    }
+}
+
 impl crate::ui::components::dialogs::DialogsView {
     /// Redesigned modern Properties panel matching `Files-community` (`MainPropertiesPage.xaml`)
     /// while preserving all options from the standard Windows Properties dialog and supporting
@@ -17,8 +53,17 @@ impl crate::ui::components::dialogs::DialogsView {
         state: &CustomPropertiesState,
         view: Entity<crate::app::AppWindow>,
     ) -> Div {
+        Self::build_custom_properties_dialog_inner(state, view, false)
+    }
+
+    pub(crate) fn build_custom_properties_dialog_inner(
+        state: &CustomPropertiesState,
+        view: Entity<crate::app::AppWindow>,
+        is_standalone_window: bool,
+    ) -> Div {
         let v_close = view.clone();
         let v_back = view.clone();
+        let v_title_drag = view.clone();
         let active_tab = state.active_tab;
         let tabs = PropertiesTab::contextual_tabs(state);
         let can_go_back = !state.tab_history.is_empty();
@@ -37,12 +82,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         v_back.update(cx, |this, cx| {
-                            if let Some(
-                                crate::ui::components::dialogs::DialogType::CustomProperties {
-                                    ref mut state,
-                                },
-                            ) = this.state.active_dialog
-                            {
+                            if let Some(state) = this.properties_state_mut() {
                                 state.navigate_back();
                                 cx.notify();
                             }
@@ -69,9 +109,17 @@ impl crate::ui::components::dialogs::DialogsView {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(rgb(0xC42B1C)))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
-                v_close.update(cx, |this, cx| this.close_dialog(cx));
+                if is_standalone_window {
+                    v_close.update(cx, |this, cx| {
+                        this.state.standalone_properties = None;
+                        cx.notify();
+                    });
+                    window.remove_window();
+                } else {
+                    v_close.update(cx, |this, cx| this.close_dialog(cx));
+                }
             })
             .child(
                 div()
@@ -89,6 +137,23 @@ impl crate::ui::components::dialogs::DialogsView {
             .h(px(36.0))
             .pl(px(4.0))
             .flex_shrink_0()
+            .cursor_grab()
+            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                cx.stop_propagation();
+                if is_standalone_window {
+                    window.start_window_move();
+                } else {
+                    let mx: f32 = ev.position.x.into();
+                    let my: f32 = ev.position.y.into();
+                    v_title_drag.update(cx, |this, _cx| {
+                        if let Some(state) = this.properties_state_mut()
+                        {
+                            state.drag_anchor =
+                                Some((mx, my, state.dialog_offset.0, state.dialog_offset.1));
+                        }
+                    });
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -169,11 +234,18 @@ impl crate::ui::components::dialogs::DialogsView {
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
-                v_save.update(cx, |this, cx| {
-                    this.save_and_close_properties_dialog(cx);
-                });
+                if is_standalone_window {
+                    let saved = v_save.update(cx, |this, cx| this.save_standalone_properties(cx));
+                    if saved {
+                        window.remove_window();
+                    }
+                } else {
+                    v_save.update(cx, |this, cx| {
+                        this.save_and_close_properties_dialog(cx);
+                    });
+                }
             })
             .child(
                 div()
@@ -196,11 +268,19 @@ impl crate::ui::components::dialogs::DialogsView {
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
-                v_cancel.update(cx, |this, cx| {
-                    this.close_dialog(cx);
-                });
+                if is_standalone_window {
+                    v_cancel.update(cx, |this, cx| {
+                        this.state.standalone_properties = None;
+                        cx.notify();
+                    });
+                    window.remove_window();
+                } else {
+                    v_cancel.update(cx, |this, cx| {
+                        this.close_dialog(cx);
+                    });
+                }
             })
             .child(
                 div()
@@ -268,9 +348,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 move |_, _, cx| {
                     cx.stop_propagation();
                     v.update(cx, |this, cx| {
-                        if let Some(crate::ui::components::dialogs::DialogType::CustomProperties {
-                            ref mut state,
-                        }) = this.state.active_dialog
+                        if let Some(state) = this.properties_state_mut()
                             && (state.focused_input.is_some() || state.show_hash_filter_menu) {
                                 state.focused_input = None;
                                 state.show_hash_filter_menu = false;
@@ -323,9 +401,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
                 view.update(cx, |this, cx| {
-                    if let Some(crate::ui::components::dialogs::DialogType::CustomProperties {
-                        ref mut state,
-                    }) = this.state.active_dialog
+                    if let Some(state) = this.properties_state_mut()
                     {
                         state.set_tab(tab);
                         cx.notify();
@@ -671,9 +747,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 let v = view.clone();
                 move |_, _, cx| {
                     v.update(cx, |this, cx| {
-                        if let Some(crate::ui::components::dialogs::DialogType::CustomProperties {
-                            ref mut state,
-                        }) = this.state.active_dialog
+                        if let Some(state) = this.properties_state_mut()
                         {
                             state.more_details_expanded = !state.more_details_expanded;
                             cx.notify();
@@ -801,9 +875,7 @@ impl crate::ui::components::dialogs::DialogsView {
             ).child(
                 Self::properties_tristate_checkbox("Unblock", unblock_checked, move |_, _, cx| {
                     v_unblock.update(cx, |this, cx| {
-                        if let Some(crate::ui::components::dialogs::DialogType::CustomProperties {
-                            ref mut state,
-                        }) = this.state.active_dialog
+                        if let Some(state) = this.properties_state_mut()
                         {
                             state.unblock_file = !state.unblock_file;
                             cx.notify();
@@ -2698,9 +2770,7 @@ impl crate::ui::components::dialogs::DialogsView {
             style,
             view,
             Rc::new(move |app| {
-                if let Some(crate::ui::components::dialogs::DialogType::CustomProperties {
-                    ref mut state,
-                }) = app.state.active_dialog
+                if let Some(state) = app.properties_state_mut()
                 {
                     Some(state.input_mut(field))
                 } else {
@@ -2708,9 +2778,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 }
             }),
             Some(Rc::new(move |app, _win, _cx| {
-                if let Some(crate::ui::components::dialogs::DialogType::CustomProperties {
-                    ref mut state,
-                }) = app.state.active_dialog
+                if let Some(state) = app.properties_state_mut()
                 {
                     state.focused_input = Some(field);
                 }

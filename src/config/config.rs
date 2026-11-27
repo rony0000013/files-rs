@@ -532,6 +532,9 @@ pub struct UserPreferences {
     /// When true, revert back to the original Windows classic Properties dialog instead of the modern redesigned Files properties panel.
     #[serde(default)]
     pub use_classic_properties_dialog: bool,
+    /// When true, open the modern Properties panel in a separate OS window instead of an in-app overlay.
+    #[serde(default)]
+    pub open_properties_in_separate_window: bool,
 }
 
 impl Default for UserPreferences {
@@ -568,14 +571,28 @@ impl Default for UserPreferences {
             reverse_tab_scroll_direction: false,
             show_button_tooltips: true,
             use_classic_properties_dialog: false,
+            open_properties_in_separate_window: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 #[allow(dead_code)]
 pub struct SidebarConfig {
     pub pinned_locations: Vec<String>,
+    /// Persisted sidebar visibility (whether sidebar is shown or hidden)
+    #[serde(default = "default_true")]
+    pub sidebar_visible: bool,
+    /// Persisted sidebar compact/collapsed state (icon-only mode)
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    /// Persisted expanded folder paths in the sidebar tree
+    #[serde(default)]
+    pub expanded_paths: Vec<String>,
+    /// Normalized paths of Windows Explorer Quick Access pins explicitly unpinned by the user
+    #[serde(default)]
+    pub unpinned_explorer_locations: Vec<String>,
     /// Persisted sidebar width in pixels (None = use default)
     #[serde(default)]
     pub sidebar_width: Option<f32>,
@@ -589,6 +606,22 @@ pub struct SidebarConfig {
     /// Persisted collapsed state of sections (SectionId -> collapsed bool)
     #[serde(default)]
     pub section_collapsed: Option<std::collections::HashMap<String, bool>>,
+}
+
+impl Default for SidebarConfig {
+    fn default() -> Self {
+        Self {
+            pinned_locations: Vec::new(),
+            sidebar_visible: true,
+            sidebar_collapsed: false,
+            expanded_paths: Vec::new(),
+            unpinned_explorer_locations: Vec::new(),
+            sidebar_width: None,
+            section_order: None,
+            hidden_sections: None,
+            section_collapsed: None,
+        }
+    }
 }
 
 fn default_sort_priority() -> String {
@@ -782,6 +815,10 @@ fn default_cache_limit() -> u32 {
     8192
 }
 
+fn default_render_backend() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(dead_code)]
@@ -800,6 +837,9 @@ pub struct ExperimentalConfig {
     #[serde(default = "default_cache_limit")]
     pub thumbnail_cache_size_limit: u32,
     pub show_flatten_options: bool,
+    /// Preferred GPU / render backend: "auto", "cpu", "igpu", "dgpu"
+    #[serde(default = "default_render_backend")]
+    pub render_backend: String,
 }
 
 impl Default for ExperimentalConfig {
@@ -815,6 +855,7 @@ impl Default for ExperimentalConfig {
             enable_thumbnail_cache: true,
             thumbnail_cache_size_limit: default_cache_limit(),
             show_flatten_options: false,
+            render_backend: default_render_backend(),
         }
     }
 }
@@ -1275,5 +1316,33 @@ mod folder_preferences_tests {
         assert!(!prefs.files_first);
         assert_eq!(prefs.view_mode, ViewMode::Grid);
         assert_eq!(prefs.sort_by, SortBy::DateModified);
+    }
+
+    #[test]
+    fn test_sidebar_and_render_backend_config_roundtrip() {
+        let mut cfg = AppConfig::default();
+        assert!(cfg.sidebar.sidebar_visible);
+        assert!(!cfg.sidebar.sidebar_collapsed);
+        assert_eq!(cfg.experimental.render_backend, "auto");
+        assert!(!cfg.preferences.open_properties_in_separate_window);
+        assert_eq!(cfg.view.sort_by, SortBy::Name);
+
+        cfg.sidebar.sidebar_visible = false;
+        cfg.sidebar.sidebar_collapsed = true;
+        cfg.sidebar.expanded_paths = vec![r"C:\Users".to_string(), r"G:\My Drive".to_string()];
+        cfg.sidebar.pinned_locations = vec![r"D:\Games".to_string(), r"D:\Projects".to_string()];
+        cfg.sidebar.unpinned_explorer_locations = vec![r"c:\users\demo\music".to_string()];
+        cfg.experimental.render_backend = "dgpu".to_string();
+        cfg.preferences.open_properties_in_separate_window = true;
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(!parsed.sidebar.sidebar_visible);
+        assert!(parsed.sidebar.sidebar_collapsed);
+        assert_eq!(parsed.sidebar.expanded_paths.len(), 2);
+        assert_eq!(parsed.sidebar.pinned_locations, vec![r"D:\Games", r"D:\Projects"]);
+        assert_eq!(parsed.sidebar.unpinned_explorer_locations, vec![r"c:\users\demo\music"]);
+        assert_eq!(parsed.experimental.render_backend, "dgpu");
+        assert!(parsed.preferences.open_properties_in_separate_window);
     }
 }

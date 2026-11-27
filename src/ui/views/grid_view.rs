@@ -891,6 +891,7 @@ impl MainViewState {
             })
             .child(
                 div()
+                    .relative()
                     .w(px(item_width))
                     .h(px(thumb_height))
                     .p(px(thumb_margin))
@@ -898,7 +899,17 @@ impl MainViewState {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(visual_el),
+                    .child(visual_el)
+                    .children(crate::ui::views::helpers::render_cloud_status_badge(
+                        item.cloud_status,
+                        (item_width * 0.19).clamp(14.0, 22.0),
+                    ).map(|b| {
+                        div()
+                            .absolute()
+                            .left(px(thumb_margin.max(4.0)))
+                            .bottom(px(thumb_margin.max(4.0)))
+                            .child(b)
+                    })),
             )
             .child(if renaming_index == Some(index) {
                 crate::ui::views::helpers::render_inline_rename_grid(

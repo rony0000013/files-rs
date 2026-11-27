@@ -1177,6 +1177,7 @@ impl ArchiveService {
                     modified: entry.modified,
                     created: entry.modified,
                     tags: Vec::new(),
+                    cloud_status: Default::default(),
                 }
             })
             .collect();

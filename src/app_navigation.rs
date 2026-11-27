@@ -18,6 +18,7 @@ type EnrichedMetadataRow = (
     Option<std::time::SystemTime>,
     bool,
     bool,
+    crate::platform::windows::cloud_filter_service::CloudSyncStatus,
 );
 
 fn apply_enriched_batch_to_view(
@@ -33,7 +34,7 @@ fn apply_enriched_batch_to_view(
     let is_tree = matches!(view.view_mode, ViewMode::Tree);
     let mut fallback_pos: Option<std::collections::HashMap<FilesPath, usize>> = None;
 
-    for (idx, p_match, size, modified, created, is_hidden, is_system) in enriched {
+    for (idx, p_match, size, modified, created, is_hidden, is_system, cloud_status) in enriched {
         if let Some(top_it) = view.tree_top_items.get_mut(idx)
             && top_it.path == p_match {
                 top_it.size = size;
@@ -41,6 +42,7 @@ fn apply_enriched_batch_to_view(
                 top_it.created = created;
                 top_it.is_hidden = is_hidden;
                 top_it.is_system = is_system;
+                top_it.cloud_status = cloud_status;
             }
         if is_tree {
             continue;
@@ -52,6 +54,7 @@ fn apply_enriched_batch_to_view(
                 item.created = created;
                 item.is_hidden = is_hidden;
                 item.is_system = is_system;
+                item.cloud_status = cloud_status;
                 continue;
             }
         let pos_map = fallback_pos.get_or_insert_with(|| {
@@ -68,6 +71,7 @@ fn apply_enriched_batch_to_view(
                 item.created = created;
                 item.is_hidden = is_hidden;
                 item.is_system = is_system;
+                item.cloud_status = cloud_status;
             }
     }
 
@@ -397,6 +401,7 @@ impl AppWindow {
                 crate::ui::views::main_view::ViewTarget::Home => {
                     self.state.main_view.target = crate::ui::views::main_view::ViewTarget::Home;
                     self.refresh_home_tags_cache(cx);
+                    self.refresh_drives_async(cx);
                 }
                 crate::ui::views::main_view::ViewTarget::RecycleBin => {
                     self.state.main_view.target =
@@ -574,6 +579,7 @@ impl AppWindow {
                                             modified: None,
                                             created: None,
                                             tags: Vec::new(),
+                                            cloud_status: Default::default(),
                                         });
                                     }
                                 }
@@ -702,6 +708,7 @@ impl AppWindow {
                         }
                         let chunk = chunk.to_vec();
                         let token_p2 = cancel_token.clone();
+                        let is_cloud_root = crate::platform::windows::cloud_filter_service::CloudFilterService::is_cloud_provider_path(&path_clone);
                         let enriched = async_cx
                             .background_executor()
                             .spawn(async move {
@@ -725,19 +732,28 @@ impl AppWindow {
                                             .map(|n| n.to_string_lossy().starts_with('.'))
                                             .unwrap_or(false);
                                         #[cfg(windows)]
-                                        let is_system = {
+                                        let (is_system, cloud_status) = {
                                             use std::os::windows::fs::MetadataExt;
                                             let attrs = meta.file_attributes();
                                             is_hidden = is_hidden
                                                 || (attrs
                                                     & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0)
                                                     != 0;
-                                            (attrs
+                                            let is_sys = (attrs
                                                 & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
-                                                != 0
+                                                != 0;
+                                            let cs = crate::platform::windows::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
+                                                attrs,
+                                                path.as_path(),
+                                                is_cloud_root,
+                                            );
+                                            (is_sys, cs)
                                         };
                                         #[cfg(not(windows))]
-                                        let is_system = false;
+                                        let (is_system, cloud_status) = (
+                                            false,
+                                            crate::platform::windows::cloud_filter_service::CloudSyncStatus::NotTracked,
+                                        );
                                         results.push((
                                             *idx,
                                             path.clone(),
@@ -746,6 +762,7 @@ impl AppWindow {
                                             created,
                                             is_hidden,
                                             is_system,
+                                            cloud_status,
                                         ));
                                     }
                                 }
