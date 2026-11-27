@@ -45,6 +45,294 @@ impl Render for PropertiesWindow {
     }
 }
 
+/// Standalone OS window root view for Peek Preview.
+pub struct PeekWindow {
+    pub parent_view: Entity<crate::app::AppWindow>,
+    pub scroll_handle: ScrollHandle,
+    _subscription: Subscription,
+}
+
+impl PeekWindow {
+    pub fn new(parent_view: Entity<crate::app::AppWindow>, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&parent_view, |_, _, cx| cx.notify());
+        Self {
+            parent_view,
+            scroll_handle: ScrollHandle::new(),
+            _subscription: sub,
+        }
+    }
+}
+
+impl Render for PeekWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let parent = self.parent_view.clone();
+        let (title, is_dir, preview_el) = {
+            let app = parent.read(cx);
+            let main_state = &app.state.main_view;
+            let active_state = app.state.pane_view(app.state.active_pane_focus());
+            if let Some(item) = active_state
+                .selected_indices
+                .iter()
+                .next()
+                .and_then(|&idx| active_state.items.get(idx))
+            {
+                let is_d = matches!(item.file_type, crate::storage::storage::FileType::Directory);
+                let el = crate::ui::views::main_view::MainView::render_preview_content(
+                    main_state,
+                    item,
+                    parent.clone(),
+                );
+                (item.name.clone(), is_d, Some(el))
+            } else {
+                ("Peek Preview".to_string(), false, None)
+            }
+        };
+
+        let is_maximized = window.is_maximized();
+        let v_prev = parent.clone();
+        let v_next = parent.clone();
+        let v_open = parent.clone();
+
+        let titlebar = div()
+            .w_full()
+            .h(px(42.0))
+            .px(px(14.0))
+            .bg(rgb(0x25272E))
+            .border_b(px(1.0))
+            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .cursor_grab()
+            .on_mouse_down(MouseButton::Left, move |ev, window, _cx| {
+                if ev.click_count == 2 {
+                    window.zoom_window();
+                    return;
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    use raw_window_handle::HasWindowHandle;
+                    use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+                    use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        GetCursorPos, PostMessageW, HTCAPTION, SC_MOVE, WM_SYSCOMMAND,
+                    };
+                    if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
+                        && let raw_window_handle::RawWindowHandle::Win32(win32) =
+                            raw_handle.as_raw()
+                    {
+                        let hwnd = HWND(win32.hwnd.get() as *mut _);
+                        unsafe {
+                            let _ = ReleaseCapture();
+                            let mut pt = POINT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            let lparam = (((pt.y as usize) & 0xFFFF) << 16)
+                                | ((pt.x as usize) & 0xFFFF);
+                            let _ = PostMessageW(
+                                Some(hwnd),
+                                WM_SYSCOMMAND,
+                                WPARAM((SC_MOVE | HTCAPTION) as usize),
+                                LPARAM(lparam as isize),
+                            );
+                        }
+                    }
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(if is_dir {
+                                rgb(0xFCCB45)
+                            } else {
+                                rgb(0x60CDFF)
+                            })
+                            .child(if is_dir { "\u{E8B7}" } else { "\u{E8A5}" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .bg(rgba(0xFFFFFF0Eu32))
+                            .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                v_prev.update(cx, |this, cx| this.peek_navigate_prev(cx));
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child("\u{E70E}"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .bg(rgba(0xFFFFFF0Eu32))
+                            .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                v_next.update(cx, |this, cx| this.peek_navigate_next(cx));
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child("\u{E70D}"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .bg(rgba(UiConstants::ACCENT_RGBA))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgb(0xFFFFFF))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                v_open.update(cx, |this, cx| {
+                                    let focus = this.state.active_pane_focus();
+                                    let active = this.state.pane_view(focus);
+                                    if let Some(item) = active
+                                        .selected_indices
+                                        .iter()
+                                        .next()
+                                        .and_then(|&i| active.items.get(i))
+                                        .cloned()
+                                    {
+                                        if matches!(
+                                            item.file_type,
+                                            crate::storage::storage::FileType::Directory
+                                        ) {
+                                            this.navigate(item.path, cx);
+                                        } else {
+                                            crate::storage::preview_service::open_file_cross_platform(
+                                                item.path.as_path(),
+                                            );
+                                        }
+                                    }
+                                });
+                            })
+                            .child(if is_dir { "Open Folder" } else { "Open" }),
+                    )
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .bg(rgba(0xFFFFFF0Eu32))
+                            .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(MouseButton::Left, move |_, window, _cx| {
+                                window.zoom_window();
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child(if is_maximized { "\u{E923}" } else { "\u{E922}" }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(5.0))
+                            .hover(|s| s.bg(rgb(0xC42B1C)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(MouseButton::Left, move |_, window, _cx| {
+                                window.remove_window();
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child("\u{E8BB}"),
+                            ),
+                    ),
+            );
+
+        div()
+            .w_full()
+            .h_full()
+            .bg(rgb(0x1E2026))
+            .border(px(1.0))
+            .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(titlebar)
+            .child(
+                div()
+                    .id("peek-external-body-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .p(px(18.0))
+                    .flex()
+                    .flex_col()
+                    .children(preview_el),
+            )
+    }
+}
+
 impl crate::ui::components::dialogs::DialogsView {
     /// Redesigned modern Properties panel matching `Files-community` (`MainPropertiesPage.xaml`)
     /// while preserving all options from the standard Windows Properties dialog and supporting

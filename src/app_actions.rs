@@ -841,71 +841,76 @@ impl AppWindow {
         self.state.video_player = None;
         self.state.main_view.office_preview.hide();
 
-        // If `path` is a directory, always load rich folder contents preview!
-        if path.as_path().is_dir() {
-            self.load_folder_preview(path, cx);
+        // Determine directory status and cached file size from already-loaded pane items (zero UI-thread I/O).
+        let active_focus = self.state.active_pane_focus();
+        let matched_item = self
+            .state
+            .pane_view(active_focus)
+            .items
+            .iter()
+            .chain(self.state.main_view.items.iter())
+            .find(|i| i.path == path);
+        let is_known_dir = matched_item
+            .map(|i| matches!(i.file_type, crate::storage::storage::FileType::Directory))
+            .unwrap_or(false);
+        let cached_item_size = matched_item.map(|i| i.size).unwrap_or(0);
+
+        // If `path` is a virtual entry inside an archive, handle folder vs single-file preview
+        if let Some((arch_path, inner_rel)) =
+            crate::storage::archive_service::ArchiveService::split_archive_path(path.as_path())
+            && !inner_rel.is_empty()
+        {
+            if is_known_dir {
+                self.state.main_view.preview_content = PreviewContent::None;
+                self.state.main_view.preview_text =
+                    Some(format!("Folder inside archive: {}", inner_rel));
+                cx.notify();
+                return;
+            }
+            self.state.main_view.preview_request_id =
+                self.state.main_view.preview_request_id.wrapping_add(1);
+            let req_id = self.state.main_view.preview_request_id;
+            self.state.main_view.preview_text =
+                Some("Extracting entry for preview...".to_string());
+            let weak = cx.weak_entity();
+            let mut async_cx = cx.to_async();
+            let bg = cx.background_executor().spawn(async move {
+                crate::storage::archive_service::ArchiveService::extract_single_entry_to_temp(
+                    &arch_path,
+                    &inner_rel,
+                    32 * 1024 * 1024,
+                    None,
+                )
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    let res = bg.await;
+                    let _ = weak.update(&mut async_cx, |this, cx| {
+                        if this.state.main_view.preview_request_id != req_id {
+                            return;
+                        }
+                        match res {
+                            Ok(temp_path) => {
+                                this.load_preview_content(FilesPath::new(temp_path), cx);
+                            }
+                            Err(e) => {
+                                this.state.main_view.preview_content = PreviewContent::None;
+                                this.state.main_view.preview_text =
+                                    Some(format!("Cannot preview entry: {}", e));
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
             return;
         }
 
-        // If `path` is a virtual entry inside an archive, handle folder vs single-file preview
-        if !path.as_path().exists()
-            && let Some((arch_path, inner_rel)) =
-                crate::storage::archive_service::ArchiveService::split_archive_path(path.as_path())
-                && !inner_rel.is_empty() {
-                    let is_virtual_dir = self
-                        .state
-                        .main_view
-                        .items
-                        .iter()
-                        .find(|i| i.path == path)
-                        .map(|i| matches!(i.file_type, crate::storage::storage::FileType::Directory))
-                        .unwrap_or(false);
-                    if is_virtual_dir {
-                        self.state.main_view.preview_content = PreviewContent::None;
-                        self.state.main_view.preview_text =
-                            Some(format!("Folder inside archive: {}", inner_rel));
-                        cx.notify();
-                        return;
-                    }
-                    self.state.main_view.preview_request_id =
-                        self.state.main_view.preview_request_id.wrapping_add(1);
-                    let req_id = self.state.main_view.preview_request_id;
-                    self.state.main_view.preview_text =
-                        Some("Extracting entry for preview...".to_string());
-                    let weak = cx.weak_entity();
-                    let mut async_cx = cx.to_async();
-                    let bg = cx.background_executor().spawn(async move {
-                        crate::storage::archive_service::ArchiveService::extract_single_entry_to_temp(
-                            &arch_path,
-                            &inner_rel,
-                            32 * 1024 * 1024,
-                            None,
-                        )
-                    });
-                    cx.foreground_executor()
-                        .spawn(async move {
-                            let res = bg.await;
-                            let _ = weak.update(&mut async_cx, |this, cx| {
-                                if this.state.main_view.preview_request_id != req_id {
-                                    return;
-                                }
-                                match res {
-                                    Ok(temp_path) => {
-                                        this.load_preview_content(FilesPath::new(temp_path), cx);
-                                    }
-                                    Err(e) => {
-                                        this.state.main_view.preview_content =
-                                            PreviewContent::None;
-                                        this.state.main_view.preview_text =
-                                            Some(format!("Cannot preview entry: {}", e));
-                                        cx.notify();
-                                    }
-                                }
-                            });
-                        })
-                        .detach();
-                    return;
-                }
+        // If `path` is a known directory, load rich folder contents preview!
+        if is_known_dir {
+            self.load_folder_preview(path, cx);
+            return;
+        }
 
         self.state.main_view.preview_request_id =
             self.state.main_view.preview_request_id.wrapping_add(1);
@@ -918,8 +923,17 @@ impl AppWindow {
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
 
-        // Combine extension + magic-byte sniffing (`infer` + `mime_guess`) for widest compatibility
-        let (mime_type, ext) = preview_service::detect_mime_and_extension(&path);
+        // Pure string extension + MIME lookup (zero disk I/O on the UI thread).
+        let ext = path
+            .as_path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime_type = mime_guess::from_path(path.as_path())
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string();
         self.state.main_view.details_cache.mime_type = Some(mime_type);
 
         // Check special extensionless / filename-keyed files first (Dockerfile, Makefile, CMakeLists.txt, .gitignore, etc.)
@@ -1061,7 +1075,9 @@ impl AppWindow {
             | "cmake" | "gradle" | "glsl" | "hlsl" | "wgsl" | "css" | "scss" | "sass" | "less"
             | "json" | "jsonc" | "json5" | "jsonl" | "ndjson" | "xml" | "plist" | "xaml"
             | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "config" | "env"
-            | "properties" | "gitignore" | "gitattributes" | "editorconfig" | "npmrc" | "lock" => {
+            | "properties" | "gitignore" | "gitattributes" | "editorconfig" | "npmrc" | "lock"
+            | "tex" | "bib" | "nix" | "tf" | "hcl" | "prisma" | "sol" | "asm" | "s" | "diff"
+            | "patch" | "reg" | "inf" | "desktop" | "service" | "dockerfile" | "ipynb" => {
                 let lang = match ext.as_str() {
                     "rs" => "rust",
                     "py" | "pyw" | "pyi" => "python",
@@ -1279,7 +1295,10 @@ impl AppWindow {
                 let this_weak = cx.weak_entity();
                 let path_clone = path.clone();
                 let bg = cx.background_executor().spawn(async move {
-                    preview_service::extract_sqlite_preview(&path_clone)
+                    match preview_service::extract_sqlite_preview(&path_clone) {
+                        Ok((tables, page_size)) => Ok(Ok((tables, page_size))),
+                        Err(_) => preview_service::extract_binary_hex_preview(&path_clone).map(Err),
+                    }
                 });
                 cx.foreground_executor()
                     .spawn(async move {
@@ -1289,20 +1308,22 @@ impl AppWindow {
                                 if this.state.main_view.preview_request_id != req_id {
                                     return;
                                 }
-                                if let Ok((tables, page_size)) = res {
-                                    this.state.main_view.preview_text =
-                                        Some(format!("{} tables", tables.len()));
-                                    this.state.main_view.preview_content =
-                                        PreviewContent::Database { tables, page_size };
-                                } else if let Ok((desc, arch, hex_lines)) =
-                                    preview_service::extract_binary_hex_preview(&path)
-                                {
-                                    this.state.main_view.preview_content =
-                                        PreviewContent::BinaryHex {
-                                            format_description: desc,
-                                            arch,
-                                            hex_lines,
-                                        };
+                                match res {
+                                    Ok(Ok((tables, page_size))) => {
+                                        this.state.main_view.preview_text =
+                                            Some(format!("{} tables", tables.len()));
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::Database { tables, page_size };
+                                    }
+                                    Ok(Err((desc, arch, hex_lines))) => {
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::BinaryHex {
+                                                format_description: desc,
+                                                arch,
+                                                hex_lines,
+                                            };
+                                    }
+                                    Err(_) => {}
                                 }
                                 cx.notify();
                             })
@@ -1318,19 +1339,16 @@ impl AppWindow {
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "Font".to_string());
-                let file_size = std::fs::metadata(path.as_path())
-                    .map(|m| m.len())
-                    .unwrap_or(0);
                 self.state.main_view.preview_content = PreviewContent::Font {
                     family_name,
                     format: ext.to_uppercase(),
-                    file_size,
+                    file_size: cached_item_size,
                 };
                 self.state.main_view.preview_text = None;
                 cx.notify();
             }
 
-            // PDF files - render visual PDF page image in background (no raw text dump)
+            // PDF files - render visual PDF page images in background (no raw text dump)
             "pdf" => {
                 self.state.main_view.preview_text = None;
                 let mut init_pdf = crate::ui::views::main_view::PdfPreviewInfo::default();
@@ -1344,14 +1362,13 @@ impl AppWindow {
                 let path_clone = path.clone();
                 let bg = cx.background_executor().spawn(async move {
                     let mut info = preview_service::extract_pdf_metadata(&path_clone)?;
-                    // Rasterize the first pages so the pane shows real page
-                    // images instead of raw extracted text.
+                    // Rasterize pages in vertical stack order on background thread.
                     #[cfg(windows)]
                     {
                         let cache_dir = crate::app_state::icons_cache_dir();
                         let key = crate::app_state::disk_cache_key(&path_clone);
                         if let Ok(pages) =
-                            preview_service::render_pdf_pages(&path_clone, &cache_dir, &key, 10, 640)
+                            preview_service::render_pdf_pages(&path_clone, &cache_dir, &key, 20, 720)
                         {
                             info.pages = pages;
                         }
@@ -1418,13 +1435,13 @@ impl AppWindow {
             }
 
             // Exotic/proprietary rasters: OS shell thumbnail -> PNG cache
-            "avif" | "tga" | "dds" | "raw" | "cr2" | "nef" | "arw" | "psd" | "ai" | "eps" => {
+            "avif" | "jxl" | "tga" | "dds" | "raw" | "cr2" | "nef" | "arw" | "psd" | "ai" | "eps" => {
                 self.load_rasterized_image_preview(path, req_id, "shell", cx);
             }
 
             // Raster & Camera Image files -> Bounded <=1024px VRAM-safe preview + EXIF & header metadata
-            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "ico" | "tiff" | "tif" | "pnm"
-            | "pbm" | "pgm" | "ppm" | "hdr" => {
+            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "ico" | "cur" | "tiff" | "tif"
+            | "pnm" | "pbm" | "pgm" | "ppm" | "hdr" => {
                 let mut init_img = ImagePreviewInfo::default();
                 init_img.display_path = self
                     .state
@@ -5759,9 +5776,27 @@ impl AppWindow {
     pub fn close_peek_modal(&mut self, cx: &mut Context<Self>) {
         if self.state.main_view.show_peek_modal {
             self.state.main_view.show_peek_modal = false;
+            self.state.main_view.peek_fullscreen = false;
             self.state.main_view.video_playing = false;
             cx.notify();
         }
+    }
+
+    pub fn open_peek_external_window(&mut self, cx: &mut Context<Self>) {
+        self.state.main_view.show_peek_modal = false;
+        self.state.main_view.peek_fullscreen = false;
+        let parent_view = cx.entity();
+        let bounds = Bounds::centered(None, size(px(1060.0), px(740.0)), cx);
+        let opts = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            window_background: WindowBackgroundAppearance::Opaque,
+            ..Default::default()
+        };
+        let _ = cx.open_window(opts, move |_win, cx| {
+            cx.new(|cx| crate::ui::components::dialogs_panels::PeekWindow::new(parent_view, cx))
+        });
+        cx.notify();
     }
 
     pub fn peek_navigate_prev(&mut self, cx: &mut Context<Self>) {
@@ -6120,6 +6155,99 @@ impl AppWindow {
         }
         #[cfg(not(windows))]
         let _ = cx;
+    }
+
+    pub fn start_wsl_distro(&mut self, name: String, navigate_after: bool, cx: &mut Context<Self>) {
+        let key = name.to_ascii_lowercase();
+        if !self.state.sidebar.wsl_busy.insert(key.clone()) {
+            return;
+        }
+        if navigate_after {
+            self.push_toast(
+                format!("Starting WSL distro '{}'...", name),
+                crate::ui::components::status_center::ToastSeverity::Info,
+                cx,
+            );
+        } else {
+            cx.notify();
+        }
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let name_bg = name.clone();
+        let bg = cx.background_executor().spawn(async move {
+            crate::platform::windows::wsl_service::start_wsl_distro(&name_bg)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.state.sidebar.wsl_busy.remove(&key);
+                    match res {
+                        Ok(()) => {
+                            this.state.sidebar.wsl_running.insert(key);
+                            if navigate_after {
+                                let root = crate::ui::components::sidebar_state::wsl_distro_root(&name);
+                                this.navigate(root, cx);
+                            } else {
+                                this.push_toast(
+                                    format!("Started WSL distro '{}'", name),
+                                    crate::ui::components::status_center::ToastSeverity::Success,
+                                    cx,
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            this.push_toast(
+                                e.to_string(),
+                                crate::ui::components::status_center::ToastSeverity::Error,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    pub fn stop_wsl_distro(&mut self, name: String, cx: &mut Context<Self>) {
+        let key = name.to_ascii_lowercase();
+        if !self.state.sidebar.wsl_busy.insert(key.clone()) {
+            return;
+        }
+        cx.notify();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let name_bg = name.clone();
+        let bg = cx.background_executor().spawn(async move {
+            crate::platform::windows::wsl_service::stop_wsl_distro(&name_bg)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.state.sidebar.wsl_busy.remove(&key);
+                    match res {
+                        Ok(()) => {
+                            this.state.sidebar.wsl_running.remove(&key);
+                            this.push_toast(
+                                format!("Stopped WSL distro '{}'", name),
+                                crate::ui::components::status_center::ToastSeverity::Info,
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            this.push_toast(
+                                e.to_string(),
+                                crate::ui::components::status_center::ToastSeverity::Error,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
     }
 
     /// Synchronize all sidebar visibility, collapsed, width, section order/collapse,

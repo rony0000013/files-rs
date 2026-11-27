@@ -3040,6 +3040,19 @@ impl AppWindow {
         self.state.main_view.zoom_level = zoom;
         if sec_path.is_some() {
             self.state.main_view.pane_type = crate::ui::views::main_view::PaneType::Dual;
+            self.state.navigation.update(cx, |nav, _cx| {
+                if nav.pane_layout == PaneLayout::Single {
+                    nav.pane_layout = PaneLayout::DualHorizontal;
+                }
+            });
+        } else {
+            self.state.main_view.pane_type = crate::ui::views::main_view::PaneType::Single;
+            self.state.main_view.active_pane = crate::core::navigation_manager::PaneFocus::Primary;
+            self.state.secondary_view.active_pane = crate::core::navigation_manager::PaneFocus::Primary;
+            self.state.navigation.update(cx, |nav, _cx| {
+                nav.pane_layout = PaneLayout::Single;
+                nav.active_pane = crate::core::navigation_manager::PaneFocus::Primary;
+            });
         }
         match tab_target {
             crate::ui::views::types::ViewTarget::Settings => {
@@ -3415,6 +3428,9 @@ impl AppWindow {
             self.sync_secondary_pane_on_split(cx);
             self.focus_pane(crate::core::navigation_manager::PaneFocus::Secondary, cx);
         } else {
+            self.state.navigation.update(cx, |nav, _cx| {
+                nav.tabs.active_tab_mut().secondary_pane_path = None;
+            });
             self.focus_pane(crate::core::navigation_manager::PaneFocus::Primary, cx);
         }
         self.save_session(cx);
@@ -3459,6 +3475,7 @@ impl AppWindow {
         let files = total - folders;
         self.state.status_bar.sync(total, folders, files);
         self.sync_pane_selection_model(effective, cx);
+        self.sync_side_pane_for_active_pane(cx);
 
         let git_path = pane_path.clone();
         let weak = cx.weak_entity();
@@ -3482,6 +3499,78 @@ impl AppWindow {
 
         self.save_session(cx);
         cx.notify();
+    }
+
+    /// Synchronize the shared right-hand Details / Preview pane with the currently focused pane's selection.
+    pub(crate) fn sync_side_pane_for_active_pane(&mut self, cx: &mut Context<Self>) {
+        let pane_focus = self.state.active_pane_focus();
+        let single_item = {
+            let view = self.state.pane_view(pane_focus);
+            if view.selected_indices.len() == 1 {
+                view.selected_indices
+                    .iter()
+                    .next()
+                    .and_then(|&idx| view.items.get(idx))
+                    .map(|item| {
+                        (
+                            item.path.clone(),
+                            matches!(item.file_type, FileType::File),
+                        )
+                    })
+            } else {
+                None
+            }
+        };
+
+        let preview_visible = !matches!(
+            self.state.main_view.side_pane,
+            crate::ui::views::main_view::SidePaneMode::None
+        ) || self.state.main_view.show_peek_modal;
+
+        if let Some((item_path, is_file)) = single_item {
+            if preview_visible {
+                if is_file {
+                    self.load_preview_content(item_path.clone(), cx);
+                } else {
+                    self.state.main_view.preview_text =
+                        Some("Loading folder contents...".to_string());
+                    self.load_folder_preview(item_path.clone(), cx);
+                }
+                self.update_details_cache_from_path(&item_path, cx);
+            }
+        } else {
+            self.state.main_view.preview_text = None;
+            self.state.main_view.preview_content =
+                crate::ui::views::main_view::PreviewContent::default();
+            self.state.main_view.details_cache = DetailsPaneCache::default();
+            if preview_visible {
+                let dir_path = self.state.pane_view(pane_focus).primary_path.clone();
+                let is_real_dir = !dir_path.as_path().as_os_str().is_empty()
+                    && crate::storage::folder_size::peek_cached_size(dir_path.as_path()).is_none()
+                    && !matches!(
+                        self.state.pane_view(pane_focus).target,
+                        crate::ui::views::types::ViewTarget::Home
+                            | crate::ui::views::types::ViewTarget::Settings
+                            | crate::ui::views::types::ViewTarget::RecycleBin
+                    );
+                if is_real_dir {
+                    let weak = cx.weak_entity();
+                    let mut async_cx = cx.to_async();
+                    let bg = cx.background_executor().spawn(async move {
+                        let _ = crate::storage::folder_size::FolderSizeService::calculate_size(
+                            &dir_path,
+                        )
+                        .await;
+                    });
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            bg.await;
+                            let _ = weak.update(&mut async_cx, |_this, cx| cx.notify());
+                        })
+                        .detach();
+                }
+            }
+        }
     }
 
     /// Switch focus between Primary and Secondary panes (Tab / F6).
@@ -5046,7 +5135,13 @@ impl AppWindow {
                                     .base_handle
                                     .set_offset(gpui::point(px(0.0), px(next_off)));
                                 if is_lasso {
-                                    pv.lasso_update_at_window_pos(gpui::point(wx, wy), pane_w)
+                                    let eff_w = pv
+                                        .lasso_state
+                                        .as_ref()
+                                        .map(|l| l.pane_width)
+                                        .filter(|&w| w > 50.0)
+                                        .unwrap_or(pane_w);
+                                    pv.lasso_update_at_window_pos(gpui::point(wx, wy), eff_w)
                                 } else {
                                     false
                                 }

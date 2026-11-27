@@ -1563,7 +1563,11 @@ impl Render for AppWindow {
             }
 
         if let Some(peek_modal) =
-            MainView::render_peek_modal(&state.main_view, cx.entity())
+            MainView::render_peek_modal(
+                &state.main_view,
+                state.pane_view(state.active_pane_focus()),
+                cx.entity(),
+            )
         {
             base = base.child(peek_modal);
         }

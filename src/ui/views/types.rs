@@ -140,6 +140,8 @@ pub struct LassoState {
     pub additive: bool,
     /// Snapshot of selected_indices at the start of an additive lasso
     pub initial_selection: HashSet<usize>,
+    /// Width of the pane when the lasso started/updated (used by edge auto-scroll)
+    pub pane_width: f32,
 }
 
 /// Minimum delta in pixels to consider a mouse movement as a drag (not a click)
@@ -1111,6 +1113,9 @@ pub struct MainViewState {
     /// Whether the Spacebar Peek Preview Modal is currently open
     #[serde(skip)]
     pub show_peek_modal: bool,
+    /// Whether the Spacebar Peek Preview Modal is expanded to full window
+    #[serde(skip)]
+    pub peek_fullscreen: bool,
     /// Monotonic generation ID for cancelling stale background preview loads
     #[serde(skip)]
     pub preview_request_id: u64,

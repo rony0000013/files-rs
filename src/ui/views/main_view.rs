@@ -96,6 +96,7 @@ impl MainViewState {
             peek_scroll_handle: ScrollHandle::new(),
             peek_bouncy_scroll: BouncyScrollState::new(),
             show_peek_modal: false,
+            peek_fullscreen: false,
             preview_request_id: 0,
             preview_highlighted_lines: std::sync::Arc::new(Vec::new()),
             cached_drives: crate::platform::windows::drive_service::enumerate_drives(),
@@ -660,9 +661,16 @@ impl MainView {
                     })),
             )
             .children(if show_side_pane {
+                let active_pane_state = if state.pane_type == PaneType::Dual
+                    && state.active_pane == crate::core::navigation_manager::PaneFocus::Secondary
+                {
+                    secondary_state
+                } else {
+                    state
+                };
                 vec![
                     Self::render_side_pane_splitter(state, view.clone()).into_any_element(),
-                    Self::render_side_pane(state, v3).into_any_element(),
+                    Self::render_side_pane(state, active_pane_state, v3).into_any_element(),
                 ]
             } else {
                 vec![]
@@ -1074,17 +1082,18 @@ impl MainView {
 
     fn render_side_pane(
         state: &MainViewState,
+        active_state: &MainViewState,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let mode = &state.side_pane;
         let is_preview_tab = matches!(mode, SidePaneMode::Preview);
         let is_details_tab = !is_preview_tab;
-        let sel_count = state.selected_indices.len();
-        let selected_item = state
+        let sel_count = active_state.selected_indices.len();
+        let selected_item = active_state
             .selected_indices
             .iter()
             .next()
-            .and_then(|&i| state.items.get(i));
+            .and_then(|&i| active_state.items.get(i));
         let target_w = state.side_pane_width.unwrap_or(300.0);
         let pane_w = state.side_pane_anim_width.max(1.0);
 
@@ -1220,9 +1229,10 @@ impl MainView {
             );
 
         let body_element: AnyElement = if sel_count == 0 {
-            Self::render_empty_selection_details(state, view.clone()).into_any_element()
+            Self::render_empty_selection_details(active_state, &state.cached_drives, view.clone())
+                .into_any_element()
         } else if sel_count > 1 {
-            Self::render_multi_selection_details(state, view.clone()).into_any_element()
+            Self::render_multi_selection_details(active_state, view.clone()).into_any_element()
         } else if let Some(item) = selected_item {
             if is_preview_tab {
                 Self::render_preview_content(state, item, view.clone()).into_any_element()
@@ -1230,7 +1240,8 @@ impl MainView {
                 Self::render_details_pane(state, item, view.clone()).into_any_element()
             }
         } else {
-            Self::render_empty_selection_details(state, view.clone()).into_any_element()
+            Self::render_empty_selection_details(active_state, &state.cached_drives, view.clone())
+                .into_any_element()
         };
 
         div()

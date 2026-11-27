@@ -113,6 +113,7 @@ impl MainViewState {
             pane_origin: gpui::point(0.0, 0.0),
             additive: false,
             initial_selection: HashSet::new(),
+            pane_width: 0.0,
         });
     }
 
@@ -140,6 +141,7 @@ impl MainViewState {
             pane_origin,
             additive,
             initial_selection,
+            pane_width: 0.0,
         });
     }
 
@@ -153,15 +155,20 @@ impl MainViewState {
     /// Update the current lasso selection from a window-space mouse position
     /// and immediately recompute `selected_indices` for live rubber-band highlighting.
     pub fn lasso_update_at_window_pos(&mut self, window_pos: Point<f32>, pane_w: f32) -> bool {
-        let Some((rect, additive, initial)) = self.lasso_state.as_mut().map(|lasso| {
+        let Some((rect, additive, initial, effective_pane_w)) = self.lasso_state.as_mut().map(|lasso| {
             lasso.current = point(
                 (window_pos.x - lasso.pane_origin.x).max(0.0),
                 (window_pos.y - lasso.pane_origin.y).max(0.0),
             );
+            if pane_w > 50.0 {
+                lasso.pane_width = pane_w;
+            }
+            let eff_w = if pane_w > 50.0 { pane_w } else { lasso.pane_width };
             (
                 lasso.rect(),
                 lasso.additive,
                 lasso.initial_selection.clone(),
+                eff_w,
             )
         }) else {
             return false;
@@ -186,7 +193,7 @@ impl MainViewState {
             point(rect.1.x, rect.1.y + scroll_y),
         );
 
-        self.apply_rect_selection_for_view(content_rect, pane_w, additive, &initial)
+        self.apply_rect_selection_for_view(content_rect, effective_pane_w, additive, &initial)
     }
 
     /// Compute intersecting items for the current `view_mode` given a rectangle

@@ -109,7 +109,7 @@ pub enum SidebarItemId {
     RecycleBin,
 }
 
-fn wsl_distro_root(name: &str) -> FilesPath {
+pub fn wsl_distro_root(name: &str) -> FilesPath {
     let localhost = format!(r"\\wsl.localhost\{}", name);
     if std::path::Path::new(&localhost).exists() {
         FilesPath::new(localhost)
@@ -305,6 +305,10 @@ pub struct SidebarState {
     pub tree_loading: std::collections::HashSet<FilesPath>,
     pub shell_icons: std::collections::HashMap<FilesPath, std::path::PathBuf>,
     pub drive_meta_by_root: std::collections::HashMap<FilesPath, SidebarDriveMeta>,
+    /// Lowercased names of currently running WSL distros
+    pub wsl_running: std::collections::HashSet<String>,
+    /// Lowercased names of WSL distros currently starting or stopping
+    pub wsl_busy: std::collections::HashSet<String>,
 }
 
 impl SidebarState {
@@ -318,6 +322,7 @@ impl SidebarState {
     pub fn reload(&mut self, config: &AppConfig) {
         self.sections = build_all_sections_with_config(config);
         self.drive_meta_by_root = build_drives_meta();
+        self.wsl_running = crate::platform::windows::wsl_service::query_running_wsl_distros();
 
         let restored_width = config
             .sidebar
@@ -399,6 +404,16 @@ impl SidebarState {
         // Update display order to match current section order
         self.section_display_order = self.sections.iter().map(|s| s.id).collect();
         self.apply_section_item_orders(&config.sidebar.section_item_order);
+    }
+
+    #[inline]
+    pub fn is_wsl_distro_running(&self, name: &str) -> bool {
+        self.wsl_running.contains(&name.to_ascii_lowercase())
+    }
+
+    #[inline]
+    pub fn is_wsl_distro_busy(&self, name: &str) -> bool {
+        self.wsl_busy.contains(&name.to_ascii_lowercase())
     }
 
     pub fn item_order_key(item: &SidebarItem) -> String {

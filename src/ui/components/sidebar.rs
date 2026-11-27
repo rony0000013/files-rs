@@ -1109,12 +1109,126 @@ impl SidebarView {
         chev.into_any_element()
     }
 
+    /// Map a WSL distro name to its bundled icon path under `assets/icons/`.
+    pub fn wsl_distro_icon_relpath(name: &str) -> &'static str {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("ubuntu") {
+            "wsl/ubuntu.png"
+        } else if lower.contains("debian") {
+            "wsl/debian.png"
+        } else if lower.contains("kali") {
+            "wsl/kali.png"
+        } else if lower.contains("alpine") {
+            "wsl/alpine.png"
+        } else if lower.contains("suse") || lower.contains("sles") {
+            "wsl/opensuse.png"
+        } else if lower.contains("fedora") {
+            "wsl/fedora.svg"
+        } else if lower.contains("arch") {
+            "wsl/arch.svg"
+        } else if lower.contains("manjaro") {
+            "wsl/manjaro.svg"
+        } else if lower.contains("mint") {
+            "wsl/mint.svg"
+        } else if lower.contains("nix") {
+            "wsl/nixos.svg"
+        } else if lower.contains("centos") {
+            "wsl/centos.svg"
+        } else if lower.contains("alma") {
+            "wsl/almalinux.svg"
+        } else if lower.contains("rocky") {
+            "wsl/rocky.svg"
+        } else if lower.contains("oracle") {
+            "wsl/oracle.svg"
+        } else if lower.contains("gentoo") {
+            "wsl/gentoo.svg"
+        } else if lower.contains("void") {
+            "wsl/void.svg"
+        } else if lower.contains("pengwin") {
+            "wsl/pengwin.svg"
+        } else {
+            "wsl/generic.png"
+        }
+    }
+
+    /// Resolve (and if needed rasterize / grayscale) a WSL distro icon to a PNG path for `gpui::img`.
+    fn wsl_distro_icon_png(name: &str, running: bool) -> Option<std::path::PathBuf> {
+        let rel = Self::wsl_distro_icon_relpath(name);
+        let src = bundled_icon_path(rel)?;
+        let is_svg = src.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        if !is_svg && running {
+            return Some(src);
+        }
+        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("wsl");
+        let suffix = if running { "color" } else { "bw" };
+        let out_path = crate::app_state::icons_cache_dir().join(format!("wsl_{}_{}.png", stem, suffix));
+        if out_path.is_file() {
+            return Some(out_path);
+        }
+        if is_svg {
+            let svg_bytes = std::fs::read(&src).ok()?;
+            let tree = resvg::usvg::Tree::from_data(&svg_bytes, &resvg::usvg::Options::default()).ok()?;
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(32, 32)?;
+            let sz = tree.size();
+            let sx = 32.0 / sz.width().max(1.0);
+            let sy = 32.0 / sz.height().max(1.0);
+            resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+            let mut rgba = pixmap.take();
+            if !running {
+                for px_bytes in rgba.as_chunks_mut::<4>().0 {
+                    let luma = ((px_bytes[0] as u32 * 299 + px_bytes[1] as u32 * 587 + px_bytes[2] as u32 * 114) / 1000) as u8;
+                    px_bytes[0] = luma;
+                    px_bytes[1] = luma;
+                    px_bytes[2] = luma;
+                }
+            }
+            if let Some(buf) = image::RgbaImage::from_raw(32, 32, rgba) {
+                let _ = buf.save(&out_path);
+                if out_path.is_file() {
+                    return Some(out_path);
+                }
+            }
+            return None;
+        }
+        // PNG -> grayscale
+        if let Ok(dyn_img) = image::open(&src) {
+            let gray = dyn_img.grayscale();
+            if gray.save(&out_path).is_ok() && out_path.is_file() {
+                return Some(out_path);
+            }
+        }
+        Some(src)
+    }
+
     fn render_item_icon(
         item: &SidebarItem,
         exp_path: Option<&FilesPath>,
         is_active: bool,
         state: &SidebarState,
     ) -> AnyElement {
+        if let SidebarItemId::WslDistro(ref distro_name) = item.id {
+            let running = state.is_wsl_distro_running(distro_name);
+            if let Some(png_path) = Self::wsl_distro_icon_png(distro_name, running) {
+                return gpui::img(png_path)
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .object_fit(gpui::ObjectFit::Contain)
+                    .opacity(if running { 1.0 } else { 0.72 })
+                    .into_any_element();
+            }
+            return div()
+                .text_size(px(16.0))
+                .font_family(UiConstants::FONT_ICONS)
+                .text_color(if !running {
+                    rgb(0x8A8A8A)
+                } else if is_active {
+                    rgb(UiConstants::ACCENT_COLOR_RGB)
+                } else {
+                    rgb(Self::item_icon_color(item))
+                })
+                .child(item.icon.clone())
+                .into_any_element();
+        }
         if let Some(png_path) = exp_path.and_then(|p| state.shell_icons.get(p)) {
             return gpui::img(png_path.clone())
                 .w(px(16.0))
@@ -1389,6 +1503,87 @@ impl SidebarView {
         let is_draggable = true;
         let is_dragging_this = state.drag_item == Some((section.id, idx));
 
+        let is_wsl_stopped = matches!(&item_id, SidebarItemId::WslDistro(n) if !state.is_wsl_distro_running(n));
+        let wsl_action_btn: Option<AnyElement> = if !reorder_mode {
+            if let SidebarItemId::WslDistro(ref distro_name) = item_id {
+                let d_name = distro_name.clone();
+                let running = state.is_wsl_distro_running(&d_name);
+                let busy = state.is_wsl_distro_busy(&d_name);
+                let v_wsl = view.clone();
+                if busy {
+                    Some(
+                        div()
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                            .child("\u{E895}")
+                            .into_any_element(),
+                    )
+                } else if running {
+                    Some(
+                        div()
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xE8112333u32)))
+                            .text_size(px(9.5))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgba(0xFF6B6BFFu32))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                let n = d_name.clone();
+                                v_wsl.update(cx, |this, cx| {
+                                    this.stop_wsl_distro(n, cx);
+                                });
+                            })
+                            .child("\u{E71A}")
+                            .into_any_element(),
+                    )
+                } else {
+                    Some(
+                        div()
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0x6CCB5F33u32)))
+                            .text_size(px(9.5))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgba(0x8A8A8AFFu32))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                let n = d_name.clone();
+                                v_wsl.update(cx, |this, cx| {
+                                    this.start_wsl_distro(n, false, cx);
+                                });
+                            })
+                            .child("\u{E768}")
+                            .into_any_element(),
+                    )
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut item_el = div()
             .id(SharedString::from(format!(
                 "sidebar-item-{:?}-{}",
@@ -1443,10 +1638,15 @@ impl SidebarView {
                     } else {
                         FontWeight::default()
                     })
-                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .text_color(if is_wsl_stopped {
+                        rgba(0x9A9A9AFFu32)
+                    } else {
+                        rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                    })
                     .child(label.to_string()),
             )
-            .children(if matches!(item_id, SidebarItemId::Drive { .. }) {
+            .children(wsl_action_btn)
+            .children(if matches!(item_id, SidebarItemId::Drive { .. } | SidebarItemId::WslDistro(_)) {
                 None
             } else {
                 item.badge.as_ref().and_then(Self::render_badge)
@@ -1599,7 +1799,19 @@ impl SidebarView {
                 })
                 .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
                     cx.stop_propagation();
-                    if let Some(path) = nav_item_id.get_path() {
+                    if let SidebarItemId::WslDistro(ref distro_name) = nav_item_id {
+                        let d_name = distro_name.clone();
+                        v_click.update(cx, |this, cx| {
+                            this.stop_sidebar_tooltip(cx);
+                            if this.state.sidebar.is_wsl_distro_running(&d_name) {
+                                if let Some(path) = nav_item_id.get_path() {
+                                    this.navigate(path, cx);
+                                }
+                            } else {
+                                this.start_wsl_distro(d_name, true, cx);
+                            }
+                        });
+                    } else if let Some(path) = nav_item_id.get_path() {
                         v_click.update(cx, |this, cx| {
                             this.stop_sidebar_tooltip(cx);
                             this.navigate(path, cx);
@@ -2185,5 +2397,15 @@ mod tests {
                 &FilesPath::new("/work/sub")
             ));
         }
+    }
+
+    #[::core::prelude::rust_2024::test]
+    fn test_wsl_distro_icon_relpath() {
+        assert_eq!(SidebarView::wsl_distro_icon_relpath("Ubuntu-22.04"), "wsl/ubuntu.png");
+        assert_eq!(SidebarView::wsl_distro_icon_relpath("Debian"), "wsl/debian.png");
+        assert_eq!(SidebarView::wsl_distro_icon_relpath("kali-linux"), "wsl/kali.png");
+        assert_eq!(SidebarView::wsl_distro_icon_relpath("Fedora-41"), "wsl/fedora.svg");
+        assert_eq!(SidebarView::wsl_distro_icon_relpath("archlinux"), "wsl/arch.svg");
+        assert_eq!(SidebarView::wsl_distro_icon_relpath("CustomDistro"), "wsl/generic.png");
     }
 }

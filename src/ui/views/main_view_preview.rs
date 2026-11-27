@@ -24,6 +24,7 @@ impl MainView {
     /// Render the `InfoPane` content when **no item is selected** (uses cached drives for zero resize lag).
     pub(crate) fn render_empty_selection_details(
         state: &MainViewState,
+        cached_drives: &[crate::platform::windows::drive_service::DriveInfo],
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let path_str = state.primary_path.to_string_lossy().to_string();
@@ -48,20 +49,41 @@ impl MainView {
             .filter(|i| matches!(i.file_type, FileType::Directory))
             .count();
         let file_count = item_count.saturating_sub(dir_count);
-        let total_size: u64 = state
+        let direct_files_size: u64 = state
             .items
             .iter()
             .filter(|i| !matches!(i.file_type, FileType::Directory))
             .map(|i| i.size)
             .sum();
 
-        let matched_drive = state.cached_drives.iter().find(|d| {
-            path_str
-                .to_ascii_lowercase()
-                .starts_with(&d.root.to_string_lossy().to_ascii_lowercase())
+        let folder_size_display = if let Some(cached) =
+            crate::storage::folder_size::peek_cached_size(state.primary_path.as_path())
+        {
+            format_size(cached)
+        } else if dir_count == 0 {
+            format_size(direct_files_size)
+        } else {
+            let child_cached_sum: u64 = state
+                .items
+                .iter()
+                .filter(|i| matches!(i.file_type, FileType::Directory))
+                .filter_map(|i| crate::storage::folder_size::peek_cached_size(i.path.as_path()))
+                .sum();
+            let est = direct_files_size.saturating_add(child_cached_sum);
+            format!("{} (calculating…)", format_size(est))
+        };
+
+        let drives_ref = if state.cached_drives.is_empty() {
+            cached_drives
+        } else {
+            &state.cached_drives
+        };
+        let norm_cur = path_str.trim_end_matches(['\\', '/']);
+        let matched_drive = drives_ref.iter().find(|d| {
+            norm_cur.eq_ignore_ascii_case(d.root.to_string_lossy().trim_end_matches(['\\', '/']))
         });
 
-        let mut drive_card = div();
+        let mut drive_card: Option<AnyElement> = None;
         if let Some(drive) = matched_drive {
             let ratio = (drive.usage_percent() / 100.0).clamp(0.02, 1.0);
             let bar_col = if drive.is_low_storage() || drive.usage_percent() >= 90.0 {
@@ -71,57 +93,60 @@ impl MainView {
             } else {
                 0x60CDFFu32
             };
-            drive_card = div()
-                .w_full()
-                .p(px(12.0))
-                .rounded(px(8.0))
-                .bg(rgba(0xFFFFFF07u32))
-                .border(px(1.0))
-                .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                .child(drive.display_name()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
-                                .child(drive.file_system.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(6.0))
-                        .rounded(px(3.0))
-                        .bg(rgba(0xFFFFFF18u32))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px((220.0 * ratio) as f32))
-                                .rounded(px(3.0))
-                                .bg(rgb(bar_col)),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                        .child(drive.capacity_summary()),
-                );
+            drive_card = Some(
+                div()
+                    .w_full()
+                    .p(px(12.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(0xFFFFFF07u32))
+                    .border(px(1.0))
+                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child(drive.display_name()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                                    .child(drive.file_system.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.0))
+                            .rounded(px(3.0))
+                            .bg(rgba(0xFFFFFF18u32))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px((220.0 * ratio) as f32))
+                                    .rounded(px(3.0))
+                                    .bg(rgb(bar_col)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                            .child(drive.capacity_summary()),
+                    )
+                    .into_any_element(),
+            );
         }
 
         let v_props = view;
@@ -190,13 +215,13 @@ impl MainView {
                         "Breakdown",
                         &format!("{} folders, {} files", dir_count, file_count),
                     ))
-                    .child(info_row("Files size", &format_size(total_size)))
+                    .child(info_row("Folder size", &folder_size_display))
                     .child(info_row(
                         "Path",
                         if path_str.is_empty() { "Home" } else { &path_str },
                     )),
             )
-            .child(drive_card)
+            .children(drive_card)
             .child(
                 div()
                     .w_full()
@@ -580,13 +605,18 @@ impl MainView {
             }
         };
 
+        let is_pdf = matches!(state.preview_content, PreviewContent::Pdf(_));
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .w_full()
             .child(main_preview)
-            .child(Self::render_unified_preview_footer(state, item, view))
+            .children(if is_pdf {
+                None
+            } else {
+                Some(Self::render_unified_preview_footer(state, item, view))
+            })
             .into_any_element()
     }
 
@@ -3049,250 +3079,93 @@ impl MainView {
             })
     }
 
-    /// Normal Visual Rendered PDF Page Viewer (multi-page PNG canvas + Prev/Next page navigation, no raw text dump).
+    /// Clean vertical PDF page stack (pages only — metadata lives in the Details tab).
     fn render_pdf_preview(
         info: &PdfPreviewInfo,
-        item: &FileItem,
-        view: Entity<crate::app::AppWindow>,
+        _item: &FileItem,
+        _view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
-        let cur_page = info.current_page.max(1);
-        let total_pages = info.page_count.max(1);
-        let can_prev = cur_page > 1;
-        let can_next = cur_page < total_pages;
+        let total_pages = info.page_count.max(info.pages.len() as u32).max(1);
+        let mut pages_col = div().flex().flex_col().gap(px(10.0)).w_full();
 
-        let v_prev = view.clone();
-        let v_next = view.clone();
-
-        let mut meta_rows: Vec<AnyElement> =
-            vec![section_header("PDF Document Details").into_any_element()];
-        meta_rows.push(
-            info_row(
-                "Page size",
-                &format!("{:.0} × {:.0} pt", info.page_width_pt, info.page_height_pt),
-            )
-            .into_any_element(),
-        );
-        meta_rows.push(
-            info_row(
-                "PDF version",
-                &format!("v{}", info.pdf_version.as_deref().unwrap_or("1.7")),
-            )
-            .into_any_element(),
-        );
-        if !info.renderer_backend.is_empty() {
-            meta_rows.push(info_row("Render engine", &info.renderer_backend).into_any_element());
-        }
-        if let Some(ref title) = info.title {
-            meta_rows.push(info_row("Title", title).into_any_element());
-        }
-        if let Some(ref author) = info.author {
-            meta_rows.push(info_row("Author", author).into_any_element());
-        }
-        if let Some(ref creator) = info.creator {
-            meta_rows.push(info_row("Creator", creator).into_any_element());
-        }
-        meta_rows.push(info_row("File size", &format_size(item.size)).into_any_element());
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .w_full()
-            // 1. Visual PDF Page Stage + Top Navigation Bar
-            .child(
+        if !info.pages.is_empty() {
+            for (idx, page_png) in info.pages.iter().enumerate() {
+                pages_col = pages_col.child(
+                    div()
+                        .w_full()
+                        .rounded(px(6.0))
+                        .bg(rgb(0x13161D))
+                        .border(px(1.0))
+                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .p(px(6.0))
+                                .bg(rgb(0x0E1016))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    img(page_png.clone())
+                                        .w_full()
+                                        .object_fit(ObjectFit::Contain)
+                                        .rounded(px(3.0)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .py(px(3.0))
+                                .bg(rgba(0xFFFFFF06u32))
+                                .text_size(px(10.5))
+                                .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                                .text_center()
+                                .child(format!("Page {} of {}", idx + 1, total_pages)),
+                        ),
+                );
+            }
+        } else if let Some(ref page_png) = info.rendered_page_path {
+            pages_col = pages_col.child(
                 div()
                     .w_full()
-                    .rounded(px(8.0))
-                    .bg(rgb(0x13161D))
+                    .rounded(px(6.0))
+                    .bg(rgb(0x0E1016))
                     .border(px(1.0))
                     .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                    .overflow_hidden()
+                    .p(px(8.0))
                     .flex()
-                    .flex_col()
-                    // Top PDF Toolbar (`◀ Prev` | `Page X of N` | `Next ▶`)
+                    .items_center()
+                    .justify_center()
                     .child(
-                        div()
+                        img(page_png.clone())
                             .w_full()
-                            .h(px(34.0))
-                            .px(px(10.0))
-                            .bg(rgba(0xFFFFFF08u32))
-                            .border_b(px(1.0))
-                            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.5))
-                                            .rounded(px(4.0))
-                                            .bg(rgba(0xE8112333u32))
-                                            .border(px(1.0))
-                                            .border_color(rgba(0xE8112388u32))
-                                            .text_size(px(10.0))
-                                            .font_weight(FontWeight(700.0))
-                                            .text_color(rgb(0xFF8080))
-                                            .child("PDF"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight(600.0))
-                                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                            .child(format!("Page {} of {}", cur_page, total_pages)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .h(px(24.0))
-                                            .rounded(px(4.0))
-                                            .bg(if can_prev {
-                                                rgba(0xFFFFFF12u32)
-                                            } else {
-                                                rgba(0xFFFFFF06u32)
-                                            })
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(11.0))
-                                            .text_color(if can_prev {
-                                                rgba(UiConstants::TEXT_PRIMARY_RGBA)
-                                            } else {
-                                                rgba(UiConstants::TEXT_MUTED_RGBA)
-                                            })
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                if can_prev {
-                                                    v_prev.update(cx, |this, cx| {
-                                                        this.pdf_prev_page(cx);
-                                                    });
-                                                }
-                                            })
-                                            .child("◀ Prev"),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(8.0))
-                                            .h(px(24.0))
-                                            .rounded(px(4.0))
-                                            .bg(if can_next {
-                                                rgba(0xFFFFFF12u32)
-                                            } else {
-                                                rgba(0xFFFFFF06u32)
-                                            })
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(11.0))
-                                            .text_color(if can_next {
-                                                rgba(UiConstants::TEXT_PRIMARY_RGBA)
-                                            } else {
-                                                rgba(UiConstants::TEXT_MUTED_RGBA)
-                                            })
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                if can_next {
-                                                    v_next.update(cx, |this, cx| {
-                                                        this.pdf_next_page(cx);
-                                                    });
-                                                }
-                                            })
-                                            .child("Next ▶"),
-                                    ),
-                            ),
-                    )
-                    // Rendered PDF Page Canvas
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(330.0))
-                            .p(px(12.0))
-                            .bg(rgb(0x0E1016))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .children(if let Some(ref page_png) = info.rendered_page_path {
-                                vec![img(page_png.clone())
-                                    .max_w_full()
-                                    .max_h(px(306.0))
-                                    .object_fit(ObjectFit::Contain)
-                                    .rounded(px(4.0))
-                                    .shadow_md()
-                                    .into_any_element()]
-                            } else if !info.pages.is_empty() {
-                                vec![{
-                                    let mut pages_col =
-                                        div().flex().flex_col().gap(px(10.0)).w_full();
-                                    for (idx, page_png) in info.pages.iter().enumerate() {
-                                        pages_col = pages_col.child(
-                                            div()
-                                                .w_full()
-                                                .rounded(px(8.0))
-                                                .bg(rgb(0xFFFFFF))
-                                                .overflow_hidden()
-                                                .flex()
-                                                .flex_col()
-                                                .items_center()
-                                                .child(img(page_png.clone()).max_w_full())
-                                                .child(
-                                                    div()
-                                                        .w_full()
-                                                        .bg(rgb(0x111318))
-                                                        .py(px(3.0))
-                                                        .text_size(px(10.0))
-                                                        .text_color(rgba(
-                                                            UiConstants::TEXT_MUTED_RGBA,
-                                                        ))
-                                                        .text_center()
-                                                        .child(format!(
-                                                            "Page {} of {}",
-                                                            idx + 1,
-                                                            info.page_count
-                                                        )),
-                                                ),
-                                        );
-                                    }
-                                    pages_col.into_any_element()
-                                }]
-                            } else {
-                                vec![div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
-                                    .child("Rendering PDF page...")
-                                    .into_any_element()]
-                            }),
+                            .object_fit(ObjectFit::Contain)
+                            .rounded(px(3.0)),
                     ),
-            )
-            // 2. Compact PDF Metadata Card
-            .child(
+            );
+        } else {
+            pages_col = pages_col.child(
                 div()
                     .w_full()
-                    .p(px(12.0))
+                    .h(px(180.0))
                     .rounded(px(8.0))
-                    .bg(rgba(0xFFFFFF07u32))
+                    .bg(rgb(0x0E1016))
                     .border(px(1.0))
                     .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
                     .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .children(meta_rows),
-            )
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                    .child("Rendering PDF pages..."),
+            );
+        }
+
+        pages_col
     }
 
     /// Visual Cross-Platform Office & E-Book Previewer (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.epub`).
@@ -4543,20 +4416,23 @@ impl MainView {
     }
 
     /// Build the Spacebar "Peek Preview" Big Modal (`QuickLook` / Finder Spacebar parity).
+    /// Content-first: no metadata sidebar — maximizes preview data with External Window & Fullscreen options.
     pub fn render_peek_modal(
         state: &MainViewState,
+        active_state: &MainViewState,
         view: Entity<crate::app::AppWindow>,
     ) -> Option<AnyElement> {
         if !state.show_peek_modal {
             return None;
         }
-        let item = state
+        let item = active_state
             .selected_indices
             .iter()
             .next()
-            .and_then(|&idx| state.items.get(idx))?;
+            .and_then(|&idx| active_state.items.get(idx))?;
 
         let is_dir = matches!(item.file_type, FileType::Directory);
+        let is_fullscreen = state.peek_fullscreen;
         let ext = if is_dir {
             "FOLDER".to_string()
         } else {
@@ -4580,12 +4456,34 @@ impl MainView {
         let v_prev = view.clone();
         let v_next = view.clone();
         let v_open = view.clone();
-        let v_props = view.clone();
+        let v_ext_win = view.clone();
+        let v_full = view.clone();
         let v_close = view.clone();
         let item_path = item.path.clone();
 
         let preview_body = Self::render_preview_content(state, item, view.clone());
-        let details_sidebar = Self::render_details_pane(state, item, view.clone());
+
+        let mut card = div()
+            .id("peek-preview-modal-card")
+            .bg(rgb(0x202228))
+            .border(px(1.0))
+            .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
+            .shadow_lg()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if is_fullscreen {
+            card = card.w_full().h_full().rounded(px(0.0));
+        } else {
+            card = card
+                .w(px(1100.0))
+                .h(px(760.0))
+                .max_w_full()
+                .max_h_full()
+                .rounded(px(12.0));
+        }
 
         Some(
             div()
@@ -4595,7 +4493,8 @@ impl MainView {
                 .left(px(0.0))
                 .right(px(0.0))
                 .bottom(px(0.0))
-                .bg(rgba(0x00000096u32))
+                .p(px(if is_fullscreen { 0.0 } else { 20.0 }))
+                .bg(rgba(0x000000A6u32))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -4605,24 +4504,12 @@ impl MainView {
                     });
                 })
                 .child(
-                    div()
-                        .id("peek-preview-modal-card")
-                        .w(px(920.0))
-                        .h(px(620.0))
-                        .rounded(px(12.0))
-                        .bg(rgb(0x202228))
-                        .border(px(1.0))
-                        .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
-                        .shadow_lg()
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        // 1. Top Modal Header Bar
+                    card
+                        // 1. Minimal Top Modal Header Bar
                         .child(
                             div()
                                 .w_full()
-                                .h(px(48.0))
+                                .h(px(46.0))
                                 .px(px(16.0))
                                 .bg(rgba(0xFFFFFF07u32))
                                 .border_b(px(1.0))
@@ -4642,7 +4529,7 @@ impl MainView {
                                         .min_w(px(0.0))
                                         .child(
                                             div()
-                                                .text_size(px(18.0))
+                                                .text_size(px(17.0))
                                                 .font_family(UiConstants::FONT_ICONS)
                                                 .text_color(if is_dir {
                                                     rgb(0xFCCB45)
@@ -4653,7 +4540,7 @@ impl MainView {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(14.5))
+                                                .text_size(px(14.0))
                                                 .font_weight(FontWeight(600.0))
                                                 .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
                                                 .overflow_hidden()
@@ -4727,6 +4614,69 @@ impl MainView {
                                                         .child("\u{E70D}"),
                                                 ),
                                         )
+                                        // Open in external window button
+                                        .child(
+                                            div()
+                                                .px(px(9.0))
+                                                .h(px(28.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgba(0xFFFFFF0Eu32))
+                                                .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                    v_ext_win.update(cx, |this, cx| {
+                                                        this.open_peek_external_window(cx);
+                                                    });
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .font_family(UiConstants::FONT_ICONS)
+                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                                        .child("\u{E8A7}"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                                        .child("Window"),
+                                                ),
+                                        )
+                                        // Fullscreen toggle button
+                                        .child(
+                                            div()
+                                                .w(px(28.0))
+                                                .h(px(28.0))
+                                                .rounded(px(6.0))
+                                                .bg(rgba(0xFFFFFF0Eu32))
+                                                .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
+                                                .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                    v_full.update(cx, |this, cx| {
+                                                        this.state.main_view.peek_fullscreen =
+                                                            !this.state.main_view.peek_fullscreen;
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .font_family(UiConstants::FONT_ICONS)
+                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                                        .child(if is_fullscreen {
+                                                            "\u{E73F}"
+                                                        } else {
+                                                            "\u{E740}"
+                                                        }),
+                                                ),
+                                        )
                                         // Open button
                                         .child(
                                             div()
@@ -4755,34 +4705,8 @@ impl MainView {
                                                 .child(if is_dir {
                                                     "Open Folder"
                                                 } else {
-                                                    "Open File"
+                                                    "Open"
                                                 }),
-                                        )
-                                        // Properties button
-                                        .child(
-                                            div()
-                                                .w(px(28.0))
-                                                .h(px(28.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(0xFFFFFF0Eu32))
-                                                .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    v_props.update(cx, |this, cx| {
-                                                        this.close_peek_modal(cx);
-                                                        this.open_properties_for_selected(cx);
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_size(px(12.5))
-                                                        .font_family(UiConstants::FONT_ICONS)
-                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                        .child("\u{E946}"),
-                                                ),
                                         )
                                         // Close button
                                         .child(
@@ -4810,48 +4734,24 @@ impl MainView {
                                         ),
                                 ),
                         )
-                        // 2. Split Preview Body: Wide Scrollable Preview Canvas + Right Metadata Sidebar
+                        // 2. Full-Width Content-First Scrollable Preview Body
                         .child(
                             div()
+                                .id("peek-modal-body-scroll")
                                 .flex_1()
                                 .min_h(px(0.0))
                                 .w_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&state.peek_scroll_handle)
+                                .on_scroll_wheel(smooth_scroll_handle_wheel(
+                                    view,
+                                    |app_state| &mut app_state.main_view.peek_bouncy_scroll,
+                                    |app_state| &app_state.main_view.peek_scroll_handle,
+                                ))
+                                .p(px(18.0))
                                 .flex()
-                                .flex_row()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .id("peek-modal-body-scroll")
-                                        .flex_1()
-                                        .min_h(px(0.0))
-                                        .h_full()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&state.peek_scroll_handle)
-                                        .on_scroll_wheel(smooth_scroll_handle_wheel(
-                                            view.clone(),
-                                            |app_state| &mut app_state.main_view.peek_bouncy_scroll,
-                                            |app_state| &app_state.main_view.peek_scroll_handle,
-                                        ))
-                                        .p(px(16.0))
-                                        .flex()
-                                        .flex_col()
-                                        .child(preview_body),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(270.0))
-                                        .h_full()
-                                        .flex_shrink_0()
-                                        .border_l(px(1.0))
-                                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                                        .bg(rgba(0x0000001Eu32))
-                                        .p(px(12.0))
-                                        .id("peek-sidebar-scroll")
-                                        .overflow_y_scroll()
-                                        .flex()
-                                        .flex_col()
-                                        .child(details_sidebar),
-                                ),
+                                .flex_col()
+                                .child(preview_body),
                         ),
                 )
                 .into_any_element(),

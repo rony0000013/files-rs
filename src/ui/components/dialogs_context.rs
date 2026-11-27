@@ -1980,137 +1980,15 @@ impl crate::ui::components::dialogs::DialogsView {
         menu
     }
 
-    /// Build the tab actions & all-tabs flyout menu (Open Tabs list + New Tab/Window + Split Pane options).
+    /// Build the tab actions flyout menu (New Tab/Window + Split Pane options).
     pub(crate) fn build_tab_actions_dropdown(
         _position: Point<Pixels>,
-        open_tabs: Vec<(usize, String, String, bool, bool)>,
+        _open_tabs: Vec<(usize, String, String, bool, bool)>,
         can_reopen_closed: bool,
         is_dual_pane: bool,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
-        let mut menu = div().flex_col().py(px(6.0));
-
-        // 1. Open Tabs Header + Quick Switcher List
-        menu = menu.child(
-            div()
-                .px(px(12.0))
-                .py(px(4.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight(600.0))
-                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                .child(format!("Open Tabs ({})", open_tabs.len())),
-        );
-
-        let mut tabs_list = div()
-            .id("tab-actions-open-tabs-list")
-            .flex()
-            .flex_col()
-            .max_h(px(220.0))
-            .overflow_hidden();
-
-        for (tab_idx, label, _path_str, is_active, is_pinned) in open_tabs.iter().take(10) {
-            let t_idx = *tab_idx;
-            let active = *is_active;
-            let pinned = *is_pinned;
-            let v_switch = view.clone();
-            let v_close = view.clone();
-
-            tabs_list = tabs_list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .mx(px(4.0))
-                    .rounded(px(4.0))
-                    .bg(if active {
-                        rgba(0x0078D424u32)
-                    } else {
-                        rgba(0x00000000u32)
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        v_switch.update(cx, |this, cx| {
-                            this.switch_tab(t_idx, cx);
-                            this.close_dialog(cx);
-                        });
-                    })
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .mr(px(8.0))
-                            .rounded(px(3.0))
-                            .bg(if active {
-                                rgb(UiConstants::ACCENT_COLOR_RGB)
-                            } else {
-                                rgb(0x444444u32)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(12.5))
-                            .font_weight(if active {
-                                FontWeight(600.0)
-                            } else {
-                                FontWeight(400.0)
-                            })
-                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(label.clone()),
-                    )
-                    .children(if pinned {
-                        Some(
-                            div()
-                                .text_size(px(10.0))
-                                .font_family(UiConstants::FONT_ICONS)
-                                .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
-                                .mr(px(6.0))
-                                .child("\u{E718}"),
-                        )
-                    } else {
-                        None
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .rounded(px(4.0))
-                            .hover(|s| s.bg(rgba(0xFFFFFF22u32)))
-                            .on_mouse_down(MouseButton::Left, move |_, win, cx| {
-                                cx.stop_propagation();
-                                v_close.update(cx, |this, cx| {
-                                    this.close_tab_with_window(t_idx, win, cx);
-                                    this.close_dialog(cx);
-                                });
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(9.0))
-                                    .font_family(UiConstants::FONT_ICONS)
-                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                    .child("\u{E8BB}"),
-                            ),
-                    ),
-            );
-        }
-
-        menu = menu
-            .child(tabs_list)
-            .child(
-                div()
-                    .h(px(1.0))
-                    .bg(rgba(UiConstants::DIVIDER_RGBA))
-                    .mx(px(8.0))
-                    .my(px(4.0)),
-            )
+        let mut menu = div().flex_col().py(px(6.0))
             // New Tab
             .child(Self::context_menu_item_with_shortcut(
                 "\u{E710}",

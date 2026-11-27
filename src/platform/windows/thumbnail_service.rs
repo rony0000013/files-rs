@@ -1195,7 +1195,7 @@ impl ThumbnailService {
             let _ = DeleteObject(hbitmap.into());
         }
         let (data, w, h) = pixels?;
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || Self::is_cached_thumbnail_too_small(w, h, cx, cy) {
             return None;
         }
         if (w == cx && h == cy)
@@ -1216,6 +1216,13 @@ impl ThumbnailService {
                 format: ImageFormat::Bmp,
             })
         }
+    }
+
+    /// Reject low-resolution shell-cached icons (e.g. 32x32 or 48x48) so they are not
+    /// upscaled into blurry 256x256 folder/file thumbnails.
+    #[inline]
+    pub(crate) fn is_cached_thumbnail_too_small(w: u32, h: u32, target_w: u32, target_h: u32) -> bool {
+        w < (target_w * 3) / 4 && h < (target_h * 3) / 4
     }
 
     /// Extract a Windows file-type or folder icon using `SHGFI_USEFILEATTRIBUTES`
@@ -2043,4 +2050,17 @@ fn create_minimal_bmp(width: u32, height: u32) -> Vec<u8> {
     }
 
     data
+}
+
+#[cfg(test)]
+mod cached_thumb_size_tests {
+    use super::ThumbnailService;
+
+    #[test]
+    fn test_is_cached_thumbnail_too_small_rejects_low_res() {
+        assert!(ThumbnailService::is_cached_thumbnail_too_small(32, 32, 256, 256));
+        assert!(ThumbnailService::is_cached_thumbnail_too_small(48, 48, 256, 256));
+        assert!(!ThumbnailService::is_cached_thumbnail_too_small(256, 256, 256, 256));
+        assert!(!ThumbnailService::is_cached_thumbnail_too_small(200, 150, 256, 256));
+    }
 }

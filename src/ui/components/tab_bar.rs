@@ -178,10 +178,25 @@ pub fn tab_slot_x_and_width(index: usize, pinned_count: usize, tab_w: f32) -> (f
     }
 }
 
+fn single_path_label(path: &crate::core::path_util::FilesPath) -> String {
+    let path_str = path.to_string_lossy();
+    let p = path
+        .as_path()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    if p.is_empty() {
+        crate::ui::components::sidebar_state::format_drive_root_label(path.as_path())
+            .unwrap_or_else(|| path_str.into_owned())
+    } else {
+        p.into_owned()
+    }
+}
+
 /// Extract display label for a `TabState`.
 pub fn tab_display_label(tab: &crate::core::navigation_manager::TabState) -> String {
     let path_str = tab.path.to_string_lossy();
-    if matches!(tab.target, crate::ui::views::types::ViewTarget::Settings) {
+    let primary = if matches!(tab.target, crate::ui::views::types::ViewTarget::Settings) {
         "Settings".to_string()
     } else if matches!(tab.target, crate::ui::views::types::ViewTarget::Home)
         || path_str == "Home"
@@ -194,18 +209,15 @@ pub fn tab_display_label(tab: &crate::core::navigation_manager::TabState) -> Str
     {
         "Recycle Bin".to_string()
     } else {
-        let p = tab
-            .path
-            .as_path()
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        if p.is_empty() {
-            crate::ui::components::sidebar_state::format_drive_root_label(tab.path.as_path())
-                .unwrap_or_else(|| path_str.into_owned())
-        } else {
-            p.into_owned()
-        }
+        single_path_label(&tab.path)
+    };
+
+    if let Some(ref sec) = tab.secondary_pane_path
+        && !sec.as_path().as_os_str().is_empty()
+    {
+        format!("{} / {}", primary, single_path_label(sec))
+    } else {
+        primary
     }
 }
 
@@ -1515,5 +1527,23 @@ impl TabBarView {
                 }
 
         overlays
+    }
+}
+
+#[cfg(test)]
+mod dual_pane_tab_label_tests {
+    use super::tab_display_label;
+    use crate::core::navigation_manager::TabState;
+    use crate::core::path_util::FilesPath;
+
+    #[test]
+    fn test_tab_display_label_dual_pane_slash() {
+        let mut tab = TabState::new(
+            FilesPath::new("D:\\AOT"),
+            crate::config::config::ViewMode::Grid,
+        );
+        assert_eq!(tab_display_label(&tab), "AOT");
+        tab.secondary_pane_path = Some(FilesPath::new("D:\\IITJ"));
+        assert_eq!(tab_display_label(&tab), "AOT / IITJ");
     }
 }
