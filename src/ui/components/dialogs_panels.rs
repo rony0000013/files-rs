@@ -77,10 +77,11 @@ impl Render for PeekWindow {
                 .and_then(|&idx| active_state.items.get(idx))
             {
                 let is_d = matches!(item.file_type, crate::storage::storage::FileType::Directory);
-                let el = crate::ui::views::main_view::MainView::render_preview_content(
+                let el = crate::ui::views::main_view::MainView::render_preview_content_for_mode(
                     main_state,
                     item,
                     parent.clone(),
+                    true,
                 );
                 (item.name.clone(), is_d, Some(el))
             } else {

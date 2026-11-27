@@ -235,6 +235,15 @@ impl ThemePalette {
         false
     }
 
+    /// Parse a `#RRGGBB` or `RRGGBB` hex string into a `0xRRGGBB` `u32`.
+    pub fn parse_hex_rgb(s: &str) -> Option<u32> {
+        let trimmed = s.trim().trim_start_matches('#');
+        if trimmed.len() != 6 {
+            return None;
+        }
+        u32::from_str_radix(trimmed, 16).ok()
+    }
+
     pub fn from_appearance(appearance: &crate::config::config::AppearanceConfig) -> Self {
         let is_high_contrast = appearance.theme == "high_contrast";
         let is_light = match appearance.theme.as_str() {
@@ -243,7 +252,7 @@ impl ThemePalette {
             _ => Self::system_prefers_light(),
         };
 
-        let (preset_dark_bg, preset_accent, preset_accent_light) =
+        let (mut preset_dark_bg, mut preset_accent, mut preset_accent_light) =
             match appearance.theme_preset.as_str() {
                 "Cool Blue" => (0x132235u32, 0x3B9EFFu32, 0x70B8FFu32),
                 "Emerald" => (0x132A22u32, 0x10B981u32, 0x34D399u32),
@@ -253,6 +262,28 @@ impl ThemePalette {
                 "Slate" => (0x1E242Bu32, 0x64748Bu32, 0x94A3B8u32),
                 _ => (0x191919u32, 0x0078D4u32, 0x60CDFFu32),
             };
+
+        if let Some(hex) = appearance.custom_accent_hex.as_deref().and_then(Self::parse_hex_rgb) {
+            preset_accent = hex;
+            preset_accent_light = hex;
+        }
+        if let Some(hex) = appearance.custom_surface_hex.as_deref().and_then(Self::parse_hex_rgb) {
+            preset_dark_bg = hex;
+        }
+
+        let tint = appearance.mica_tint_strength.clamp(0.0, 1.0);
+        let is_acrylic = appearance.backdrop_material.eq_ignore_ascii_case("acrylic");
+        let root_alpha = if is_acrylic {
+            ((0.35 + tint * 0.45) * 255.0).round().clamp(40.0, 235.0) as u32
+        } else {
+            ((0.40 + tint * 0.52) * 255.0).round().clamp(50.0, 245.0) as u32
+        };
+        let alt_alpha = if is_acrylic {
+            ((0.42 + tint * 0.48) * 255.0).round().clamp(55.0, 242.0) as u32
+        } else {
+            ((0.52 + tint * 0.44) * 255.0).round().clamp(70.0, 250.0) as u32
+        };
+        let border_alpha = (appearance.card_border_opacity.clamp(0.0, 0.25) * 255.0).round() as u32;
 
         if is_high_contrast {
             return Self {
@@ -315,13 +346,19 @@ impl ThemePalette {
             };
         }
 
+        let custom_sidebar_rgba = appearance
+            .custom_sidebar_hex
+            .as_deref()
+            .and_then(Self::parse_hex_rgb)
+            .map(|rgb| (rgb << 8) | 0xA8);
+
         Self {
             is_dark: true,
             is_high_contrast: false,
             bg_main_rgb: preset_dark_bg,
-            bg_mica_root_rgba: (preset_dark_bg << 8) | 0xB8,
-            bg_mica_alt_rgba: (preset_dark_bg << 8) | 0xD4,
-            bg_sidebar_rgba: UiConstants::BG_SIDEBAR_RGBA,
+            bg_mica_root_rgba: (preset_dark_bg << 8) | root_alpha,
+            bg_mica_alt_rgba: (preset_dark_bg << 8) | alt_alpha,
+            bg_sidebar_rgba: custom_sidebar_rgba.unwrap_or(UiConstants::BG_SIDEBAR_RGBA),
             bg_content_rgba: UiConstants::BG_MICA_CONTENT_RGBA,
             bg_card_rgba: 0xFFFFFF09,
             bg_dialog_rgb: UiConstants::BG_DIALOG_RGB,
@@ -335,7 +372,11 @@ impl ThemePalette {
             accent_rgb: preset_accent,
             accent_rgba: (preset_accent << 8) | 0xFF,
             accent_light_rgb: preset_accent_light,
-            card_stroke_rgba: UiConstants::CARD_STROKE_RGBA,
+            card_stroke_rgba: if border_alpha == 0 {
+                UiConstants::CARD_STROKE_RGBA
+            } else {
+                0xFFFFFF00 | border_alpha
+            },
             divider_rgba: UiConstants::DIVIDER_RGBA,
         }
     }
@@ -366,5 +407,28 @@ mod theme_palette_tests {
         assert!(hc.is_high_contrast);
         assert_eq!(hc.bg_main_rgb, 0x000000);
         assert_eq!(hc.text_primary_rgb, 0xFFFFFF);
+    }
+
+    #[test]
+    fn test_custom_theme_colors_and_tint_modulation() {
+        assert_eq!(ThemePalette::parse_hex_rgb("#FF5500"), Some(0xFF5500));
+        assert_eq!(ThemePalette::parse_hex_rgb("00aaff"), Some(0x00AAFF));
+        assert_eq!(ThemePalette::parse_hex_rgb("bad"), None);
+
+        let mut cfg = AppearanceConfig::default();
+        cfg.theme = "dark".to_string();
+        cfg.theme_preset = "Custom".to_string();
+        cfg.custom_accent_hex = Some("#FF5500".to_string());
+        cfg.custom_surface_hex = Some("#112233".to_string());
+        cfg.custom_sidebar_hex = Some("#0A0B0C".to_string());
+        cfg.mica_tint_strength = 0.2;
+        let low = ThemePalette::from_appearance(&cfg);
+        assert_eq!(low.accent_rgb, 0xFF5500);
+        assert_eq!(low.bg_main_rgb, 0x112233);
+        assert_eq!(low.bg_sidebar_rgba, 0x0A0B0CA8);
+
+        cfg.mica_tint_strength = 0.95;
+        let high = ThemePalette::from_appearance(&cfg);
+        assert!((high.bg_mica_alt_rgba & 0xFF) > (low.bg_mica_alt_rgba & 0xFF));
     }
 }

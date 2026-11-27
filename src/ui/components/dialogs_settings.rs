@@ -1340,6 +1340,18 @@ impl crate::ui::components::dialogs::DialogsView {
         }
 
         // Visual mini-window theme preset cards (Files-community AppThemeResourcesItemTemplate parity)
+        let custom_bg = config
+            .appearance
+            .custom_surface_hex
+            .as_deref()
+            .and_then(crate::ui::constants::ThemePalette::parse_hex_rgb)
+            .unwrap_or(0x1F1F1F);
+        let custom_accent = config
+            .appearance
+            .custom_accent_hex
+            .as_deref()
+            .and_then(crate::ui::constants::ThemePalette::parse_hex_rgb)
+            .unwrap_or(0x0078D4);
         let presets: &[(&str, u32, u32)] = &[
             ("Default", 0x1F1F1F, 0x0078D4),
             ("Cool Blue", 0x132235, 0x3B9EFF),
@@ -1348,6 +1360,7 @@ impl crate::ui::components::dialogs::DialogsView {
             ("Sunset Gold", 0x2B2114, 0xF59E0B),
             ("Crimson", 0x2D161B, 0xEF4444),
             ("Slate", 0x1E242B, 0x64748B),
+            ("Custom", custom_bg, custom_accent),
         ];
         let mut preset_grid = div()
             .w_full()
@@ -1449,62 +1462,227 @@ impl crate::ui::components::dialogs::DialogsView {
             );
         }
 
-        let theme_color_items: Vec<AnyElement> = vec![
-            preset_grid.into_any_element(),
-            Self::settings_expander_row(
-                "Enable DWM Mica backdrop",
-                Some("Sample desktop wallpaper blur behind the unibody window frame"),
-                Self::settings_toggle_switch(
-                    config.appearance.mica_enabled,
-                    "mica_enabled",
-                    view.clone(),
-                ),
+        let tint_pct = (config.appearance.mica_tint_strength.clamp(0.0, 1.0) * 100.0).round() as i32;
+        let v_tint_dec = view.clone();
+        let v_tint_inc = view.clone();
+        let tint_slider_ctrl = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(Self::build_compact_btn("−", false, move |_, _, cx| {
+                v_tint_dec.update(cx, |this, cx| {
+                    let cur = this.state.settings.read(cx).config().appearance.mica_tint_strength;
+                    this.set_mica_tint_strength((cur - 0.05).max(0.0), cx);
+                });
+            }))
+            .child(
+                div()
+                    .w(px(140.0))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(rgba(0xFFFFFF22u32))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(140.0 * config.appearance.mica_tint_strength.clamp(0.0, 1.0)))
+                            .rounded(px(3.0))
+                            .bg(rgb(crate::ui::constants::ThemePalette::current().accent_rgb)),
+                    ),
             )
-            .into_any_element(),
-            Self::settings_expander_row(
-                "Use saturated Mica Alt tint",
-                Some("Deeper contrast between the unibody tab bar/sidebar and file canvas"),
-                Self::settings_toggle_switch(
-                    config.appearance.mica_alt,
-                    "mica_alt",
-                    view.clone(),
-                ),
-            )
-            .into_any_element(),
-            Self::settings_expander_row(
-                "Per-pixel transparent swapchain",
-                Some("Allow translucent surface alpha to blend directly with Windows DWM"),
-                Self::settings_toggle_switch(
-                    config.appearance.transparent_window,
-                    "transparent_window",
-                    view.clone(),
-                ),
-            )
-            .into_any_element(),
-        ];
+            .child(Self::build_compact_btn("+", false, move |_, _, cx| {
+                v_tint_inc.update(cx, |this, cx| {
+                    let cur = this.state.settings.read(cx).config().appearance.mica_tint_strength;
+                    this.set_mica_tint_strength((cur + 0.05).min(1.0), cx);
+                });
+            }))
+            .child(
+                div()
+                    .min_w(px(38.0))
+                    .text_right()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child(format!("{}%", tint_pct)),
+            );
 
-        // Fonts
-        let fonts = [
+        let color_swatch_row = |slot: &'static str,
+                                current_hex: Option<&str>,
+                                swatches: &[(&str, u32)],
+                                v: Entity<crate::app::AppWindow>| {
+            let mut row = div().flex().flex_row().items_center().gap(px(6.0)).flex_wrap();
+            for &(hex_str, rgb_val) in swatches {
+                let is_sel = current_hex
+                    .is_some_and(|c| c.eq_ignore_ascii_case(hex_str));
+                let v_c = v.clone();
+                let h_owned = hex_str.to_string();
+                row = row.child(
+                    div()
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .rounded(px(10.0))
+                        .bg(rgb(rgb_val))
+                        .border(px(if is_sel { 2.0 } else { 1.0 }))
+                        .border_color(if is_sel {
+                            rgb(0xFFFFFF)
+                        } else {
+                            rgba(0xFFFFFF44u32)
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            v_c.update(cx, |this, cx| {
+                                this.set_custom_theme_color(slot, Some(h_owned.clone()), cx);
+                            });
+                        }),
+                );
+            }
+            let v_reset = v;
+            row.child(Self::build_compact_btn(
+                "Reset",
+                current_hex.is_none(),
+                move |_, _, cx| {
+                    v_reset.update(cx, |this, cx| {
+                        this.set_custom_theme_color(slot, None, cx);
+                    });
+                },
+            ))
+        };
+
+        let accent_swatches: &[(&str, u32)] = &[
+            ("#0078D4", 0x0078D4),
+            ("#3B9EFF", 0x3B9EFF),
+            ("#10B981", 0x10B981),
+            ("#A855F7", 0xA855F7),
+            ("#EC4899", 0xEC4899),
+            ("#EF4444", 0xEF4444),
+            ("#F59E0B", 0xF59E0B),
+            ("#14B8A6", 0x14B8A6),
+            ("#64748B", 0x64748B),
+        ];
+        let surface_swatches: &[(&str, u32)] = &[
+            ("#191919", 0x191919),
+            ("#0F172A", 0x0F172A),
+            ("#132235", 0x132235),
+            ("#132A22", 0x132A22),
+            ("#241734", 0x241734),
+            ("#2B2114", 0x2B2114),
+            ("#2D161B", 0x2D161B),
+            ("#1E242B", 0x1E242B),
+        ];
+        let border_steps: &[(&str, f32)] = &[
+            ("Subtle", 0.04),
+            ("Default", 0.06),
+            ("Medium", 0.12),
+            ("Crisp", 0.18),
+        ];
+        let mut border_pills = div().flex().flex_row().gap(px(4.0));
+        for &(lbl, val) in border_steps {
+            let is_sel = (config.appearance.card_border_opacity - val).abs() < 0.015;
+            let v_b = view.clone();
+            border_pills = border_pills.child(Self::build_compact_btn(lbl, is_sel, move |_, _, cx| {
+                v_b.update(cx, |this, cx| {
+                    this.set_card_border_opacity(val, cx);
+                });
+            }));
+        }
+
+        let mut theme_color_items: Vec<AnyElement> = vec![preset_grid.into_any_element()];
+        if config.appearance.backdrop_material != "solid" {
+            theme_color_items.push(
+                Self::settings_expander_row(
+                    "Backdrop tint opacity",
+                    Some("Adjust how strongly the tint covers the blurred desktop wallpaper"),
+                    tint_slider_ctrl,
+                )
+                .into_any_element(),
+            );
+        }
+        theme_color_items.push(
+            Self::settings_expander_row(
+                "Custom accent color",
+                Some("Override the highlight color used for tabs, toggles, and selections"),
+                color_swatch_row(
+                    "accent",
+                    config.appearance.custom_accent_hex.as_deref(),
+                    accent_swatches,
+                    view.clone(),
+                ),
+            )
+            .into_any_element(),
+        );
+        theme_color_items.push(
+            Self::settings_expander_row(
+                "Custom window surface",
+                Some("Override the base window background tint"),
+                color_swatch_row(
+                    "surface",
+                    config.appearance.custom_surface_hex.as_deref(),
+                    surface_swatches,
+                    view.clone(),
+                ),
+            )
+            .into_any_element(),
+        );
+        theme_color_items.push(
+            Self::settings_expander_row(
+                "Custom sidebar tint",
+                Some("Override the left navigation sidebar background tint"),
+                color_swatch_row(
+                    "sidebar",
+                    config.appearance.custom_sidebar_hex.as_deref(),
+                    surface_swatches,
+                    view.clone(),
+                ),
+            )
+            .into_any_element(),
+        );
+        theme_color_items.push(
+            Self::settings_expander_row(
+                "Card border contrast",
+                Some("Control the 1px stroke visibility around cards and panes"),
+                border_pills,
+            )
+            .into_any_element(),
+        );
+
+        // Installed System Fonts (quick presets + full scrollable system font list)
+        let quick_fonts = [
             "Segoe UI Variable Text",
             "Segoe UI",
             "Cascadia Code",
             "Inter",
             "Consolas",
         ];
-        let mut font_pills = div().flex().flex_row().gap(px(4.0)).flex_wrap();
-        for f in fonts {
+        let mut all_fonts: Vec<String> = quick_fonts.iter().map(|s| (*s).to_string()).collect();
+        for sys_font in &data.installed_fonts {
+            if !all_fonts.iter().any(|f| f.eq_ignore_ascii_case(sys_font)) {
+                all_fonts.push(sys_font.clone());
+            }
+        }
+        let mut font_pills = div()
+            .id("appearance-font-list")
+            .flex()
+            .flex_row()
+            .gap(px(4.0))
+            .flex_wrap()
+            .max_w(px(520.0))
+            .max_h(px(136.0))
+            .overflow_y_scroll();
+        for f in all_fonts {
             let v = view.clone();
-            let f_str = f.to_string();
             let is_sel = config.appearance.font_family == f;
+            let f_label = f.clone();
+            let f_click = f;
             font_pills = font_pills.child(Self::build_compact_btn(
-                f,
+                &f_label,
                 is_sel,
                 move |_, _, cx| {
                     v.update(cx, |this, cx| {
                         let se = this.state.settings.clone();
                         let eid = se.entity_id();
                         se.update(cx, |s, cx| {
-                            s.set_font_family(f_str.clone(), cx, eid);
+                            s.set_font_family(f_click.clone(), cx, eid);
                         });
                         cx.notify();
                     });

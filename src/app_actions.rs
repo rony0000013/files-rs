@@ -1348,7 +1348,7 @@ impl AppWindow {
                 cx.notify();
             }
 
-            // PDF files - render visual PDF page images in background (no raw text dump)
+            // PDF files - progressive background rendering: Stage 1 (Page 1 immediate), Stage 2 (batches of 3)
             "pdf" => {
                 self.state.main_view.preview_text = None;
                 let mut init_pdf = crate::ui::views::main_view::PdfPreviewInfo::default();
@@ -1360,16 +1360,21 @@ impl AppWindow {
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
                 let path_clone = path.clone();
+                let path_bg = path.clone();
                 let bg = cx.background_executor().spawn(async move {
-                    let mut info = preview_service::extract_pdf_metadata(&path_clone)?;
-                    // Rasterize pages in vertical stack order on background thread.
+                    let mut info = preview_service::extract_pdf_metadata(&path_bg)?;
                     #[cfg(windows)]
                     {
                         let cache_dir = crate::app_state::icons_cache_dir();
-                        let key = crate::app_state::disk_cache_key(&path_clone);
-                        if let Ok(pages) =
-                            preview_service::render_pdf_pages(&path_clone, &cache_dir, &key, 20, 720)
-                        {
+                        let key = crate::app_state::disk_cache_key(&path_bg);
+                        if let Ok(pages) = preview_service::render_pdf_page_range(
+                            &path_bg,
+                            &cache_dir,
+                            &key,
+                            0,
+                            1,
+                            720,
+                        ) {
                             info.pages = pages;
                         }
                     }
@@ -1378,6 +1383,8 @@ impl AppWindow {
                 cx.foreground_executor()
                     .spawn(async move {
                         let res = bg.await;
+                        let mut total_pages = 0u32;
+                        let mut should_stream = false;
                         this_weak
                             .update(&mut async_cx, |this, cx| {
                                 if this.state.main_view.preview_request_id != req_id {
@@ -1385,32 +1392,13 @@ impl AppWindow {
                                 }
                                 match res {
                                     Ok(mut info) => {
-                                        let mut content_lines = vec![
-                                            format!("PDF Document (v{})", info.pdf_version.as_deref().unwrap_or("1.7")),
-                                            format!("Pages: {}", info.page_count),
-                                        ];
-                                        if let Some(ref title) = info.title {
-                                            content_lines.push(format!("Title: {}", title));
-                                        }
-                                        if let Some(ref author) = info.author {
-                                            content_lines.push(format!("Author: {}", author));
-                                        }
-                                        if let Some(ref subject) = info.subject {
-                                            content_lines.push(format!("Subject: {}", subject));
-                                        }
-                                        if let Some(ref creator) = info.creator {
-                                            content_lines.push(format!("Creator: {}", creator));
-                                        }
-                                        if let Some(ref txt) = info.extracted_text {
-                                            content_lines.push(format!("\n─── Extracted Page Text ───\n{}", txt));
-                                        }
-                                        this.state.main_view.preview_text =
-                                            Some(content_lines.join("\n"));
-                                        // Prefer the visual page render when available.
+                                        total_pages = info.page_count;
+                                        should_stream = total_pages > 1;
                                         if info.rendered_page_path.is_none()
-                                            && let Some(first) = info.pages.first().cloned() {
-                                                info.rendered_page_path = Some(first);
-                                            }
+                                            && let Some(first) = info.pages.first().cloned()
+                                        {
+                                            info.rendered_page_path = Some(first);
+                                        }
                                         this.state.main_view.preview_content =
                                             PreviewContent::Pdf(info);
                                         cx.notify();
@@ -1425,6 +1413,53 @@ impl AppWindow {
                                 }
                             })
                             .ok();
+
+                        #[cfg(windows)]
+                        if should_stream {
+                            let target_end = total_pages.min(20) as i32;
+                            let mut next_start = 1i32;
+                            let cache_dir = crate::app_state::icons_cache_dir();
+                            let key = crate::app_state::disk_cache_key(&path_clone);
+                            while next_start < target_end {
+                                let batch_path = path_clone.clone();
+                                let batch_dir = cache_dir.clone();
+                                let batch_key = key.clone();
+                                let s = next_start;
+                                let batch_bg = async_cx.background_executor().spawn(async move {
+                                    preview_service::render_pdf_page_range(
+                                        &batch_path,
+                                        &batch_dir,
+                                        &batch_key,
+                                        s,
+                                        3,
+                                        720,
+                                    )
+                                });
+                                let Ok(batch_pages) = batch_bg.await else {
+                                    break;
+                                };
+                                if batch_pages.is_empty() {
+                                    break;
+                                }
+                                let mut keep_going = false;
+                                let _ = this_weak.update(&mut async_cx, |this, cx| {
+                                    if this.state.main_view.preview_request_id != req_id {
+                                        return;
+                                    }
+                                    if let PreviewContent::Pdf(ref mut pdf_info) =
+                                        this.state.main_view.preview_content
+                                    {
+                                        pdf_info.pages.extend(batch_pages);
+                                        keep_going = true;
+                                        cx.notify();
+                                    }
+                                });
+                                if !keep_going {
+                                    break;
+                                }
+                                next_start += 3;
+                            }
+                        }
                     })
                     .detach();
             }
@@ -4928,9 +4963,9 @@ impl AppWindow {
                     s.config.appearance.transparent_window = false;
                 }
                 "acrylic" | "transparent" => {
-                    s.config.appearance.mica_enabled = false;
+                    s.config.appearance.mica_enabled = true;
                     s.config.appearance.mica_alt = false;
-                    s.config.appearance.transparent_window = true;
+                    s.config.appearance.transparent_window = false;
                 }
                 _ => {
                     s.config.appearance.mica_enabled = false;
@@ -4939,6 +4974,53 @@ impl AppWindow {
                 }
             }
             s.config.appearance.backdrop_material = material;
+            crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
+
+    pub fn set_mica_tint_strength(&mut self, strength: f32, cx: &mut Context<Self>) {
+        let settings = self.state.settings.clone();
+        settings.update(cx, move |s, _cx| {
+            s.config.appearance.mica_tint_strength = strength.clamp(0.0, 1.0);
+            crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
+
+    pub fn set_custom_theme_color(
+        &mut self,
+        slot: &str,
+        hex: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let slot_owned = slot.to_string();
+        let settings = self.state.settings.clone();
+        settings.update(cx, move |s, _cx| {
+            match slot_owned.as_str() {
+                "accent" => s.config.appearance.custom_accent_hex = hex,
+                "surface" => s.config.appearance.custom_surface_hex = hex,
+                "sidebar" => s.config.appearance.custom_sidebar_hex = hex,
+                _ => {}
+            }
+            if s.config.appearance.custom_accent_hex.is_some()
+                || s.config.appearance.custom_surface_hex.is_some()
+                || s.config.appearance.custom_sidebar_hex.is_some()
+            {
+                s.config.appearance.theme_preset = "Custom".to_string();
+            }
+            crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
+
+    pub fn set_card_border_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        let settings = self.state.settings.clone();
+        settings.update(cx, move |s, _cx| {
+            s.config.appearance.card_border_opacity = opacity.clamp(0.0, 0.25);
             crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
             let _ = s.config.save();
         });
@@ -5786,15 +5868,18 @@ impl AppWindow {
         self.state.main_view.show_peek_modal = false;
         self.state.main_view.peek_fullscreen = false;
         let parent_view = cx.entity();
-        let bounds = Bounds::centered(None, size(px(1060.0), px(740.0)), cx);
-        let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            window_background: WindowBackgroundAppearance::Opaque,
-            ..Default::default()
-        };
-        let _ = cx.open_window(opts, move |_win, cx| {
-            cx.new(|cx| crate::ui::components::dialogs_panels::PeekWindow::new(parent_view, cx))
+        cx.defer(move |cx| {
+            let bounds = Bounds::centered(None, size(px(1060.0), px(740.0)), cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(640.0), px(480.0))),
+                titlebar: None,
+                window_background: WindowBackgroundAppearance::Opaque,
+                ..Default::default()
+            };
+            let _ = cx.open_window(opts, move |_win, cx| {
+                cx.new(|cx| crate::ui::components::dialogs_panels::PeekWindow::new(parent_view, cx))
+            });
         });
         cx.notify();
     }

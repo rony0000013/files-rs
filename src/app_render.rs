@@ -858,12 +858,6 @@ impl Render for AppWindow {
                                 state.drag_anchor = None;
                             }
                         }
-                        if let Some(DialogType::CustomProperties { ref mut state }) =
-                            this.state.active_dialog
-                            && state.drag_anchor.is_some()
-                        {
-                            state.drag_anchor = None;
-                        }
                         if this.state.settings_ui.thumb_slider_dragging {
                             let (left, width) = this
                                 .state
@@ -877,23 +871,6 @@ impl Render for AppWindow {
                             let raw = 1024.0 + ratio * (32768.0 - 1024.0);
                             let snapped = ((raw / 512.0).round() * 512.0).clamp(1024.0, 32768.0) as u32;
                             this.preview_thumbnail_cache_limit(snapped, cx);
-                        }
-                        if let Some(DialogType::CustomProperties { ref mut state }) =
-                            this.state.active_dialog
-                            && let Some((sx, sy, ox, oy)) = state.drag_anchor
-                        {
-                            if pressed_left {
-                                let vp = win.viewport_size();
-                                let max_x = ((f32::from(vp.width) - 620.0) * 0.5).max(0.0);
-                                let max_y = ((f32::from(vp.height) - 530.0) * 0.5).max(0.0);
-                                state.dialog_offset = (
-                                    (ox + (click_x - sx)).clamp(-max_x, max_x),
-                                    (oy + (click_y - sy)).clamp(-max_y, max_y),
-                                );
-                                cx.notify();
-                            } else {
-                                state.drag_anchor = None;
-                            }
                         }
                         if this.state.main_view.drag_state.is_dragging
                             || this.state.main_view.drag_state.pending_candidate.is_some()

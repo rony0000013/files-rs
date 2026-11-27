@@ -447,7 +447,16 @@ impl MainView {
         state: &MainViewState,
         item: &FileItem,
         view: Entity<crate::app::AppWindow>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        Self::render_preview_content_for_mode(state, item, view, false)
+    }
+
+    pub(crate) fn render_preview_content_for_mode(
+        state: &MainViewState,
+        item: &FileItem,
+        view: Entity<crate::app::AppWindow>,
+        is_peek: bool,
+    ) -> AnyElement {
         // If item is a Directory, always render the rich Folder Preview!
         if matches!(item.file_type, FileType::Directory) {
             let folder_el = if let PreviewContent::Folder(ref items) = state.preview_content {
@@ -461,13 +470,17 @@ impl MainView {
                 .gap(px(10.0))
                 .w_full()
                 .child(folder_el)
-                .child(Self::render_unified_preview_footer(state, item, view))
+                .children(if is_peek {
+                    None
+                } else {
+                    Some(Self::render_unified_preview_footer(state, item, view))
+                })
                 .into_any_element();
         }
 
         let main_preview: AnyElement = match &state.preview_content {
             PreviewContent::Image(info) => {
-                Self::render_image_preview(info, state, item).into_any_element()
+                Self::render_image_preview(info, state, item, is_peek).into_any_element()
             }
             PreviewContent::Svg(info) => {
                 Self::render_svg_preview(info, state, item).into_any_element()
@@ -612,7 +625,7 @@ impl MainView {
             .gap(px(10.0))
             .w_full()
             .child(main_preview)
-            .children(if is_pdf {
+            .children(if is_pdf || is_peek {
                 None
             } else {
                 Some(Self::render_unified_preview_footer(state, item, view))
@@ -1887,7 +1900,7 @@ impl MainView {
             .flex_row()
             .items_center()
             .min_w(table_min_w)
-            .bg(rgba(0x60CDFF18u32))
+            .bg(rgba(0xFFFFFF0Cu32))
             .border_b(px(1.0))
             .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
             .px(px(8.0))
@@ -1910,7 +1923,7 @@ impl MainView {
                     .min_w(px(CELL_MIN_W))
                     .text_size(px(11.0))
                     .font_weight(FontWeight(600.0))
-                    .text_color(rgb(0x60CDFF))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -1985,8 +1998,8 @@ impl MainView {
                         div()
                             .text_size(px(11.5))
                             .font_weight(FontWeight(600.0))
-                            .text_color(rgb(0x4CCB5E))
-                            .child(format!("{} Data Table", badge_label)),
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .child(format!("{} Table", badge_label)),
                     )
                     .child(
                         div()
@@ -3093,8 +3106,8 @@ impl MainView {
                 pages_col = pages_col.child(
                     div()
                         .w_full()
-                        .rounded(px(6.0))
-                        .bg(rgb(0x13161D))
+                        .rounded(px(8.0))
+                        .bg(rgba(0xFFFFFF07u32))
                         .border(px(1.0))
                         .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
                         .overflow_hidden()
@@ -3105,7 +3118,7 @@ impl MainView {
                             div()
                                 .w_full()
                                 .p(px(6.0))
-                                .bg(rgb(0x0E1016))
+                                .bg(rgba(0x0000001Eu32))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -3113,7 +3126,7 @@ impl MainView {
                                     img(page_png.clone())
                                         .w_full()
                                         .object_fit(ObjectFit::Contain)
-                                        .rounded(px(3.0)),
+                                        .rounded(px(4.0)),
                                 ),
                         )
                         .child(
@@ -3132,8 +3145,8 @@ impl MainView {
             pages_col = pages_col.child(
                 div()
                     .w_full()
-                    .rounded(px(6.0))
-                    .bg(rgb(0x0E1016))
+                    .rounded(px(8.0))
+                    .bg(rgba(0x0000001Eu32))
                     .border(px(1.0))
                     .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
                     .p(px(8.0))
@@ -3144,7 +3157,7 @@ impl MainView {
                         img(page_png.clone())
                             .w_full()
                             .object_fit(ObjectFit::Contain)
-                            .rounded(px(3.0)),
+                            .rounded(px(4.0)),
                     ),
             );
         } else {
@@ -3153,7 +3166,7 @@ impl MainView {
                     .w_full()
                     .h(px(180.0))
                     .rounded(px(8.0))
-                    .bg(rgb(0x0E1016))
+                    .bg(rgba(0xFFFFFF07u32))
                     .border(px(1.0))
                     .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
                     .flex()
@@ -3569,163 +3582,90 @@ impl MainView {
             .into_any_element()
     }
 
-    /// Render VRAM-safe Image Preview (`<= 1024px` downscaled proxy + resolution/MP/aspect/color/EXIF HUD).
+    /// Render Image Preview cleanly in Fluent surface styling (full-size in Peek mode, compact in SidePane).
     fn render_image_preview(
         info: &ImagePreviewInfo,
         state: &MainViewState,
-        item: &FileItem,
+        _item: &FileItem,
+        is_peek: bool,
     ) -> impl IntoElement {
-        let mut meta_rows: Vec<AnyElement> =
-            vec![section_header("Image & Optical Details").into_any_element()];
-        meta_rows.push(info_row("Format", &info.format).into_any_element());
-        if info.width > 0 && info.height > 0 {
-            meta_rows.push(
-                info_row(
-                    "Resolution",
-                    &format!("{} × {} ({:.2} MP)", info.width, info.height, info.megapixels),
-                )
-                .into_any_element(),
-            );
-            meta_rows.push(info_row("Aspect ratio", &info.aspect_ratio).into_any_element());
-        }
-        meta_rows.push(info_row("Color space", &info.color_type).into_any_element());
-        meta_rows.push(info_row("File size", &format_size(item.size)).into_any_element());
-
-        let camera = info
-            .camera_model
-            .as_ref()
-            .or(state.details_cache.exif_camera.as_ref());
-        let lens = info
-            .lens_model
-            .as_ref()
-            .or(state.details_cache.exif_lens.as_ref());
-        let iso = info.iso.as_ref().or(state.details_cache.exif_iso.as_ref());
-        let aperture = info
-            .aperture
-            .as_ref()
-            .or(state.details_cache.exif_aperture.as_ref());
-        let exposure = info
-            .exposure_time
-            .as_ref()
-            .or(state.details_cache.exif_exposure.as_ref());
-        let focal = info
-            .focal_length
-            .as_ref()
-            .or(state.details_cache.exif_focal_length.as_ref());
-        let date_taken = info
-            .exif_date
-            .as_ref()
-            .or(state.details_cache.exif_date.as_ref());
-
-        if let Some(cam) = camera {
-            meta_rows.push(info_row("Camera", cam).into_any_element());
-        }
-        if let Some(l) = lens {
-            meta_rows.push(info_row("Lens", l).into_any_element());
-        }
-        if let Some(f) = focal {
-            meta_rows.push(info_row("Focal length", f).into_any_element());
-        }
-        if let Some(ap) = aperture {
-            meta_rows.push(info_row("Aperture", ap).into_any_element());
-        }
-        if let Some(ex) = exposure {
-            meta_rows.push(info_row("Exposure", ex).into_any_element());
-        }
-        if let Some(i) = iso {
-            meta_rows.push(info_row("ISO", i).into_any_element());
-        }
-        if let Some(dt) = date_taken {
-            meta_rows.push(info_row("Date taken", dt).into_any_element());
+        if is_peek {
+            let max_h = if state.peek_fullscreen { 880.0 } else { 640.0 };
+            return div()
+                .w_full()
+                .min_h(px(540.0))
+                .p(px(12.0))
+                .rounded(px(8.0))
+                .bg(rgba(0xFFFFFF07u32))
+                .border(px(1.0))
+                .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .child(
+                    img(info.display_path.clone())
+                        .max_w_full()
+                        .max_h(px(max_h))
+                        .object_fit(ObjectFit::Contain)
+                        .rounded(px(6.0)),
+                );
         }
 
         div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+            .relative()
             .w_full()
+            .h(px(280.0))
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .bg(rgba(0xFFFFFF07u32))
+            .border(px(1.0))
+            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(236.0))
-                    .p(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(rgb(0x12141A))
-                    .border(px(1.0))
-                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .child(
-                        img(info.display_path.clone())
-                            .max_w_full()
-                            .max_h(px(214.0))
-                            .object_fit(ObjectFit::Contain)
-                            .rounded(px(6.0)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(8.0))
-                            .left(px(8.0))
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(rgba(0x000000B8u32))
-                                    .border(px(1.0))
-                                    .border_color(rgba(0x60CDFF66u32))
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight(600.0))
-                                    .text_color(rgb(0x60CDFF))
-                                    .child(info.format.clone()),
-                            )
-                            .children(if info.width > 0 && info.height > 0 {
-                                vec![div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(rgba(0x000000B8u32))
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(0xFFFFFF))
-                                    .child(format!("{} × {}", info.width, info.height))
-                                    .into_any_element()]
-                            } else {
-                                vec![]
-                            })
-                            .children(if info.is_downscaled_preview {
-                                vec![div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(rgba(0x107C10CCu32))
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(0xFFFFFF))
-                                    .child("VRAM Optimized")
-                                    .into_any_element()]
-                            } else {
-                                vec![]
-                            }),
-                    ),
+                img(info.display_path.clone())
+                    .max_w_full()
+                    .max_h(px(260.0))
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(px(6.0)),
             )
             .child(
                 div()
-                    .w_full()
-                    .p(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(0xFFFFFF07u32))
-                    .border(px(1.0))
-                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                    .absolute()
+                    .top(px(8.0))
+                    .left(px(8.0))
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .gap(px(6.0))
-                    .children(meta_rows),
+                    .child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x000000B8u32))
+                            .border(px(1.0))
+                            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .child(info.format.clone()),
+                    )
+                    .children(if info.width > 0 && info.height > 0 {
+                        vec![div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x000000B8u32))
+                            .text_size(px(10.5))
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .child(format!("{} × {}", info.width, info.height))
+                            .into_any_element()]
+                    } else {
+                        vec![]
+                    }),
             )
     }
 
@@ -4461,7 +4401,7 @@ impl MainView {
         let v_close = view.clone();
         let item_path = item.path.clone();
 
-        let preview_body = Self::render_preview_content(state, item, view.clone());
+        let preview_body = Self::render_preview_content_for_mode(state, item, view.clone(), true);
 
         let mut card = div()
             .id("peek-preview-modal-card")

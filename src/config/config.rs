@@ -323,9 +323,24 @@ pub struct AppearanceConfig {
     /// Backdrop material: "mica_alt", "mica", "acrylic", "solid"
     #[serde(default = "default_backdrop_material")]
     pub backdrop_material: String,
-    /// App theme preset name ("Default", "Cool Blue", "Emerald", "Amethyst", "Sunset Gold", "Crimson", "Slate")
+    /// App theme preset name ("Default", "Cool Blue", "Emerald", "Amethyst", "Sunset Gold", "Crimson", "Slate", "Custom")
     #[serde(default = "default_theme_preset")]
     pub theme_preset: String,
+    /// Backdrop tint opacity strength (0.0 ..= 1.0) for Mica / Mica Alt / Acrylic
+    #[serde(default = "default_mica_tint_strength")]
+    pub mica_tint_strength: f32,
+    /// Optional custom accent hex color (e.g. "#0078D4")
+    #[serde(default)]
+    pub custom_accent_hex: Option<String>,
+    /// Optional custom window surface hex color (e.g. "#191919")
+    #[serde(default)]
+    pub custom_surface_hex: Option<String>,
+    /// Optional custom sidebar tint hex color (e.g. "#141414")
+    #[serde(default)]
+    pub custom_sidebar_hex: Option<String>,
+    /// Card border opacity (0.0 ..= 0.25)
+    #[serde(default = "default_card_border_opacity")]
+    pub card_border_opacity: f32,
     /// Custom background image path
     pub background_image_path: Option<String>,
     /// Background image opacity (0.1 ..= 1.0)
@@ -372,6 +387,14 @@ fn default_theme_preset() -> String {
     "Default".to_string()
 }
 
+fn default_mica_tint_strength() -> f32 {
+    0.78
+}
+
+fn default_card_border_opacity() -> f32 {
+    0.06
+}
+
 fn default_bg_opacity() -> f32 {
     0.35
 }
@@ -407,6 +430,11 @@ impl Default for AppearanceConfig {
             transparent_window: false,
             backdrop_material: default_backdrop_material(),
             theme_preset: default_theme_preset(),
+            mica_tint_strength: default_mica_tint_strength(),
+            custom_accent_hex: None,
+            custom_surface_hex: None,
+            custom_sidebar_hex: None,
+            card_border_opacity: default_card_border_opacity(),
             background_image_path: None,
             background_image_opacity: default_bg_opacity(),
             background_image_fit: default_bg_fit(),

@@ -450,11 +450,11 @@ impl TabBarView {
             let v_scroll = vref.clone();
 
             let tc = if is_active {
-                rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                rgba(0xFFFFFFFFu32)
             } else if is_hovered {
                 rgba(0xF5F5F5FFu32)
             } else {
-                rgba(UiConstants::TEXT_SECONDARY_RGBA)
+                rgba(0xA6A8B2CCu32)
             };
 
             // WinUI 3 TabView surface colors (`App.xaml` Dark Theme):
@@ -466,8 +466,10 @@ impl TabBarView {
                 rgba(UiConstants::BG_NAV_BAR_RGBA)
             } else if is_file_drop_target {
                 rgba(0x0078D42Au32)
+            } else if is_hovered {
+                rgba(0xFFFFFF1Au32)
             } else {
-                rgba(0x00000000u32)
+                rgba(0x00000014u32)
             };
 
             let base_item_w = if is_pinned {
@@ -519,7 +521,9 @@ impl TabBarView {
                 .border_color(if is_file_drop_target || (is_dragged && !is_dragging_out) {
                     rgba(UiConstants::ACCENT_RGBA)
                 } else if is_active {
-                    rgba(UiConstants::CARD_STROKE_RGBA)
+                    rgba(0xFFFFFF24u32)
+                } else if is_hovered {
+                    rgba(0xFFFFFF1Au32)
                 } else {
                     rgba(0x00000000u32)
                 })
@@ -527,8 +531,8 @@ impl TabBarView {
 
             if !is_active && !is_dragged {
                 t = t.hover(|s| {
-                    s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA))
-                        .border_color(rgba(0xFFFFFF10u32))
+                    s.bg(rgba(0xFFFFFF1Au32))
+                        .border_color(rgba(0xFFFFFF1Au32))
                 });
             }
 
@@ -552,27 +556,76 @@ impl TabBarView {
                 );
             }
 
-            // WinUI 3 Selected Tab bottom flare ear arcs (seamlessly blending into NavigationToolbar)
+            // WinUI 3 Selected Tab bottom concave fillets (8x8 quarter-circle curves matching top corners)
             if is_active && !(is_dragged && !is_dragging_out) {
-                // Bottom-left outward flare ear
+                let fillet_color = rgba(UiConstants::BG_NAV_BAR_RGBA);
+                // Bottom-left outward concave fillet
                 t = t.child(
                     div()
                         .absolute()
-                        .left(px(-4.0))
+                        .left(px(-8.0))
                         .bottom(px(0.0))
-                        .w(px(4.0))
-                        .h(px(4.0))
-                        .bg(rgba(UiConstants::BG_NAV_BAR_RGBA)),
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    let r = 8.0_f32;
+                                    let k = r * 0.552_284_8;
+                                    let ox: f32 = bounds.origin.x.into();
+                                    let oy: f32 = bounds.origin.y.into();
+                                    let mut pb = PathBuilder::fill();
+                                    pb.move_to(point(px(ox + r), px(oy + r)));
+                                    pb.line_to(point(px(ox), px(oy + r)));
+                                    pb.cubic_bezier_to(
+                                        point(px(ox + r), px(oy)),
+                                        point(px(ox + k), px(oy + r)),
+                                        point(px(ox + r), px(oy + r - k)),
+                                    );
+                                    pb.line_to(point(px(ox + r), px(oy + r)));
+                                    if let Ok(path) = pb.build() {
+                                        window.paint_path(path, fillet_color);
+                                    }
+                                },
+                            )
+                            .w_full()
+                            .h_full(),
+                        ),
                 );
-                // Bottom-right outward flare ear
+                // Bottom-right outward concave fillet
                 t = t.child(
                     div()
                         .absolute()
-                        .right(px(-4.0))
+                        .right(px(-8.0))
                         .bottom(px(0.0))
-                        .w(px(4.0))
-                        .h(px(4.0))
-                        .bg(rgba(UiConstants::BG_NAV_BAR_RGBA)),
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .child(
+                            canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    let r = 8.0_f32;
+                                    let k = r * 0.552_284_8;
+                                    let ox: f32 = bounds.origin.x.into();
+                                    let oy: f32 = bounds.origin.y.into();
+                                    let mut pb = PathBuilder::fill();
+                                    pb.move_to(point(px(ox), px(oy + r)));
+                                    pb.line_to(point(px(ox), px(oy)));
+                                    pb.cubic_bezier_to(
+                                        point(px(ox + r), px(oy + r)),
+                                        point(px(ox), px(oy + r - k)),
+                                        point(px(ox + r - k), px(oy + r)),
+                                    );
+                                    pb.line_to(point(px(ox), px(oy + r)));
+                                    if let Ok(path) = pb.build() {
+                                        window.paint_path(path, fillet_color);
+                                    }
+                                },
+                            )
+                            .w_full()
+                            .h_full(),
+                        ),
                 );
             }
 

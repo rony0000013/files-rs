@@ -2725,10 +2725,11 @@ fn pdfium_instance() -> Option<&'static pdfium_render::prelude::Pdfium> {
 /// Files that Pdfium rejects (encrypted/broken) yield an error so callers can
 /// fall back to text extraction.
 #[cfg(windows)]
-pub fn render_pdf_pages(
+pub fn render_pdf_page_range(
     path: &FilesPath,
     out_dir: &std::path::Path,
     cache_key: &str,
+    start_page: i32,
     max_pages: i32,
     target_width: i32,
 ) -> Result<Vec<std::path::PathBuf>> {
@@ -2736,12 +2737,14 @@ pub fn render_pdf_pages(
     let pdfium = pdfium_instance().ok_or_else(|| anyhow!("pdfium unavailable"))?;
     let doc = pdfium.load_pdf_from_file(path.as_path(), None)?;
     let pages = doc.pages();
-    let count = pages.len().min(max_pages);
-    if count == 0 {
-        return Err(anyhow!("no pages"));
+    let total = pages.len();
+    let start = start_page.max(0);
+    let end = (start + max_pages.max(0)).min(total);
+    if start >= end {
+        return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for i in 0..count {
+    for i in start..end {
         let png_path = out_dir.join(format!("{}_pdf_p{:02}.png", cache_key, i + 1));
         if png_path.exists() {
             out.push(png_path);
@@ -2755,6 +2758,21 @@ pub fn render_pdf_pages(
         let _ = std::fs::create_dir_all(out_dir);
         img.save(&png_path)?;
         out.push(png_path);
+    }
+    Ok(out)
+}
+
+#[cfg(windows)]
+pub fn render_pdf_pages(
+    path: &FilesPath,
+    out_dir: &std::path::Path,
+    cache_key: &str,
+    max_pages: i32,
+    target_width: i32,
+) -> Result<Vec<std::path::PathBuf>> {
+    let out = render_pdf_page_range(path, out_dir, cache_key, 0, max_pages, target_width)?;
+    if out.is_empty() {
+        return Err(anyhow!("no pages"));
     }
     Ok(out)
 }

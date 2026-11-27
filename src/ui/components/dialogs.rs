@@ -372,6 +372,7 @@ pub struct SettingsPreReadData {
     pub disk_thumb_bytes: u64,
     pub gpu_thumb_cap: usize,
     pub ram_thumb_cap: usize,
+    pub installed_fonts: Vec<String>,
     pub toolbar_new_folder: bool,
     pub toolbar_new_file: bool,
     pub toolbar_cut: bool,
@@ -449,6 +450,21 @@ impl DialogsView {
         let gpu_thumb_cap = crate::ui::components::bounded_image_cache::gpu_cache_capacity_for_limit(
             config.experimental.thumbnail_cache_size_limit,
         );
+        static INSTALLED_FONTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let installed_fonts = INSTALLED_FONTS
+            .get_or_init(|| {
+                let mut names: Vec<String> = cx
+                    .text_system()
+                    .all_font_names()
+                    .into_iter()
+                    .filter(|n| !n.starts_with('@') && !n.starts_with('.'))
+                    .collect();
+                names.sort_by_key(|a| a.to_ascii_lowercase());
+                names.dedup();
+                names
+            })
+            .clone();
+
         SettingsPreReadData {
             active_tab: state.active_settings_tab,
             config,
@@ -461,6 +477,7 @@ impl DialogsView {
             disk_thumb_bytes: state.settings_ui.disk_thumb_bytes,
             gpu_thumb_cap,
             ram_thumb_cap,
+            installed_fonts,
             toolbar_new_folder: tb.is_visible("new_folder"),
             toolbar_new_file: tb.is_visible("new_file"),
             toolbar_cut: tb.is_visible("cut"),
