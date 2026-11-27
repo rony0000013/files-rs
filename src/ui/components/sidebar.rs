@@ -151,48 +151,48 @@ impl SidebarView {
             sidebar_el = sidebar_el.child(
                 div()
                     .mx(px(8.0))
-                    .mb(px(4.0))
+                    .mb(px(6.0))
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
-                    .bg(rgba(0x60CDFF18u32))
+                    .bg(rgba(0xFFFFFF0Cu32))
                     .border(px(1.0))
-                    .border_color(rgba(0x60CDFF55u32))
+                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(13.0))
                                     .font_family(UiConstants::FONT_ICONS)
-                                    .text_color(rgb(0x60CDFF))
-                                    .child("\u{E76F}"),
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .child("\u{E700}"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(12.5))
                                     .font_weight(FontWeight(600.0))
                                     .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                    .child("Reorder"),
+                                    .child("Reorder Sidebar"),
                             ),
                     )
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(3.0))
+                            .px(px(10.0))
+                            .py(px(4.0))
                             .rounded(px(4.0))
                             .bg(rgba(UiConstants::ACCENT_RGBA))
                             .hover(|s| s.bg(rgb(0x1A86D9)))
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(5.0))
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
                                 v_done.update(cx, |this, cx| {
@@ -203,14 +203,14 @@ impl SidebarView {
                             })
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(px(10.5))
                                     .font_family(UiConstants::FONT_ICONS)
                                     .text_color(rgb(0xFFFFFF))
                                     .child("\u{E73E}"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight(600.0))
                                     .text_color(rgb(0xFFFFFF))
                                     .child("Done"),
@@ -669,13 +669,13 @@ impl SidebarView {
                 .rounded(px(5.0))
                 .border(px(1.0))
                 .border_color(if is_dragging_this {
-                    rgb(0x60CDFF)
+                    rgba(UiConstants::ACCENT_RGBA)
                 } else {
-                    rgba(0xFFFFFF1Au32)
+                    rgba(UiConstants::CARD_STROKE_RGBA)
                 })
                 .cursor_row_resize()
                 .bg(if is_dragging_this {
-                    rgba(0x60CDFF22u32)
+                    rgba(0xFFFFFF18u32)
                 } else {
                     rgba(0xFFFFFF08u32)
                 })
@@ -757,10 +757,10 @@ impl SidebarView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(12.0))
+                                .text_size(px(11.0))
                                 .font_family(UiConstants::FONT_ICONS)
-                                .text_color(rgb(0x60CDFF))
-                                .child("\u{E76F}"),
+                                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                .child("\u{E700}"),
                         ),
                 )
                 .on_mouse_down(MouseButton::Left, {
@@ -1268,6 +1268,7 @@ impl SidebarView {
         tip_template: SidebarTooltipData,
         view: Entity<crate::app::AppWindow>,
     ) -> Stateful<Div> {
+        let key = tip_template.title.clone();
         el.on_hover(move |hovered: &bool, window: &mut Window, cx: &mut App| {
             let pos = window.mouse_position();
             if *hovered {
@@ -1277,8 +1278,9 @@ impl SidebarView {
                     this.start_sidebar_tooltip(data, cx);
                 });
             } else {
+                let k = key.clone();
                 view.update(cx, |this, cx| {
-                    this.stop_sidebar_tooltip(cx);
+                    this.stop_sidebar_tooltip_if_key(&k, cx);
                 });
             }
         })
@@ -1383,9 +1385,8 @@ impl SidebarView {
                 }));
         let reorder_mode = state.reorder_mode;
 
-        // Pinned locations (excluding RecycleBin) and Tags are draggable/reorderable!
-        let is_draggable = !matches!(item_id, SidebarItemId::RecycleBin)
-            && (section.id == SectionId::Favorites || section.id == SectionId::Tags);
+        // All section items (Pinned, Recycle Bin, Drives, Cloud Drives, WSL, Tags, etc.) are reorderable!
+        let is_draggable = true;
         let is_dragging_this = state.drag_item == Some((section.id, idx));
 
         let mut item_el = div()
@@ -1453,37 +1454,24 @@ impl SidebarView {
 
         if reorder_mode {
             if is_draggable {
-                let can_up = idx > 0
-                    && !matches!(section.items[idx - 1].id, SidebarItemId::RecycleBin);
-                let can_down = idx + 1 < section.items.len()
-                    && !matches!(section.items[idx + 1].id, SidebarItemId::RecycleBin);
+                let can_up = idx > 0;
+                let can_down = idx + 1 < section.items.len();
                 let v_up = view.clone();
                 let v_down = view.clone();
                 let sec_id = section.id;
 
-                // Draggable: grip + up/down icons, grab cursor, swap on mouse move, start drag on mouse down
+                // Draggable: clean Fluent row with up/down arrows and muted drag grip
                 item_el = item_el
+                    .h(px(32.0))
                     .cursor_row_resize()
-                    .border(px(1.0))
-                    .border_color(if is_dragging_this {
-                        rgb(0x60CDFF)
-                    } else {
-                        rgba(0xFFFFFF12u32)
-                    })
                     .bg(if is_dragging_this {
-                        rgba(0x60CDFF22u32)
+                        rgba(0xFFFFFF18u32)
                     } else if is_active {
                         rgba(UiConstants::BG_ITEM_SELECTED_RGBA)
                     } else {
-                        rgba(0xFFFFFF06u32)
+                        rgba(0x00000000u32)
                     })
-                    .hover(|style| {
-                        style.bg(if is_active {
-                            rgba(UiConstants::BG_ITEM_SELECTED_HOVER_RGBA)
-                        } else {
-                            rgba(UiConstants::BG_ITEM_HOVER_RGBA)
-                        })
-                    })
+                    .hover(|style| style.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
                     .child(
                         div()
                             .flex()
@@ -1492,13 +1480,13 @@ impl SidebarView {
                             .flex_shrink_0()
                             .child(
                                 div()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .rounded(px(4.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(9.5))
+                                    .text_size(px(10.0))
                                     .font_family(UiConstants::FONT_ICONS)
                                     .text_color(if can_up {
                                         rgba(UiConstants::TEXT_PRIMARY_RGBA)
@@ -1507,7 +1495,7 @@ impl SidebarView {
                                     })
                                     .when(can_up, |d| {
                                         d.cursor_pointer()
-                                            .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                            .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
                                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                                 cx.stop_propagation();
                                                 v_up.update(cx, |this, cx| {
@@ -1521,13 +1509,13 @@ impl SidebarView {
                             )
                             .child(
                                 div()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .rounded(px(4.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(9.5))
+                                    .text_size(px(10.0))
                                     .font_family(UiConstants::FONT_ICONS)
                                     .text_color(if can_down {
                                         rgba(UiConstants::TEXT_PRIMARY_RGBA)
@@ -1536,7 +1524,7 @@ impl SidebarView {
                                     })
                                     .when(can_down, |d| {
                                         d.cursor_pointer()
-                                            .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                            .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
                                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                                 cx.stop_propagation();
                                                 v_down.update(cx, |this, cx| {
@@ -1550,15 +1538,15 @@ impl SidebarView {
                             )
                             .child(
                                 div()
-                                    .w(px(16.0))
-                                    .h(px(18.0))
+                                    .w(px(18.0))
+                                    .h(px(20.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .text_size(px(11.0))
                                     .font_family(UiConstants::FONT_ICONS)
-                                    .text_color(rgb(0x60CDFF))
-                                    .child("\u{E76F}"),
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .child("\u{E700}"),
                             ),
                     )
                     .on_mouse_down(MouseButton::Left, {

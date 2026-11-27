@@ -606,6 +606,9 @@ pub struct SidebarConfig {
     /// Persisted collapsed state of sections (SectionId -> collapsed bool)
     #[serde(default)]
     pub section_collapsed: Option<std::collections::HashMap<String, bool>>,
+    /// Persisted item order within each section (SectionId -> ordered item keys)
+    #[serde(default)]
+    pub section_item_order: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl Default for SidebarConfig {
@@ -620,6 +623,7 @@ impl Default for SidebarConfig {
             section_order: None,
             hidden_sections: None,
             section_collapsed: None,
+            section_item_order: std::collections::HashMap::new(),
         }
     }
 }

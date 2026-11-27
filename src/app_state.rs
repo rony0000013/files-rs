@@ -702,6 +702,8 @@ pub struct AppWindow {
     pub button_tooltip_task: Option<Task<()>>,
     /// Hover tooltip state for sidebar items
     pub sidebar_tooltip: Option<SidebarTooltipData>,
+    /// Key of the currently hovered sidebar item (prevents adjacent-row hover-leave races)
+    pub sidebar_tooltip_key: Option<String>,
     /// Active sidebar tooltip timer task
     pub sidebar_tooltip_task: Option<Task<()>>,
     /// Lightweight hover label for context-menu toolbar buttons and classic

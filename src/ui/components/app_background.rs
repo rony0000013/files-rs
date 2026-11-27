@@ -45,7 +45,8 @@ impl AppBackground {
                     .left(px(geo.left))
                     .top(px(geo.top))
                     .w(px(geo.w))
-                    .h(px(geo.h)),
+                    .h(px(geo.h))
+                    .object_fit(ObjectFit::Cover),
             );
         }
 

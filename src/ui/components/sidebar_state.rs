@@ -109,6 +109,15 @@ pub enum SidebarItemId {
     RecycleBin,
 }
 
+fn wsl_distro_root(name: &str) -> FilesPath {
+    let localhost = format!(r"\\wsl.localhost\{}", name);
+    if std::path::Path::new(&localhost).exists() {
+        FilesPath::new(localhost)
+    } else {
+        FilesPath::new(format!(r"\\wsl$\{}", name))
+    }
+}
+
 impl SidebarItemId {
     pub fn get_path(&self) -> Option<FilesPath> {
         match self {
@@ -125,6 +134,7 @@ impl SidebarItemId {
             #[cfg(windows)]
             Self::Drive { root, .. } => Some(root.clone()),
             Self::CloudDrive { root, .. } => Some(root.clone()),
+            Self::WslDistro(name) => Some(wsl_distro_root(name)),
             Self::RecycleBin => {
                 #[cfg(windows)]
                 {
@@ -388,6 +398,62 @@ impl SidebarState {
 
         // Update display order to match current section order
         self.section_display_order = self.sections.iter().map(|s| s.id).collect();
+        self.apply_section_item_orders(&config.sidebar.section_item_order);
+    }
+
+    pub fn item_order_key(item: &SidebarItem) -> String {
+        match &item.id {
+            SidebarItemId::Pinned(p) => format!("pin:{}", normalize_pinned_dedup_key(p.as_path())),
+            SidebarItemId::RecycleBin => "recycle_bin".to_string(),
+            SidebarItemId::Drive { root, .. } => {
+                format!("drive:{}", normalize_pinned_dedup_key(root.as_path()))
+            }
+            SidebarItemId::CloudDrive { root, .. } => {
+                format!("cloud:{}", normalize_pinned_dedup_key(root.as_path()))
+            }
+            SidebarItemId::WslDistro(name) => format!("wsl:{}", name.to_ascii_lowercase()),
+            SidebarItemId::Tag(t) => format!("tag:{}", t.to_ascii_lowercase()),
+            SidebarItemId::Library(l) => format!("lib:{}", l.to_ascii_lowercase()),
+            SidebarItemId::Network => "network".to_string(),
+        }
+    }
+
+    pub fn apply_section_item_orders(
+        &mut self,
+        order_map: &std::collections::HashMap<String, Vec<String>>,
+    ) {
+        for section in &mut self.sections {
+            let key = format!("{:?}", section.id);
+            let Some(saved_keys) = order_map.get(&key) else {
+                continue;
+            };
+            if saved_keys.is_empty() {
+                continue;
+            }
+            let mut reordered = Vec::with_capacity(section.items.len());
+            for k in saved_keys {
+                if let Some(pos) = section
+                    .items
+                    .iter()
+                    .position(|it| Self::item_order_key(it) == *k)
+                {
+                    reordered.push(section.items.remove(pos));
+                }
+            }
+            reordered.append(&mut section.items);
+            section.items = reordered;
+        }
+    }
+
+    pub fn section_item_orders_map(&self) -> std::collections::HashMap<String, Vec<String>> {
+        let mut map = std::collections::HashMap::new();
+        for section in &self.sections {
+            let keys: Vec<String> = section.items.iter().map(Self::item_order_key).collect();
+            if !keys.is_empty() {
+                map.insert(format!("{:?}", section.id), keys);
+            }
+        }
+        map
     }
 
     /// Update drive metadata and rebuild the Drives and Cloud Drives sidebar sections
@@ -447,6 +513,8 @@ impl SidebarState {
                 })
                 .collect();
         }
+        let cfg = AppConfig::load();
+        self.apply_section_item_orders(&cfg.sidebar.section_item_order);
     }
 
     #[cfg(not(windows))]
@@ -492,11 +560,26 @@ impl SidebarState {
         }
     }
 
+    fn cached_wsl_path(name: &str) -> Option<&'static FilesPath> {
+        static WSL_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<String, &'static FilesPath>>,
+        > = std::sync::OnceLock::new();
+        let map = WSL_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&p) = guard.get(name) {
+            return Some(p);
+        }
+        let leaked: &'static FilesPath = Box::leak(Box::new(wsl_distro_root(name)));
+        guard.insert(name.to_string(), leaked);
+        Some(leaked)
+    }
+
     pub fn item_expandable_path(item: &SidebarItem) -> Option<&FilesPath> {
         match &item.id {
             SidebarItemId::Pinned(path) if is_expandable_fs_path(path) => Some(path),
             SidebarItemId::Drive { root, .. } if is_expandable_fs_path(root) => Some(root),
             SidebarItemId::CloudDrive { root, .. } if is_expandable_fs_path(root) => Some(root),
+            SidebarItemId::WslDistro(name) => Self::cached_wsl_path(name),
             SidebarItemId::Library(name) => {
                 Self::cached_library_path(name).filter(|path| is_expandable_fs_path(path))
             }
@@ -792,28 +875,11 @@ impl SidebarState {
             self.save_width();
         }
     }
-    /// Enter reorder mode for drag-and-drop section reordering.
-    /// Enables visual indication and interacts with UI to allow reordering.
-    /// Collapses all non-draggable sections, keeps Favorites and Tags expanded for item reordering.
+    /// Enter reorder mode for drag-and-drop section & item reordering.
+    /// Keeps sections in their current expanded/collapsed state so subitems in any section can be reordered.
     pub fn enter_reorder_mode(&mut self) {
         self.reorder_mode = true;
-        // Backup current collapsed states so we can restore on exit
-        let mut backup = Vec::new();
-        for section in &self.sections {
-            backup.push((section.id, section.collapsed));
-        }
-        self.reorder_collapsed_backup = Some(backup);
-        // Collapse all sections that don't have draggable items (Favorites & Tags are draggable)
-        for section in &mut self.sections {
-            match section.id {
-                SectionId::Favorites | SectionId::Tags => {
-                    section.collapsed = false; // Keep expanded for item reordering
-                }
-                _ => {
-                    section.collapsed = true; // Collapse non-draggable sections
-                }
-            }
-        }
+        self.reorder_collapsed_backup = None;
     }
     /// Exit reorder mode.
     /// Disables reordering and resets any temporary state.
@@ -870,13 +936,11 @@ impl SidebarState {
         self.drag_item = None;
     }
 
-    /// Swap two items within a section during reorder (never moves RecycleBin).
+    /// Swap any two items within any section during reorder (including RecycleBin, Drives, Cloud, WSL, Tags).
     pub fn swap_items(&mut self, section_id: SectionId, from_idx: usize, to_idx: usize) {
         if let Some(section) = self.sections.iter_mut().find(|s| s.id == section_id)
             && from_idx < section.items.len()
             && to_idx < section.items.len()
-            && !matches!(section.items[from_idx].id, SidebarItemId::RecycleBin)
-            && !matches!(section.items[to_idx].id, SidebarItemId::RecycleBin)
         {
             section.items.swap(from_idx, to_idx);
         }
@@ -1503,9 +1567,11 @@ mod tests {
     }
 
     #[test]
-    fn test_sidebar_item_id_wsl_distro_returns_none() {
+    fn test_sidebar_item_id_wsl_distro_returns_unc_path() {
         let item_id = SidebarItemId::WslDistro("Ubuntu".to_string());
-        assert_eq!(item_id.get_path(), None);
+        let path = item_id.get_path().expect("WSL distro should resolve to UNC root");
+        let s = path.to_string_lossy();
+        assert!(s.starts_with("\\\\wsl") && s.ends_with("Ubuntu"), "unexpected WSL path: {s}");
     }
 
     #[test]

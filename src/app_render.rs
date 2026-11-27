@@ -293,9 +293,11 @@ impl Render for AppWindow {
         let mica_geo = if mica_enabled {
             let b = window.bounds();
             let s = window.scale_factor().max(0.5);
-            crate::wallpaper_mica::placement(
+            crate::wallpaper_mica::placement_for_window(
                 f32::from(b.origin.x),
                 f32::from(b.origin.y),
+                f32::from(live_size.width),
+                f32::from(live_size.height),
                 s,
             )
         } else {
@@ -834,10 +836,27 @@ impl Render for AppWindow {
                     let mods = event.modifiers;
                     let click_x: f32 = event.position.x.into();
                     let click_y: f32 = event.position.y.into();
-                    let pressed_left = event.dragging();
+                    let pressed_left = event.pressed_button == Some(MouseButton::Left);
                     view_drag_move.update(cx, |this, cx| {
                         if this.apply_active_text_drag_move(click_x, click_y, pressed_left, win) {
                             cx.notify();
+                        }
+                        if let Some(DialogType::CustomProperties { ref mut state }) =
+                            this.state.active_dialog
+                            && let Some((sx, sy, ox, oy)) = state.drag_anchor
+                        {
+                            if pressed_left {
+                                let vp = win.viewport_size();
+                                let max_x = ((f32::from(vp.width) - 620.0) * 0.5).max(0.0);
+                                let max_y = ((f32::from(vp.height) - 530.0) * 0.5).max(0.0);
+                                state.dialog_offset = (
+                                    (ox + (click_x - sx)).clamp(-max_x, max_x),
+                                    (oy + (click_y - sy)).clamp(-max_y, max_y),
+                                );
+                                cx.notify();
+                            } else {
+                                state.drag_anchor = None;
+                            }
                         }
                         if let Some(DialogType::CustomProperties { ref mut state }) =
                             this.state.active_dialog

@@ -143,7 +143,8 @@ pub fn invalidate_path_and_ancestors(changed_path: &Path) {
     };
     let mut cur = Some(changed_path);
     while let Some(p) = cur {
-        if let Some(entry) = guard.get_mut(p) {
+        let key = normalize_key(p);
+        if let Some(entry) = guard.get_mut(&key) {
             entry.dirty = true;
         }
         cur = p.parent();
@@ -248,10 +249,11 @@ fn walk_parallel_bottom_up(
         return 0;
     }
 
+    let norm_dir = normalize_key(dir);
     let dir_sig = fast_dir_signature(dir).unwrap_or(0);
     if !force_full && depth > 0
         && let Ok(guard) = size_cache().try_read()
-            && let Some(existing) = guard.get(dir)
+            && let Some(existing) = guard.get(&norm_dir)
                 && !existing.dirty && dir_sig != 0 && existing.sig == dir_sig {
                     return existing.size;
                 }
@@ -294,7 +296,7 @@ fn walk_parallel_bottom_up(
     if depth <= 16
         && let Ok(mut batch) = collected.lock() {
             batch.push((
-                dir.to_path_buf(),
+                norm_dir,
                 CacheEntry {
                     sig: dir_sig,
                     size: total,
@@ -346,7 +348,7 @@ pub fn ensure_persistent_cache_loaded() {
         };
         if let (Ok(sig), Ok(size)) = (sig_s.parse::<u64>(), size_s.parse::<u64>()) {
             loaded.insert(
-                PathBuf::from(path_s),
+                normalize_key(Path::new(path_s)),
                 CacheEntry {
                     sig,
                     size,
@@ -420,10 +422,20 @@ pub fn index_all_drives_background(drive_roots: Vec<PathBuf>, force_full: bool) 
     }
     std::thread::spawn(move || {
         ensure_persistent_cache_loaded();
+        let mut did_work = false;
         for root in drive_roots {
             if !root.exists() {
                 continue;
             }
+            let norm_root = normalize_key(&root);
+            if !force_full
+                && cached_folder_count() > 0
+                && let Ok(guard) = size_cache().read()
+                && guard.get(&norm_root).is_some_and(|e| !e.dirty)
+            {
+                continue;
+            }
+            did_work = true;
             let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(2048));
             let total = walk_parallel_bottom_up(&root, 0, force_full, &collected);
             let root_sig = fast_dir_signature(&root).unwrap_or(0);
@@ -434,7 +446,7 @@ pub fn index_all_drives_background(drive_roots: Vec<PathBuf>, force_full: bool) 
                     }
                 }
                 guard.insert(
-                    root,
+                    norm_root,
                     CacheEntry {
                         sig: root_sig,
                         size: total,
@@ -444,7 +456,9 @@ pub fn index_all_drives_background(drive_roots: Vec<PathBuf>, force_full: bool) 
                 CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
             }
         }
-        save_persistent_cache();
+        if did_work {
+            save_persistent_cache();
+        }
         DRIVE_INDEXING_ACTIVE.store(false, Ordering::SeqCst);
     });
 }

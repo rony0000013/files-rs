@@ -283,15 +283,31 @@ pub fn ensure_async() {
 /// origin. Pure math over the in-memory cache — zero I/O, so tracking is
 /// instant even mid-drag.
 pub fn placement(win_x: f32, win_y: f32, scale: f32) -> Option<MicaGeo> {
+    placement_for_window(win_x, win_y, 0.0, 0.0, scale)
+}
+
+/// Same as `placement`, but guarantees the blur covers at least `(win_w, win_h)`
+/// with no uncovered margin on startup or DPI changes.
+pub fn placement_for_window(
+    win_x: f32,
+    win_y: f32,
+    win_w: f32,
+    win_h: f32,
+    scale: f32,
+) -> Option<MicaGeo> {
     let s = scale.max(0.5);
     let (path, vw, vh) = full_slot().read().ok().and_then(|g| g.clone())?;
     let v = virtual_screen();
+    let w = (vw as f32 / s).max(win_w);
+    let h = (vh as f32 / s).max(win_h);
+    let left = (v.x as f32 / s - win_x).min(0.0);
+    let top = (v.y as f32 / s - win_y).min(0.0);
     Some(MicaGeo {
         path,
-        left: v.x as f32 / s - win_x,
-        top: v.y as f32 / s - win_y,
-        w: vw as f32 / s,
-        h: vh as f32 / s,
+        left,
+        top,
+        w,
+        h,
     })
 }
 

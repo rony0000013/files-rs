@@ -41,6 +41,7 @@ impl AppWindow {
             button_tooltip: None,
             button_tooltip_task: None,
             sidebar_tooltip: None,
+            sidebar_tooltip_key: None,
             sidebar_tooltip_task: None,
             menu_tip: None,
             hover_timer_task: None,
@@ -5278,6 +5279,14 @@ impl AppWindow {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
+        if matches!(
+            self.state.pane_view(pane_focus).target,
+            crate::ui::views::types::ViewTarget::Settings
+        ) {
+            self.refresh_drives_async(cx);
+            cx.notify();
+            return;
+        }
         let path = self.state.pane_view(pane_focus).primary_path.clone();
         self.refresh_drives_async(cx);
         self.navigate_pane(path, pane_focus, cx);
@@ -8726,13 +8735,15 @@ impl AppWindow {
         }
     }
 
-    /// Schedule a rich sidebar item tooltip after a 500 ms hover delay.
+    /// Schedule a rich sidebar item tooltip after a 250 ms hover delay.
     pub fn start_sidebar_tooltip(&mut self, data: SidebarTooltipData, cx: &mut Context<Self>) {
+        self.sidebar_tooltip_key = Some(data.title.clone());
         self.sidebar_tooltip_task = None;
         if self.sidebar_tooltip.take().is_some() {
             cx.notify();
         }
 
+        let expected_key = data.title.clone();
         let mut async_app = cx.to_async();
         let task = cx.spawn(
             move |this_weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
@@ -8743,8 +8754,10 @@ impl AppWindow {
 
                 this_weak
                     .update(&mut async_app, |this, cx| {
-                        this.sidebar_tooltip = Some(data);
-                        cx.notify();
+                        if this.sidebar_tooltip_key.as_deref() == Some(expected_key.as_str()) {
+                            this.sidebar_tooltip = Some(data);
+                            cx.notify();
+                        }
                     })
                     .ok();
             },
@@ -8755,9 +8768,17 @@ impl AppWindow {
 
     /// Clear sidebar tooltip and cancel any pending hover timer.
     pub fn stop_sidebar_tooltip(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_tooltip_key = None;
         self.sidebar_tooltip_task = None;
         if self.sidebar_tooltip.take().is_some() {
             cx.notify();
+        }
+    }
+
+    /// Clear sidebar tooltip only if `key` is still the active hovered item.
+    pub fn stop_sidebar_tooltip_if_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.sidebar_tooltip_key.as_deref() == Some(key) {
+            self.stop_sidebar_tooltip(cx);
         }
     }
 

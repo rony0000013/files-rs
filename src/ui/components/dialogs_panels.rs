@@ -141,13 +141,41 @@ impl crate::ui::components::dialogs::DialogsView {
             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                 cx.stop_propagation();
                 if is_standalone_window {
+                    #[cfg(target_os = "windows")]
+                    {
+                        use raw_window_handle::HasWindowHandle;
+                        use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+                        use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            GetCursorPos, PostMessageW, HTCAPTION, SC_MOVE, WM_SYSCOMMAND,
+                        };
+                        if let Ok(raw_handle) = HasWindowHandle::window_handle(window)
+                            && let raw_window_handle::RawWindowHandle::Win32(win32) =
+                                raw_handle.as_raw()
+                        {
+                            let hwnd = HWND(win32.hwnd.get() as *mut _);
+                            unsafe {
+                                let _ = ReleaseCapture();
+                                let mut pt = POINT::default();
+                                let _ = GetCursorPos(&mut pt);
+                                let lparam = (((pt.y as usize) & 0xFFFF) << 16)
+                                    | ((pt.x as usize) & 0xFFFF);
+                                let _ = PostMessageW(
+                                    Some(hwnd),
+                                    WM_SYSCOMMAND,
+                                    WPARAM((SC_MOVE as usize) | (HTCAPTION as usize)),
+                                    LPARAM(lparam as isize),
+                                );
+                            }
+                        }
+                    }
+                    #[cfg(not(windows))]
                     window.start_window_move();
                 } else {
                     let mx: f32 = ev.position.x.into();
                     let my: f32 = ev.position.y.into();
                     v_title_drag.update(cx, |this, _cx| {
-                        if let Some(state) = this.properties_state_mut()
-                        {
+                        if let Some(state) = this.properties_state_mut() {
                             state.drag_anchor =
                                 Some((mx, my, state.dialog_offset.0, state.dialog_offset.1));
                         }

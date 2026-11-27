@@ -37,52 +37,98 @@ impl MainView {
                 data.ui_state.search_focused,
                 view.clone(),
             ))
-            .child(
+            .child({
+                let max_off: f32 = state.scroll_handle.max_offset().height.into();
+                let cur_off: f32 = (-f32::from(state.scroll_handle.offset().y)).max(0.0);
+                let vp_h: f32 = f32::from(state.scroll_handle.bounds().size.height).max(1.0);
+                let track_h = (vp_h - 16.0).max(40.0);
+                let thumb_h = if max_off > 1.0 {
+                    ((vp_h / (vp_h + max_off)) * track_h).clamp(28.0, track_h)
+                } else {
+                    0.0
+                };
+                let thumb_top = if max_off > 1.0 {
+                    (cur_off / max_off).clamp(0.0, 1.0) * (track_h - thumb_h)
+                } else {
+                    0.0
+                };
+
                 div()
-                    .id("settings-content-scroll")
-                    .flex()
-                    .flex_col()
-                    .flex_grow()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .min_h(px(0.0))
                     .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&state.scroll_handle)
-                    .on_scroll_wheel(crate::ui::components::bouncy_scroll::smooth_scroll_handle_wheel(
-                        view.clone(),
-                        |app_state| &mut app_state.main_view.bouncy_scroll,
-                        |app_state| &app_state.main_view.scroll_handle,
-                    ))
-                    .px(px(28.0))
-                    .py(px(20.0))
                     .child(
                         div()
-                            .max_w(px(1000.0))
-                            .w_full()
+                            .id("settings-content-scroll")
                             .flex()
                             .flex_col()
-                            .children(if !is_searching {
-                                vec![
-                                    div()
-                                        .text_size(px(22.0))
-                                        .text_color(rgba(palette.text_primary_rgba))
-                                        .font_weight(FontWeight(600.0))
-                                        .pb(px(14.0))
-                                        .child(Self::settings_page_title(active_tab))
-                                        .into_any_element(),
-                                ]
-                            } else {
-                                vec![]
-                            })
+                            .w_full()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&state.scroll_handle)
+                            .on_scroll_wheel(crate::ui::components::bouncy_scroll::smooth_scroll_handle_wheel(
+                                view.clone(),
+                                |app_state| &mut app_state.main_view.bouncy_scroll,
+                                |app_state| &app_state.main_view.scroll_handle,
+                            ))
+                            .px(px(28.0))
+                            .py(px(20.0))
                             .child(
-                                crate::ui::components::dialogs::DialogsView::build_settings_content(
-                                    active_tab,
-                                    config,
-                                    data,
-                                    view.clone(),
-                                ),
+                                div()
+                                    .max_w(px(1000.0))
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .children(if !is_searching {
+                                        vec![
+                                            div()
+                                                .text_size(px(22.0))
+                                                .text_color(rgba(palette.text_primary_rgba))
+                                                .font_weight(FontWeight(600.0))
+                                                .pb(px(14.0))
+                                                .child(Self::settings_page_title(active_tab))
+                                                .into_any_element(),
+                                        ]
+                                    } else {
+                                        vec![]
+                                    })
+                                    .child(
+                                        crate::ui::components::dialogs::DialogsView::build_settings_content(
+                                            active_tab,
+                                            config,
+                                            data,
+                                            view.clone(),
+                                        ),
+                                    ),
                             ),
-                    ),
-            )
+                    )
+                    .children(if max_off > 1.0 {
+                        Some(
+                            div()
+                                .absolute()
+                                .top(px(8.0))
+                                .right(px(4.0))
+                                .w(px(6.0))
+                                .h(px(track_h))
+                                .rounded(px(3.0))
+                                .bg(rgba(0xFFFFFF0Cu32))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(thumb_top))
+                                        .left(px(0.0))
+                                        .w(px(6.0))
+                                        .h(px(thumb_h))
+                                        .rounded(px(3.0))
+                                        .bg(rgba(0xFFFFFF48u32)),
+                                ),
+                        )
+                    } else {
+                        None
+                    })
+            })
     }
 
     /// Build the 240px left Settings navigation sidebar (`SettingsPage.xaml` `SettingsSidebar` parity).

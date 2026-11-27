@@ -2763,10 +2763,19 @@ impl AppWindow {
         }
 
         if needs_refresh {
-            self.refresh(cx);
+            if matches!(
+                self.state.main_view.target,
+                crate::ui::views::types::ViewTarget::Directory(_)
+            ) {
+                let p = self.state.main_view.primary_path.clone();
+                self.navigate_pane(p, crate::core::navigation_manager::PaneFocus::Primary, cx);
+            }
             if matches!(
                 self.state.main_view.pane_type,
                 crate::ui::views::main_view::PaneType::Dual
+            ) && matches!(
+                self.state.secondary_view.target,
+                crate::ui::views::types::ViewTarget::Directory(_)
             ) {
                 self.refresh_secondary_pane(cx);
             }
@@ -6155,6 +6164,7 @@ impl AppWindow {
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let pinned_locations = self.state.sidebar.pinned_paths_ordered();
+        let section_item_order = self.state.sidebar.section_item_orders_map();
 
         let settings = self.state.settings.clone();
         settings.update(cx, |s, _cx| {
@@ -6167,6 +6177,7 @@ impl AppWindow {
             s.config.sidebar.hidden_sections = Some(hidden_sections);
             s.config.sidebar.section_collapsed = Some(section_collapsed);
             s.config.sidebar.expanded_paths = expanded_paths;
+            s.config.sidebar.section_item_order = section_item_order;
             if !pinned_locations.is_empty() {
                 s.config.sidebar.pinned_locations = pinned_locations;
             }

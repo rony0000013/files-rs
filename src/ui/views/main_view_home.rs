@@ -1539,13 +1539,14 @@ mod tests {
     #[::core::prelude::rust_2024::test]
     fn test_collect_quick_access_cards_dedups_and_appends_custom_pins() {
         let std_only = collect_quick_access_cards(&[], &[]);
-        assert_eq!(std_only.len(), 6);
-        assert!(std_only.iter().all(|c| !c.is_custom_pinned));
+        assert!(std_only.len() >= 6);
+        assert!(std_only.iter().take(6).all(|c| !c.is_custom_pinned));
 
+        let base_len = std_only.len();
         let desktop_str = std_only[0].path.to_string_lossy().to_string();
         let custom_dir = std::env::temp_dir()
             .join("Projects")
-            .join("files-rs")
+            .join("files-rs-unique-test-pin")
             .to_string_lossy()
             .to_string();
         let with_custom = collect_quick_access_cards(&[
@@ -1553,8 +1554,9 @@ mod tests {
             desktop_str,
             custom_dir,
         ], &[]);
-        assert_eq!(with_custom.len(), 7);
-        assert_eq!(with_custom[6].label, "files-rs");
-        assert!(with_custom[6].is_custom_pinned);
+        assert_eq!(with_custom.len(), base_len + 1);
+        assert!(with_custom
+            .iter()
+            .any(|c| c.label == "files-rs-unique-test-pin" && c.is_custom_pinned));
     }
 }

@@ -12,21 +12,18 @@ pub fn enumerate_quick_access_pinned_dirs() -> Vec<FilesPath> {
     use windows::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName,
         SIGDN_FILESYSPATH,
     };
-    use windows::core::{w, GUID, Interface};
-
-    // System.Home.IsPinned: {A09F084E-AD41-489F-8076-AA5BE3082BCA}, pid 2
-    const PKEY_HOME_IS_PINNED: PROPERTYKEY = PROPERTYKEY {
-        fmtid: GUID::from_u128(0xA09F084E_AD41_489F_8076_AA5BE3082BCA),
-        pid: 2,
-    };
+    use windows::core::{w, Interface};
 
     let mut pins = Vec::new();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut pkey_pinned = PROPERTYKEY::default();
+        let has_pkey = PSGetPropertyKeyFromName(w!("System.Home.IsPinned"), &mut pkey_pinned).is_ok();
         let qa_item: Result<IShellItem, _> = SHCreateItemFromParsingName(
             w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"),
             None,
@@ -44,14 +41,15 @@ pub fn enumerate_quick_access_pinned_dirs() -> Vec<FilesPath> {
                 let Some(item) = item_opt[0].take() else {
                     break;
                 };
-                // Filter to pinned items (or include if IsPinned == true)
-                let is_pinned = item
-                    .cast::<IShellItem2>()
-                    .and_then(|item2| item2.GetBool(&PKEY_HOME_IS_PINNED))
-                    .map(|b| b.as_bool())
-                    .unwrap_or(false);
-                if !is_pinned {
-                    continue;
+                if has_pkey {
+                    let is_pinned = item
+                        .cast::<IShellItem2>()
+                        .and_then(|item2| item2.GetBool(&pkey_pinned))
+                        .map(|b| b.as_bool())
+                        .unwrap_or(false);
+                    if !is_pinned {
+                        continue;
+                    }
                 }
                 if let Ok(pwstr) = item.GetDisplayName(SIGDN_FILESYSPATH) {
                     let s = pwstr.to_string().unwrap_or_default();
