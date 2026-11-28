@@ -2014,7 +2014,7 @@ impl MainView {
                     .id("preview-table-xscroll")
                     .overflow_x_scroll()
                     .track_scroll(scroll)
-                    .on_scroll_wheel(move |event: &ScrollWheelEvent, _window: &mut Window, cx: &mut App| {
+                    .on_scroll(move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| {
                         let d = event.delta.pixel_delta(px(22.0));
                         let dx: f32 = d.x.into();
                         let dy: f32 = d.y.into();
@@ -2027,7 +2027,7 @@ impl MainView {
                         v_scroll.update(cx, |this, cx| {
                             let h = &this.state.main_view.preview_table_scroll;
                             let cur: f32 = h.offset().x.into();
-                            let min_x = -(f32::from(h.max_offset().width).max(0.0));
+                            let min_x = -(f32::from(h.max_offset().x).max(0.0));
                             let y = h.offset().y;
                             h.set_offset(gpui::point(px((cur + amt).clamp(min_x, 0.0)), y));
                             cx.notify();
@@ -4683,7 +4683,7 @@ impl MainView {
                                 .w_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&state.peek_scroll_handle)
-                                .on_scroll_wheel(smooth_scroll_handle_wheel(
+                                .on_scroll(smooth_scroll_handle_wheel(
                                     view,
                                     |app_state| &mut app_state.main_view.peek_bouncy_scroll,
                                     |app_state| &app_state.main_view.peek_scroll_handle,

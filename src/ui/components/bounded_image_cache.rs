@@ -7,10 +7,8 @@
 //! `cx.drop_image`, keeping GPU/RAM proportional to what's on screen plus a
 //! small scroll-back buffer.
 
-use futures::FutureExt;
 use gpui::{
-    App, Asset, AssetLogger, ImageAssetLoader, ImageCache, ImageCacheError, ImageCacheItem,
-    RenderImage, Resource, Window,
+    App, ImageCache, ImageCacheError, ImageCacheItem, RenderImage, Resource, Window,
 };
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -41,7 +39,7 @@ impl BoundedImageCache {
         self.max_entries = clamped;
         while self.map.len() > clamped {
             match self.map.pop_lru() {
-                Some((_, mut item)) => {
+                Some((_, item)) => {
                     if let Some(Ok(image)) = item.get() {
                         cx.drop_image(image, window.as_deref_mut());
                     }
@@ -75,17 +73,14 @@ impl ImageCache for BoundedImageCache {
         let key = gpui::hash(resource);
 
         if let Some(item) = self.map.get_mut(&key) {
-            return item.get();
+            return item.use_image(window);
         }
 
-        let fut = AssetLogger::<ImageAssetLoader>::load(resource.clone(), cx);
-        let task = cx.background_executor().spawn(fut).shared();
         // Evict least-recently-used entries (with GPU texture release) until
-        // there is room. Evicting a still-loading task is safe: the shared
-        // future is held alive by its waiter; a re-request re-inserts it.
+        // there is room.
         while self.map.len() >= self.max_entries {
             match self.map.pop_lru() {
-                Some((_, mut item)) => {
+                Some((_, item)) => {
                     if let Some(Ok(image)) = item.get() {
                         cx.drop_image(image, Some(window));
                     }
@@ -93,22 +88,10 @@ impl ImageCache for BoundedImageCache {
                 None => break,
             }
         }
-        self.map
-            .put(key, ImageCacheItem::Loading(task.clone()));
-
-        let entity = window.current_view();
-        window
-            .spawn(cx, {
-                async move |cx| {
-                    _ = task.await;
-                    cx.on_next_frame(move |_, cx| {
-                        cx.notify(entity);
-                    });
-                }
-            })
-            .detach();
-
-        None
+        let item = ImageCacheItem::new(resource, cx);
+        let res = item.use_image(window);
+        self.map.put(key, item);
+        res
     }
 }
 

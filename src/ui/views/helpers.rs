@@ -26,10 +26,10 @@ fn active_rename_input_mut(app: &mut crate::app::AppWindow) -> Option<&mut TextI
 fn focus_main_on_rename_click(
     app: &mut crate::app::AppWindow,
     win: &mut Window,
-    _cx: &mut Context<crate::app::AppWindow>,
+    cx: &mut Context<crate::app::AppWindow>,
 ) {
     if let Some(ref focus) = app.state.main_focus {
-        win.focus(focus);
+        win.focus(focus, cx);
     }
 }
 

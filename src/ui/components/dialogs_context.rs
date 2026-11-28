@@ -978,7 +978,7 @@ impl crate::ui::components::dialogs::DialogsView {
 
         // 4. Mouse Wheel Scroll Handler (closes open submenus on scroll like WinUI 3)
         let v_wheel = view.clone();
-        let wheel_handler = move |event: &ScrollWheelEvent, _: &mut Window, cx: &mut App| {
+        let wheel_handler = move |event: &ScrollEvent, _: &mut Window, cx: &mut App| {
             cx.stop_propagation();
             let dy: f32 = event.delta.pixel_delta(px(24.0)).y.into();
             v_wheel.update(cx, |this, cx| {
@@ -996,8 +996,8 @@ impl crate::ui::components::dialogs::DialogsView {
                 }
             });
         };
-        card = card.on_scroll_wheel(wheel_handler.clone());
-        items_viewport = items_viewport.on_scroll_wheel(wheel_handler);
+        card = card.on_scroll(wheel_handler.clone());
+        items_viewport = items_viewport.on_scroll(wheel_handler);
 
         card = card.child(items_viewport);
 
@@ -1234,7 +1234,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
                     .child(label.to_string()),
             )
-            .child(div().flex_grow())
+            .child(div().flex_grow(1.0))
             .children(trailing_el)
     }
 
@@ -2133,7 +2133,7 @@ impl crate::ui::components::dialogs::DialogsView {
             )
             .child(
                 div()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .ml(px(8.0))
                     .text_size(px(12.0))
                     .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
@@ -2646,7 +2646,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     })
                     .child(label),
             );
-            inner = inner.child(div().flex_grow());
+            inner = inner.child(div().flex_grow(1.0));
             if has_kids {
                 inner = inner.child(
                     div()

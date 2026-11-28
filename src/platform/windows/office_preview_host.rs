@@ -450,10 +450,3 @@ impl gpui::Element for OfficeHostElement {
         }
     }
 }
-
-impl gpui::IntoElement for OfficeHostElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}

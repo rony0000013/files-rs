@@ -231,14 +231,14 @@ impl SidebarView {
             .child(
                 div()
                     .id("sidebar-scroll-container")
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .flex_col()
                     .w_full()
                     .overflow_hidden()
                     .relative()
-                    .on_scroll_wheel({
+                    .on_scroll({
                         let view = view.clone();
-                        move |event: &ScrollWheelEvent, window: &mut Window, cx: &mut App| {
+                        move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
                             cx.stop_propagation();
                             let line_height = px(20.0);
                             let delta = event.delta.pixel_delta(line_height);
@@ -431,7 +431,7 @@ impl SidebarView {
                 )
                 .child(
                     div()
-                        .flex_grow()
+                        .flex_grow(1.0)
                         .min_w(px(0.0))
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -1058,7 +1058,7 @@ impl SidebarView {
             )
             .child(
                 div()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .overflow_hidden()
                     .text_size(px(13.0))
                     .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
@@ -1626,7 +1626,7 @@ impl SidebarView {
             )
             .child(
                 div()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .min_w(px(0.0))
                     .ml(px(2.0))
                     .overflow_hidden()
@@ -1893,7 +1893,7 @@ impl SidebarView {
             )
             .child(
                 div()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .min_w(px(0.0))
                     .ml(px(2.0))
                     .overflow_hidden()

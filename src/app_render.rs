@@ -197,7 +197,7 @@ impl Render for AppWindow {
         if self.state.main_focus.is_none() {
             let focus = cx.focus_handle();
             self.state.main_focus = Some(focus.clone());
-            window.focus(&focus);
+            window.focus(&focus, cx);
         }
         if self.state.breadcrumb_focus.is_none() {
             self.state.breadcrumb_focus = Some(cx.focus_handle());
@@ -205,7 +205,7 @@ impl Render for AppWindow {
         if self.state.pending_focus_main {
             self.state.pending_focus_main = false;
             if let Some(ref focus) = self.state.main_focus {
-                window.focus(focus);
+                window.focus(focus, cx);
             }
         }
         if self.state.pending_toggle_fullscreen {
@@ -344,7 +344,7 @@ impl Render for AppWindow {
                                 let main_focus = self.state.main_focus.clone().unwrap();
                                 move |_, window, cx| {
                                     // Refocus main content so keyboard events work
-                                    window.focus(&main_focus);
+                                    window.focus(&main_focus, cx);
                                     view.update(cx, |this, cx| {
                                         this.dismiss_omnibar(cx);
                                         this.commit_rename_if_active(cx);
@@ -387,7 +387,7 @@ impl Render for AppWindow {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .flex_grow()
+                                    .flex_grow(1.0)
                                     .h_full()
                                     .w_full()
                                     .child({
@@ -470,7 +470,7 @@ impl Render for AppWindow {
                                             .flex()
                                             .flex_row()
                                             .overflow_hidden()
-                                            .flex_grow()
+                                            .flex_grow(1.0)
                                             .h_full()
                                             .w_full()
                                             .bg(rgba(palette.bg_sidebar_rgba))
@@ -641,7 +641,7 @@ impl Render for AppWindow {
                                             div()
                                                 .flex()
                                                 .flex_col()
-                                                .flex_grow()
+                                                .flex_grow(1.0)
                                                 .w_full()
                                                 .h_full()
                                                 .pl(px(if state.sidebar_visible {
@@ -688,7 +688,7 @@ impl Render for AppWindow {
                                                     div()
                                                         .flex()
                                                         .flex_col()
-                                                        .flex_grow()
+                                                        .flex_grow(1.0)
                                                         .w_full()
                                                         .h_full()
                                                         .min_h(px(0.0))
@@ -1138,7 +1138,7 @@ impl Render for AppWindow {
                         breadcrumb_focus.clone(),
                     ) {
                         if !breadcrumb_focus.is_focused(window) {
-                            window.focus(&breadcrumb_focus);
+                            window.focus(&breadcrumb_focus, cx);
                         }
 
                         let view = cx.entity();
@@ -1152,8 +1152,8 @@ impl Render for AppWindow {
                                         cx.notify();
                                     });
                                 })
-                                .on_scroll_wheel(
-                                    move |_event: &gpui::ScrollWheelEvent,
+                                .on_scroll(
+                                    move |_event: &gpui::ScrollEvent,
                                           _window: &mut Window,
                                           cx: &mut App| {
                                         // Stop scroll propagation so main view doesn't scroll

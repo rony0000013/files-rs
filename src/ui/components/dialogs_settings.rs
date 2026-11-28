@@ -3756,7 +3756,7 @@ impl crate::ui::components::dialogs::DialogsView {
                         }
                     })
                     // Capture Mouse Wheel (e.g. Ctrl+WheelUp / Ctrl+WheelDown) inside recorder box
-                    .on_scroll_wheel(move |ev, _, cx| {
+                    .on_scroll(move |ev, _, cx| {
                         cx.stop_propagation();
                         let dy: f32 = ev.delta.pixel_delta(px(16.0)).y.into();
                         if dy.abs() > 0.1 {
@@ -4830,18 +4830,18 @@ impl crate::ui::components::dialogs::DialogsView {
         let v_logs = view.clone();
 
         let oss_crates = [
-            ("gpui 0.2.2", "Apache-2.0 / MIT"),
-            ("tokio 1.53", "MIT"),
+            ("gpui (zed 0f009536)", "Apache-2.0"),
+            ("gpui_platform / gpui_windows", "Apache-2.0"),
+            ("tokio 1.54", "MIT"),
             ("windows-rs 0.62", "MIT / Apache-2.0"),
             ("git2 0.21", "MIT / Apache-2.0"),
-            ("rusqlite 0.40", "MIT"),
+            ("rusqlite 0.43", "MIT"),
             ("jwalk 0.9", "MIT"),
             ("nucleo 0.5", "MPL-2.0"),
             ("rayon 1.12", "MIT / Apache-2.0"),
-            ("window-vibrancy 0.8", "MIT"),
             ("image 0.25", "MIT / Apache-2.0"),
-            ("zip 9.0", "MIT"),
-            ("lopdf 0.45", "MIT"),
+            ("zip 9.9", "MIT"),
+            ("lopdf 0.47", "MIT"),
         ];
         let mut crate_grid = div()
             .w_full()
@@ -4914,11 +4914,11 @@ impl crate::ui::components::dialogs::DialogsView {
             .child(Self::settings_card(
                 Some("\u{E946}"),
                 "Files-Rust (Files-community Unibody Edition)",
-                Some("Version 0.1.0 • Rust 2024 Edition • GPUI 0.2.2 Hardware-Accelerated Renderer"),
+                Some("Version 0.1.0 • Rust 2024 Edition • GPUI (Zed 0f009536) Hardware-Accelerated Renderer"),
                 Self::build_compact_btn("Copy Version Info", false, move |_, _, cx| {
                     v_copy_ver.update(cx, |this, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            "Files-Rust v0.1.0 (GPUI 0.2.2, Rust 2024, Files-community Unibody Architecture)".to_string(),
+                            "Files-Rust v0.1.0 (GPUI Zed 0f009536, Rust 2024, Files-community Unibody Architecture)".to_string(),
                         ));
                         this.state.status_center.push_notification(
                             "Version info copied",
@@ -5068,27 +5068,18 @@ impl crate::ui::components::dialogs::DialogsView {
         #[cfg(windows)]
         {
             use gpui::WindowBackgroundAppearance;
-            window.set_background_appearance(if transp {
+            let appearance = if transp {
                 WindowBackgroundAppearance::Transparent
+            } else if mica && alt {
+                WindowBackgroundAppearance::MicaAltBackdrop
+            } else if mica {
+                WindowBackgroundAppearance::MicaBackdrop
+            } else if material.eq_ignore_ascii_case("acrylic") {
+                WindowBackgroundAppearance::Blurred
             } else {
                 WindowBackgroundAppearance::Opaque
-            });
-            let _ = window_vibrancy::clear_mica(&*window);
-            let _ = window_vibrancy::clear_acrylic(&*window);
-            if mica {
-                if alt {
-                    let _ = window_vibrancy::apply_tabbed(&*window, Some(is_dark));
-                } else if let Err(e) = window_vibrancy::apply_mica(&*window, Some(is_dark)) {
-                    tracing::warn!("apply_mica failed: {:?}", e);
-                }
-            } else if material.eq_ignore_ascii_case("acrylic") {
-                let tint = if is_dark {
-                    Some((32, 32, 32, 180))
-                } else {
-                    Some((243, 243, 243, 180))
-                };
-                let _ = window_vibrancy::apply_acrylic(&*window, tint);
-            }
+            };
+            window.set_background_appearance(appearance);
         }
         let _ = (mica, alt, transp, material, is_dark);
     }

@@ -8756,13 +8756,35 @@ impl AppWindow {
             cx,
         );
 
+        let (transparent_window, mica_enabled, mica_alt, backdrop_material) = {
+            let s = self.state.settings.read(cx);
+            let a = &s.config().appearance;
+            (
+                a.transparent_window,
+                a.mica_enabled,
+                a.mica_alt,
+                a.backdrop_material.clone(),
+            )
+        };
+        let window_background = if transparent_window {
+            gpui::WindowBackgroundAppearance::Transparent
+        } else if mica_enabled && mica_alt {
+            gpui::WindowBackgroundAppearance::MicaAltBackdrop
+        } else if mica_enabled {
+            gpui::WindowBackgroundAppearance::MicaBackdrop
+        } else if backdrop_material.eq_ignore_ascii_case("acrylic") {
+            gpui::WindowBackgroundAppearance::Blurred
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        };
+
         let options = gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds {
                 origin: Default::default(),
                 size: gpui::size(gpui::Pixels::from(1280.0), gpui::Pixels::from(800.0)),
             })),
             titlebar: None,
-            window_background: gpui::WindowBackgroundAppearance::Opaque,
+            window_background,
             ..Default::default()
         };
 
@@ -9843,7 +9865,7 @@ impl AppWindow {
                                 div()
                                     .flex_col()
                                     .gap(px(12.0))
-                                    .flex_grow()
+                                    .flex_grow(1.0)
                                     .overflow_hidden()
                                     .children(sections)
                             }),

@@ -294,7 +294,7 @@ impl MainView {
                 .id("recycle-bin-view")
                 .flex()
                 .flex_col()
-                .flex_grow()
+                .flex_grow(1.0)
                 .w_full()
                 .h_full()
                 .px(px(20.0))
@@ -732,7 +732,7 @@ impl MainView {
             .id("recycle-bin-view")
             .flex()
             .flex_col()
-            .flex_grow()
+            .flex_grow(1.0)
             .w_full()
             .h_full()
             .px(px(20.0))
@@ -760,7 +760,7 @@ impl MainView {
                             .w_full()
                             .overflow_y_scroll()
                             .track_scroll(&state.scroll_handle)
-                            .on_scroll_wheel(crate::ui::components::bouncy_scroll::smooth_scroll_handle_wheel(
+                            .on_scroll(crate::ui::components::bouncy_scroll::smooth_scroll_handle_wheel(
                                 view.clone(),
                                 |app_state| &mut app_state.main_view.bouncy_scroll,
                                 |app_state| &app_state.main_view.scroll_handle,

@@ -1557,11 +1557,11 @@ impl NavigationBarView {
                     TextInputStyle::omnibar_borderless(),
                     view,
                     Rc::new(|app| Some(&mut app.state.nav_bar.text_input)),
-                    Some(Rc::new(|app, win, _cx| {
+                    Some(Rc::new(|app, win, cx| {
                         app.state.nav_bar.edit_mode = true;
                         app.state.nav_bar.show_suggestions = true;
                         if let Some(ref focus) = app.state.main_focus {
-                            win.focus(focus);
+                            win.focus(focus, cx);
                         }
                     })),
                 )),
@@ -1794,7 +1794,7 @@ impl NavigationBarView {
             let mut pill = div()
                 .flex()
                 .items_center()
-                .flex_grow()
+                .flex_grow(1.0)
                 .min_w(px(120.0))
                 .h(px(36.0))
                 .rounded(px(18.0))
@@ -2151,7 +2151,7 @@ impl NavigationBarView {
 
                 // Spacer fills remaining space and activates Path Edit Mode on click
                 let spacer = div()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .min_w(px(24.0))
                     .h_full()
                     .cursor_text()

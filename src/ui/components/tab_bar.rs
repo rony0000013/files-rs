@@ -224,7 +224,7 @@ pub fn tab_display_label(tab: &crate::core::navigation_manager::TabState) -> Str
 pub struct TabBarView;
 
 fn handle_scroll(
-    event: &ScrollWheelEvent,
+    event: &ScrollEvent,
     tabs_overflow: bool,
     cx: &mut App,
     view: &Entity<crate::app::AppWindow>,
@@ -699,7 +699,7 @@ impl TabBarView {
                         });
                     }
                 })
-                .on_scroll_wheel(move |event, _w, cx| {
+                .on_scroll(move |event, _w, cx| {
                     cx.stop_propagation();
                     handle_scroll(event, tabs_overflow, cx, &v_scroll);
                 });
@@ -1109,7 +1109,7 @@ impl TabBarView {
                         }
                     });
                 })
-                .on_scroll_wheel(move |event, _w, cx| {
+                .on_scroll(move |event, _w, cx| {
                     cx.stop_propagation();
                     handle_scroll(event, tabs_overflow, cx, &v_scroll);
                 })
@@ -1119,7 +1119,7 @@ impl TabBarView {
         let v_clear_hover = vref.clone();
         let drag_spacer = div()
             .id("titlebar-drag-spacer")
-            .flex_grow()
+            .flex_grow(1.0)
             .flex_shrink_0()
             .min_w(px(MIN_DRAG_GAP_W))
             .h_full()

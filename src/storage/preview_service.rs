@@ -1723,13 +1723,13 @@ fn extract_xml_tag_texts_capped(xml: &str, tag: &str, limit: usize) -> Vec<Strin
         let mut cur = String::new();
         loop {
             match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(e)) if e.name().as_ref() == tag.as_bytes() => {
+                Ok(Event::Start(e)) if e.name().as_ref() == tag => {
                     if depth == 0 {
                         cur.clear();
                     }
                     depth += 1;
                 }
-                Ok(Event::End(e)) if e.name().as_ref() == tag.as_bytes() => {
+                Ok(Event::End(e)) if e.name().as_ref() == tag => {
                     if depth > 0 {
                         depth -= 1;
                         if depth == 0 {
@@ -1744,7 +1744,7 @@ fn extract_xml_tag_texts_capped(xml: &str, tag: &str, limit: usize) -> Vec<Strin
                     }
                 }
                 Ok(Event::Text(e)) if depth > 0 => {
-                    if let Ok(decoded) = e.decode() {
+                    if let Ok(decoded) = quick_xml::escape::unescape(e.as_ref()) {
                         if !cur.is_empty() {
                             cur.push(' ');
                         }
@@ -1752,12 +1752,11 @@ fn extract_xml_tag_texts_capped(xml: &str, tag: &str, limit: usize) -> Vec<Strin
                     }
                 }
                 Ok(Event::CData(e)) if depth > 0 => {
-                    if let Ok(decoded) = e.decode() {
-                        if !cur.is_empty() {
-                            cur.push(' ');
-                        }
-                        cur.push_str(decoded.trim());
+                    let decoded = e.as_ref();
+                    if !cur.is_empty() {
+                        cur.push(' ');
                     }
+                    cur.push_str(decoded.trim());
                 }
                 Ok(Event::Eof) => break,
                 Err(_) => break,
@@ -1850,28 +1849,26 @@ fn parse_xlsx_shared_strings(shared_xml: &str, cap: usize) -> Vec<String> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                b"si" => {
+                "si" => {
                     in_si = true;
                     cur.clear();
                 }
-                b"rPh" if in_si => in_rph = true,
-                b"t" if in_si && !in_rph => in_t = true,
+                "rPh" if in_si => in_rph = true,
+                "t" if in_si && !in_rph => in_t = true,
                 _ => {}
             },
             Ok(Event::Text(ref e)) if in_t && in_si && !in_rph => {
-                if let Ok(decoded) = e.decode() {
+                if let Ok(decoded) = quick_xml::escape::unescape(e.as_ref()) {
                     cur.push_str(&decoded);
                 }
             }
             Ok(Event::CData(ref e)) if in_t && in_si && !in_rph => {
-                if let Ok(decoded) = e.decode() {
-                    cur.push_str(&decoded);
-                }
+                cur.push_str(e.as_ref());
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
-                b"t" => in_t = false,
-                b"rPh" => in_rph = false,
-                b"si" => {
+                "t" => in_t = false,
+                "rPh" => in_rph = false,
+                "si" => {
                     in_si = false;
                     in_t = false;
                     in_rph = false;
@@ -1914,11 +1911,11 @@ pub fn extract_xlsx_sheet_grid(
     let mut cell_text = String::new();
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"row" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == "row" => {
                 cur.clear();
                 next_col = 0;
             }
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"c" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == "c" => {
                 in_cell = true;
                 in_formula = false;
                 cell_text.clear();
@@ -1926,14 +1923,14 @@ pub fn extract_xlsx_sheet_grid(
                 cell_col = next_col;
                 for attr in e.attributes().flatten() {
                     match attr.key.as_ref() {
-                        b"r" => {
-                            if let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder())
+                        "r" => {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                 && let Some(col) = xlsx_col_index(&v) {
                                     cell_col = col;
                                 }
                         }
-                        b"t" => {
-                            if let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
+                        "t" => {
+                            if let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 cell_type = v.into_owned();
                             }
                         }
@@ -1942,14 +1939,14 @@ pub fn extract_xlsx_sheet_grid(
                 }
                 next_col = cell_col.saturating_add(1);
             }
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"f" && in_cell => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == "f" && in_cell => {
                 in_formula = true;
             }
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"is" && in_cell => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == "is" && in_cell => {
                 cell_type = "inlineStr".to_string();
             }
             Ok(Event::Text(ref e)) if in_cell && !in_formula => {
-                if let Ok(decoded) = e.decode() {
+                if let Ok(decoded) = quick_xml::escape::unescape(e.as_ref()) {
                     let t = decoded.trim();
                     if !t.is_empty() {
                         if !cell_text.is_empty() {
@@ -1960,17 +1957,16 @@ pub fn extract_xlsx_sheet_grid(
                 }
             }
             Ok(Event::CData(ref e)) if in_cell && !in_formula => {
-                if let Ok(decoded) = e.decode() {
-                    if !cell_text.is_empty() {
-                        cell_text.push(' ');
-                    }
-                    cell_text.push_str(decoded.trim());
+                let decoded = e.as_ref();
+                if !cell_text.is_empty() {
+                    cell_text.push(' ');
                 }
+                cell_text.push_str(decoded.trim());
             }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"f" => {
+            Ok(Event::End(ref e)) if e.name().as_ref() == "f" => {
                 in_formula = false;
             }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"c" && in_cell => {
+            Ok(Event::End(ref e)) if e.name().as_ref() == "c" && in_cell => {
                 in_cell = false;
                 if cell_col < max_cols {
                     let mut val = match cell_type.as_str() {
@@ -1998,7 +1994,7 @@ pub fn extract_xlsx_sheet_grid(
                 }
                 cell_text.clear();
             }
-            Ok(Event::End(ref e)) if e.name().as_ref() == b"row" => {
+            Ok(Event::End(ref e)) if e.name().as_ref() == "row" => {
                 if !cur.is_empty() && grid.len() < max_rows {
                     let width = cur.iter().map(|(c, _)| *c + 1).max().unwrap_or(0).min(max_cols);
                     let mut row = vec![String::new(); width];
@@ -2143,62 +2139,62 @@ pub fn extract_docx_markdown(xml: &str) -> String {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                b"w:p" => {
+                "w:p" => {
                     in_p = true;
                     p_style.clear();
                     p_list = false;
                     p_indent = 0;
                 }
-                b"w:pStyle" if in_p => {
+                "w:pStyle" if in_p => {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"w:val"
-                            && let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
+                        if attr.key.as_ref() == "w:val"
+                            && let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 p_style = v.into_owned();
                             }
                     }
                 }
-                b"w:numPr" if in_p => {
+                "w:numPr" if in_p => {
                     p_list = true;
                 }
-                b"w:ilvl" if in_p => {
+                "w:ilvl" if in_p => {
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"w:val"
-                            && let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
+                        if attr.key.as_ref() == "w:val"
+                            && let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 p_indent = v.parse::<usize>().unwrap_or(0);
                             }
                     }
                 }
-                b"w:r" if in_p => {
+                "w:r" if in_p => {
                     in_r = true;
                     r_bold = false;
                     r_italic = false;
                 }
-                b"w:b" if in_r => r_bold = true,
-                b"w:i" if in_r => r_italic = true,
-                b"w:t" if in_r => in_t = true,
-                b"w:tab" if in_r => cur.push(' '),
-                b"w:br" if in_r => cur.push(' '),
-                b"w:tbl" => {
+                "w:b" if in_r => r_bold = true,
+                "w:i" if in_r => r_italic = true,
+                "w:t" if in_r => in_t = true,
+                "w:tab" if in_r => cur.push(' '),
+                "w:br" if in_r => cur.push(' '),
+                "w:tbl" => {
                     in_tbl = true;
                     tbl.clear();
                 }
-                b"w:tr" if in_tbl => {
+                "w:tr" if in_tbl => {
                     row.clear();
                 }
-                b"w:tc" if in_tbl => {
+                "w:tc" if in_tbl => {
                     cell.clear();
                 }
-                b"w:t" if in_tbl => in_t = true,
+                "w:t" if in_tbl => in_t = true,
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => match e.name().as_ref() {
-                b"w:br" if in_r => cur.push(' '),
-                b"w:tab" if in_r => cur.push(' '),
+                "w:br" if in_r => cur.push(' '),
+                "w:tab" if in_r => cur.push(' '),
                 _ => {}
             },
             Ok(Event::Text(ref e)) => {
                 if in_t && (in_r || in_tbl)
-                    && let Ok(decoded) = e.decode() {
+                    && let Ok(decoded) = quick_xml::escape::unescape(e.as_ref()) {
                         if in_tbl {
                             cell.push_str(decoded.trim());
                             cell.push(' ');
@@ -2217,35 +2213,35 @@ pub fn extract_docx_markdown(xml: &str) -> String {
                     }
             }
             Ok(Event::CData(ref e)) => {
-                if in_t && (in_r || in_tbl)
-                    && let Ok(decoded) = e.decode() {
-                        if in_tbl {
-                            cell.push_str(decoded.trim());
-                            cell.push(' ');
-                        } else {
-                            cur.push_str(&decoded);
-                        }
+                if in_t && (in_r || in_tbl) {
+                    let decoded = e.as_ref();
+                    if in_tbl {
+                        cell.push_str(decoded.trim());
+                        cell.push(' ');
+                    } else {
+                        cur.push_str(decoded);
                     }
+                }
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
-                b"w:t" => in_t = false,
-                b"w:r" => in_r = false,
-                b"w:p" => {
+                "w:t" => in_t = false,
+                "w:r" => in_r = false,
+                "w:p" => {
                     in_p = false;
                     if !in_tbl {
                         flush_para!();
                     }
                 }
-                b"w:tc" => {
+                "w:tc" => {
                     row.push(cell.trim().to_string());
                 }
-                b"w:tr" => {
+                "w:tr" => {
                     if row.iter().any(|c| !c.trim().is_empty()) {
                         tbl.push(std::mem::take(&mut row));
                     }
                     row.clear();
                 }
-                b"w:tbl" => {
+                "w:tbl" => {
                     in_tbl = false;
                     flush_table!();
                 }
@@ -2284,23 +2280,23 @@ pub fn extract_pptx_markdown(archive: &mut zip::ZipArchive<std::fs::File>) -> St
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                    b"a:pPr" => {
+                    "a:pPr" => {
                         bu_kind = 0;
                     }
-                    b"a:buChar" => {
+                    "a:buChar" => {
                         bu_kind = 1;
                     }
-                    b"a:buAutoNum" => {
+                    "a:buAutoNum" => {
                         bu_kind = 2;
                     }
-                    b"a:buNone" => {
+                    "a:buNone" => {
                         bu_kind = 3;
                     }
-                    b"a:t" => in_t = true,
+                    "a:t" => in_t = true,
                     _ => {}
                 },
                 Ok(Event::Text(ref e)) if in_t => {
-                    if let Ok(decoded) = e.decode() {
+                    if let Ok(decoded) = quick_xml::escape::unescape(e.as_ref()) {
                         let t = decoded.trim();
                         if !t.is_empty() {
                             if first {
@@ -2316,7 +2312,7 @@ pub fn extract_pptx_markdown(archive: &mut zip::ZipArchive<std::fs::File>) -> St
                         }
                     }
                 }
-                Ok(Event::End(ref e)) => if e.name().as_ref() == b"a:t" { in_t = false },
+                Ok(Event::End(ref e)) => if e.name().as_ref() == "a:t" { in_t = false },
                 Ok(Event::Eof) => break,
                 Err(_) => break,
                 _ => {}
@@ -2348,22 +2344,22 @@ pub fn extract_odt_markdown(xml: &str) -> String {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                b"text:h" => {
+                "text:h" => {
                     in_block = true;
                     block_kind = 1;
                     h_level = 1;
                     for attr in e.attributes().flatten() {
-                        if attr.key.as_ref() == b"text:outline-level"
-                            && let Ok(v) = attr.decoded_and_normalized_value(quick_xml::XmlVersion::Implicit1_0, reader.decoder()) {
+                        if attr.key.as_ref() == "text:outline-level"
+                            && let Ok(v) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
                                 h_level = v.parse::<usize>().unwrap_or(1).clamp(1, 3);
                             }
                     }
                 }
-                b"text:p" => {
+                "text:p" => {
                     in_block = true;
                     block_kind = 0;
                 }
-                b"text:list-item" => {
+                "text:list-item" => {
                     in_block = true;
                     block_kind = 2;
                     cur.clear();
@@ -2372,12 +2368,12 @@ pub fn extract_odt_markdown(xml: &str) -> String {
             },
             Ok(Event::Text(ref e)) => {
                 if in_block
-                    && let Ok(decoded) = e.decode() {
+                    && let Ok(decoded) = quick_xml::escape::unescape(e.as_ref()) {
                         cur.push_str(&decoded);
                     }
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
-                b"text:h" | b"text:p" | b"text:list-item" => {
+                "text:h" | "text:p" | "text:list-item" => {
                     let t = cur.trim();
                     if !t.is_empty() && out.len() < 400 {
                         match block_kind {
@@ -2414,44 +2410,44 @@ pub fn xhtml_to_markdown(html: &str) -> String {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                b"h1" => {
+                "h1" => {
                     in_block = true;
                     block_md = "# ".to_string();
                 }
-                b"h2" => {
+                "h2" => {
                     in_block = true;
                     block_md = "## ".to_string();
                 }
-                b"h3" | b"h4" | b"h5" | b"h6" => {
+                "h3" | "h4" | "h5" | "h6" => {
                     in_block = true;
                     block_md = "### ".to_string();
                 }
-                b"p" | b"div" | b"section" | b"article" => {
+                "p" | "div" | "section" | "article" => {
                     in_block = true;
                     block_md.clear();
                 }
-                b"li" => {
+                "li" => {
                     in_block = true;
                     in_li += 1;
                     block_md = "- ".to_string();
                 }
-                b"br" => cur.push(' '),
+                "br" => cur.push(' '),
                 _ => {}
             },
             Ok(Event::Empty(ref e)) => {
-                if e.name().as_ref() == b"br" && in_block {
+                if e.name().as_ref() == "br" && in_block {
                     cur.push(' ');
                 }
             }
             Ok(Event::Text(ref e)) => {
                 if in_block
-                    && let Ok(decoded) = e.decode() {
+                    && let Ok(decoded) = quick_xml::escape::unescape(e.as_ref()) {
                         cur.push_str(&decoded);
                     }
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
-                b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"p" | b"div" | b"section"
-                | b"article" | b"li" => {
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "div" | "section"
+                | "article" | "li" => {
                     let t = cur.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !t.is_empty() && out.len() < 400 {
                         if in_li > 0 && block_md.starts_with("- ") {
@@ -2463,7 +2459,7 @@ pub fn xhtml_to_markdown(html: &str) -> String {
                     cur.clear();
                     block_md.clear();
                     in_block = false;
-                    if e.name().as_ref() == b"li" {
+                    if e.name().as_ref() == "li" {
                         in_li = in_li.saturating_sub(1);
                     }
                 }

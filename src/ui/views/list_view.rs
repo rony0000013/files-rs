@@ -587,7 +587,7 @@ impl MainViewState {
                 .with_sizing_behavior(ListSizingBehavior::Auto)
                 .w_full()
                 .h_full()
-                .track_scroll(self.uniform_list_scroll_handle.clone()),
+                .track_scroll(&self.uniform_list_scroll_handle),
             )
             .child(MainView::render_lasso_box(self))
     }
@@ -716,7 +716,7 @@ impl MainViewState {
             .relative()
             .flex_col()
             .w_full()
-            .flex_grow()
+            .flex_grow(1.0)
             .h_full()
             .on_mouse_down(MouseButton::Right, {
                 let v = view.clone();
@@ -1228,7 +1228,7 @@ impl MainViewState {
                 .with_sizing_behavior(ListSizingBehavior::Auto)
                 .w_full()
                 .h_full()
-                .track_scroll(self.uniform_list_scroll_handle.clone()),
+                .track_scroll(&self.uniform_list_scroll_handle),
             )
             .child(MainView::render_lasso_box(self))
             .into_any_element()

@@ -1977,7 +1977,7 @@ pub fn render_text_input(
                 if let Some(hook) = focus_hook {
                     hook(this, win, cx);
                 } else if let Some(ref focus) = this.state.main_focus {
-                    win.focus(focus);
+                    win.focus(focus, cx);
                 }
                 let layout_snapshot = l_arc.lock().ok().and_then(|g| g.clone());
                 if let Some(ti) = acc(this) {
@@ -2031,7 +2031,7 @@ pub fn render_text_input(
                 if let Some(hook) = focus_hook {
                     hook(this, win, cx);
                 } else if let Some(ref focus) = this.state.main_focus {
-                    win.focus(focus);
+                    win.focus(focus, cx);
                 }
                 let layout_snapshot = l_arc.lock().ok().and_then(|g| g.clone());
                 if let Some(ti) = acc(this) {
@@ -2110,7 +2110,7 @@ pub fn render_text_input(
     if is_multiline {
         let mode_wheel = mode.clone();
         let line_h = style.line_height;
-        outer = outer.on_scroll_wheel(move |ev, _, cx| {
+        outer = outer.on_scroll(move |ev, _, cx| {
             cx.stop_propagation();
             let delta = ev.delta.pixel_delta(px(line_h));
             let dy: f32 = delta.y.into();
@@ -2498,7 +2498,7 @@ pub fn render_text_context_menu(
                     v.update(cx, |this, cx| {
                         this.state.text_context_menu = None;
                         if let Some(ref focus) = this.state.main_focus {
-                            win.focus(focus);
+                            win.focus(focus, cx);
                         }
                         if let Some(ti) = acc_inner(this) {
                             match action {
@@ -2671,7 +2671,7 @@ pub fn render_text_context_menu(
         .id("unified-text-context-menu-overlay")
         .absolute()
         .inset_0()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             cx.stop_propagation();
             v_dismiss.update(cx, |this, cx| {

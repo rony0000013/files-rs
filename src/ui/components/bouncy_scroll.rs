@@ -418,7 +418,7 @@ pub fn uniformlist_scroll_info(handle: &UniformListScrollHandle) -> (f32, f32, f
     let state = handle.0.borrow();
     let base = &state.base_handle;
     let current_y: f32 = base.offset().y.into();
-    let raw_max_y: f32 = base.max_offset().height.into();
+    let raw_max_y: f32 = base.max_offset().y.into();
     let bounds_h: f32 = base.bounds().size.height.into();
     let (item_vp_h, content_h) = state
         .last_item_size
@@ -467,12 +467,12 @@ pub fn smooth_scroll_handle_wheel<F, H>(
     view: Entity<crate::app::AppWindow>,
     get_state: F,
     get_handle: H,
-) -> impl Fn(&ScrollWheelEvent, &mut Window, &mut App)
+) -> impl Fn(&ScrollEvent, &mut Window, &mut App)
 where
     F: Fn(&mut crate::app::AppState) -> &mut BouncyScrollState + 'static + Clone,
     H: Fn(&mut crate::app::AppState) -> &ScrollHandle + 'static + Clone,
 {
-    move |event: &ScrollWheelEvent, _window: &mut Window, cx: &mut App| {
+    move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| {
         cx.stop_propagation();
         let delta = event.delta.pixel_delta(px(22.0));
         let delta_y: f32 = delta.y.into();
@@ -494,7 +494,7 @@ where
             let (cur_y, max_y, vp_h) = {
                 let h = get_handle_inner(&mut this.state);
                 let cur: f32 = h.offset().y.into();
-                let max_h: f32 = h.max_offset().height.into();
+                let max_h: f32 = h.max_offset().y.into();
                 let b_h: f32 = h.bounds().size.height.into();
                 (cur, max_h.max(0.0), b_h.max(100.0))
             };
@@ -546,11 +546,11 @@ pub fn start_bouncy_animation(
 pub fn bouncy_scroll_handler<F>(
     view: Entity<crate::app::AppWindow>,
     get_state: F,
-) -> impl Fn(&ScrollWheelEvent, &mut Window, &mut App)
+) -> impl Fn(&ScrollEvent, &mut Window, &mut App)
 where
     F: Fn(&mut crate::app::AppState) -> &mut BouncyScrollState + 'static + Clone,
 {
-    move |event: &ScrollWheelEvent, _window: &mut Window, cx: &mut App| {
+    move |event: &ScrollEvent, _window: &mut Window, cx: &mut App| {
         cx.stop_propagation();
         let line_height = px(20.0);
         let delta = event.delta.pixel_delta(line_height);
@@ -588,12 +588,12 @@ pub fn bouncy_scroll_handler_with_handle<F, H>(
     view: Entity<crate::app::AppWindow>,
     get_state: F,
     get_handle: H,
-) -> impl Fn(&ScrollWheelEvent, &mut Window, &mut App)
+) -> impl Fn(&ScrollEvent, &mut Window, &mut App)
 where
     F: Fn(&mut crate::app::AppState) -> &mut BouncyScrollState + 'static + Clone,
     H: Fn(&mut crate::app::AppState) -> &UniformListScrollHandle + 'static + Clone,
 {
-    move |event: &ScrollWheelEvent, window: &mut Window, cx: &mut App| {
+    move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
         cx.stop_propagation();
 
         let line_height = px(22.0);

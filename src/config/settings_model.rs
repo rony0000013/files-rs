@@ -204,9 +204,10 @@ impl SettingsModel {
         let gen_ref = Arc::clone(&self.save_generation);
         let snapshot = self.config.clone();
         self.last_save = Some(Instant::now());
+        let executor = cx.background_executor().clone();
         cx.background_executor()
             .spawn(async move {
-                gpui::Timer::after(Duration::from_millis(SAVE_DEBOUNCE_MS)).await;
+                executor.timer(Duration::from_millis(SAVE_DEBOUNCE_MS)).await;
                 if gen_ref.load(Ordering::Acquire) != generation {
                     return;
                 }

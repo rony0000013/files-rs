@@ -371,7 +371,7 @@ impl MainViewState {
                 .with_sizing_behavior(ListSizingBehavior::Auto)
                 .w_full()
                 .h_full()
-                .track_scroll(self.uniform_list_scroll_handle.clone()),
+                .track_scroll(&self.uniform_list_scroll_handle),
             )
             .child(MainView::render_lasso_box(self))
     }

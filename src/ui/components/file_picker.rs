@@ -514,7 +514,7 @@ impl PickerTitleBarView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .h_full()
                     .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                         crate::ui::components::tab_bar::handle_titlebar_drag_mouse_down(
@@ -601,7 +601,7 @@ impl PickerFooterView {
                     p.filter_dropdown_open = false;
                 }
                 if let Some(ref focus) = app.state.main_focus {
-                    window.focus(focus);
+                    window.focus(focus, cx);
                 }
                 cx.notify();
             },
@@ -659,7 +659,7 @@ impl PickerFooterView {
                     .text_right()
                     .child(mode.input_label()),
             )
-            .child(div().flex_grow().min_w(px(120.0)).child(name_box));
+            .child(div().flex_grow(1.0).min_w(px(120.0)).child(name_box));
 
         if show_filters {
             row1 = row1.child(
@@ -692,7 +692,7 @@ impl PickerFooterView {
                     })
                     .child(
                         div()
-                            .flex_grow()
+                            .flex_grow(1.0)
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
@@ -711,7 +711,7 @@ impl PickerFooterView {
 
         let err_el = if let Some(ref err) = picker.validation_error {
             div()
-                .flex_grow()
+                .flex_grow(1.0)
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
@@ -720,7 +720,7 @@ impl PickerFooterView {
                 .child(err.clone())
                 .into_any_element()
         } else {
-            div().flex_grow().into_any_element()
+            div().flex_grow(1.0).into_any_element()
         };
 
         let row2 = div()

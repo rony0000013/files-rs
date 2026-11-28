@@ -210,7 +210,7 @@ impl MainView {
         }
 
         let mut name_row = div()
-            .flex_grow()
+            .flex_grow(1.0)
             .min_w(px(100.0))
             .overflow_hidden()
             .flex()
@@ -391,7 +391,7 @@ impl MainView {
             .child(
                 div()
                     .w(px(widths.name))
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .min_w(px(60.0))
                     .overflow_hidden()
                     .flex()
@@ -436,7 +436,7 @@ impl MainView {
 
         if col_vis.date {
             let date_str = format_system_time(item.modified);
-            row_children.push(div().flex_grow().min_w(px(6.0)).into_any_element());
+            row_children.push(div().flex_grow(1.0).min_w(px(6.0)).into_any_element());
             row_children.push(
                 div()
                     .w(px(widths.date))
@@ -521,7 +521,7 @@ impl MainView {
         div()
             .flex_col()
             .w_full()
-            .flex_grow()
+            .flex_grow(1.0)
             .h_full()
             .child(Self::column_header_for_pane(state, view.clone(), pane_focus))
             .child(
@@ -532,7 +532,7 @@ impl MainView {
                     }))
                     .flex_col()
                     .w_full()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .h_full()
                     .relative()
                     .on_mouse_down(MouseButton::Right, {
@@ -694,7 +694,7 @@ impl MainView {
                         .with_sizing_behavior(ListSizingBehavior::Auto)
                         .w_full()
                         .h_full()
-                        .track_scroll(state.uniform_list_scroll_handle.clone()),
+                        .track_scroll(&state.uniform_list_scroll_handle),
                     )
                     .child(Self::render_lasso_box(state)),
             )
@@ -817,7 +817,7 @@ impl MainView {
         div()
             .flex_col()
             .w_full()
-            .flex_grow()
+            .flex_grow(1.0)
             .h_full()
             .child(Self::column_header_for_pane(state, view.clone(), pane_focus))
             .child(
@@ -829,7 +829,7 @@ impl MainView {
                     .relative()
                     .flex_col()
                     .w_full()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .h_full()
                     .on_mouse_down(MouseButton::Right, {
                         let v = view.clone();
@@ -1026,7 +1026,7 @@ impl MainView {
             if let Some(w) = width_opt {
                 btn = btn.w(px(w)).flex_shrink_0();
             } else {
-                btn = btn.flex_grow().min_w(px(widths.name));
+                btn = btn.flex_grow(1.0).min_w(px(widths.name));
             }
 
             if active {

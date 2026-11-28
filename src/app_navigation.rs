@@ -1285,11 +1285,10 @@ impl AppWindow {
             nav
         });
 
-        let (mica_enabled, mica_alt, transparent_window, dark_mode) = {
+        let (mica_enabled, mica_alt, transparent_window, backdrop_material) = {
             let s = self.state.settings.read(cx);
             let app = &s.config().appearance;
-            let is_dark = !app.theme.eq_ignore_ascii_case("light");
-            (app.mica_enabled, app.mica_alt, app.transparent_window, is_dark)
+            (app.mica_enabled, app.mica_alt, app.transparent_window, app.backdrop_material.clone())
         };
 
         let app_state = AppState::new(
@@ -1310,8 +1309,14 @@ impl AppWindow {
             gpui::point(cur.x + gpui::px(36.0), cur.y + gpui::px(36.0))
         };
 
-        let window_background = if mica_enabled || transparent_window {
+        let window_background = if transparent_window {
             gpui::WindowBackgroundAppearance::Transparent
+        } else if mica_enabled && mica_alt {
+            gpui::WindowBackgroundAppearance::MicaAltBackdrop
+        } else if mica_enabled {
+            gpui::WindowBackgroundAppearance::MicaBackdrop
+        } else if backdrop_material.eq_ignore_ascii_case("acrylic") {
+            gpui::WindowBackgroundAppearance::Blurred
         } else {
             gpui::WindowBackgroundAppearance::Opaque
         };
@@ -1328,14 +1333,6 @@ impl AppWindow {
         };
 
         if let Err(e) = cx.open_window(options, move |window, cx| {
-            #[cfg(windows)]
-            if mica_enabled {
-                if mica_alt {
-                    let _ = window_vibrancy::apply_tabbed(&*window, Some(dark_mode));
-                } else {
-                    let _ = window_vibrancy::apply_mica(&*window, Some(dark_mode));
-                }
-            }
             let rx = progress_engine.subscribe();
             cx.new(|cx| AppWindow::new(app_state, rx, window, cx))
         }) {

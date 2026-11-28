@@ -59,7 +59,7 @@ fn main() {
 
     let picker_config_app = picker_config;
     let picker_result_app = picker_result.clone();
-    Application::new().run(move |cx| {
+    gpui_platform::application().run(move |cx| {
         let config = AppConfig::load();
         files_rs::ui::constants::ThemePalette::apply_from_appearance(&config.appearance);
         files_rs::ui::views::helpers::set_date_format_mode(&config.preferences.date_format);
@@ -77,6 +77,7 @@ fn main() {
         let mica_enabled = config.appearance.mica_enabled;
         let mica_alt = config.appearance.mica_alt;
         let transparent_window = config.appearance.transparent_window;
+        let backdrop_material = config.appearance.backdrop_material.clone();
         let settings = cx.new(|_cx| SettingsModel::new(config));
         let nav = cx.new(|_cx| {
             files_rs::core::navigation_manager::NavigationState::new(
@@ -102,15 +103,14 @@ fn main() {
             state.picker_result_out = Some(picker_result_app);
         }
 
-        // gpui 0.2.2 only exposes Opaque/Transparent/Blurred (no native Mica
-        // variants). Use Opaque (ACCENT_DISABLED: no legacy composition
-        // policy): both Transparent (TRANSPARENTGRADIENT) and Blurred
-        // (ACRYLICBLURBEHIND) install legacy accent policies that fight
-        // window_vibrancy's DWMWA_SYSTEMBACKDROP_TYPE and composite opaque.
-        // The actual Mica comes from apply_mica below; translucency comes
-        // from the RGBA fills in the scene, not the window policy.
         let window_background = if transparent_window {
             WindowBackgroundAppearance::Transparent
+        } else if mica_enabled && mica_alt {
+            WindowBackgroundAppearance::MicaAltBackdrop
+        } else if mica_enabled {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else if backdrop_material.eq_ignore_ascii_case("acrylic") {
+            WindowBackgroundAppearance::Blurred
         } else {
             WindowBackgroundAppearance::Opaque
         };
@@ -140,7 +140,7 @@ fn main() {
             #[cfg(windows)]
             {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                if let Ok(h) = window.window_handle()
+                if let Ok(h) = HasWindowHandle::window_handle(window)
                     && let RawWindowHandle::Win32(w) = h.as_raw() {
                         let hwnd_raw = w.hwnd.get();
                         files_rs::platform::windows::shell::apply_window_icon(hwnd_raw);
@@ -149,18 +149,6 @@ fn main() {
                         }
                     }
                 if mica_enabled {
-                    let is_dark = files_rs::ui::constants::ThemePalette::current().is_dark;
-                    if mica_alt {
-                        if let Err(e) = window_vibrancy::apply_tabbed(&*window, Some(is_dark)) {
-                            tracing::error!("apply_tabbed (MicaAlt) failed: {:?}", e);
-                        } else {
-                            tracing::info!("apply_tabbed (MicaAlt) applied");
-                        }
-                    } else if let Err(e) = window_vibrancy::apply_mica(&*window, Some(is_dark)) {
-                        tracing::error!("apply_mica failed: {:?}", e);
-                    } else {
-                        tracing::info!("apply_mica applied");
-                    }
                     // In-app Mica: last run's blurred wallpaper shows instantly;
                     // a background thread keeps it fresh on wallpaper change.
                     // Position tracking is free: the renderer slides the blur

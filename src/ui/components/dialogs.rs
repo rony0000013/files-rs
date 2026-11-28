@@ -786,7 +786,7 @@ impl DialogsView {
                 overlay = overlay.bg(rgba(0x00000075u32));
             }
             overlay = overlay
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Left, {
                     let v = v_overlay_close.clone();
                     move |_, _, cx| {
@@ -801,7 +801,7 @@ impl DialogsView {
         let mut container = div()
             // Stop clicks and scroll wheel events on the dialog itself from bubbling up to the overlay/background
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+            .on_scroll(|_, _, cx| cx.stop_propagation());
 
         if is_popup_menu {
             match dialog {
@@ -1564,7 +1564,7 @@ impl DialogsView {
                                     .h(px(192.0))
                                     .track_scroll(&state.tree_scroll_handle.0)
                                     .overflow_y_scroll()
-                                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                    .on_scroll(|_, _, cx| cx.stop_propagation())
                                     .rounded(px(6.0))
                                     .border_1()
                                     .border_color(rgba(0xFFFFFF16u32))
@@ -3221,7 +3221,7 @@ impl DialogsView {
             .border(px(1.0))
             .border_color(rgba(UiConstants::STROKE_RGBA))
             .overflow_hidden()
-            .child(div().flex_grow().flex().flex_row().items_end().child(bars))
+            .child(div().flex_grow(1.0).flex().flex_row().items_end().child(bars))
             .child(
                 div()
                     .flex()
@@ -3667,7 +3667,7 @@ impl DialogsView {
             .h(px(dialog_ht))
             .p(px(pad_y))
             .gap(px(6.0))
-            .on_scroll_wheel(move |event, _win, cx| {
+            .on_scroll(move |event, _win, cx| {
                 cx.stop_propagation();
                 let delta = event.delta.pixel_delta(px(22.0));
                 let delta_y: f32 = delta.y.into();
@@ -3686,7 +3686,7 @@ impl DialogsView {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .h(px(inner_ht))
                     .children(items.into_iter().map(|item| {
                         let is_active = item.is_active;
@@ -4102,7 +4102,7 @@ impl DialogsView {
                             )
                             .child(
                                 div()
-                                    .flex_grow()
+                                    .flex_grow(1.0)
                                     .text_size(AbsoluteLength::Pixels(px(14.0)))
                                     .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
                                     .child(*name),
@@ -4869,7 +4869,7 @@ impl DialogsView {
     ) -> impl IntoElement {
         div()
             .flex_col()
-            .flex_grow()
+            .flex_grow(1.0)
             .p(px(12.0))
             .bg(rgba(0xFFFFFF10u32))
             .border(px(1.0))

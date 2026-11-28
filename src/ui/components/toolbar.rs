@@ -737,7 +737,7 @@ impl ToolbarView {
         }
 
         toolbar = toolbar.child(left_group);
-        toolbar = toolbar.child(div().flex_grow());
+        toolbar = toolbar.child(div().flex_grow(1.0));
 
         // ═════════════════════════════════════════════════════════════════════
         // RIGHT-ALIGNED GROUP: BaseCommandBar (`Toolbar.xaml` parity)

@@ -18,7 +18,7 @@ use std::fmt;
 /// A serializable representation of a keyboard shortcut or mouse combination.
 ///
 /// Mirrors `Files-community`'s `HotKey` (`Keys` + `KeyModifiers`) and GPUI's
-/// `Keystroke` / `MouseButton` / `ScrollWheelEvent`, without raw GPUI types so
+/// `Keystroke` / `MouseButton` / `ScrollEvent`, without raw GPUI types so
 /// it can be persisted cleanly in `settings.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeyCombination {

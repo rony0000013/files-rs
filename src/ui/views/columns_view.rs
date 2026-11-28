@@ -527,14 +527,14 @@ impl MainViewState {
             .w_full()
             .min_h(px(0.0))
             .h_full()
-            .track_scroll(self.uniform_list_scroll_handle.clone())
+            .track_scroll(&self.uniform_list_scroll_handle)
             .into_any_element()
         };
 
         div()
             .flex()
             .flex_row()
-            .flex_grow()
+            .flex_grow(1.0)
             .w_full()
             .h_full()
             .overflow_hidden()
@@ -851,8 +851,8 @@ impl MainViewState {
                         .min_h(px(0.0))
                         .h_full()
                         .p(px(4.0))
-                        .track_scroll(col1_handle)
-                        .on_scroll_wheel(move |event, _win, cx| {
+                        .track_scroll(&col1_handle)
+                        .on_scroll(move |event, _win, cx| {
                             if event.modifiers.control {
                                 return;
                             }
@@ -1094,7 +1094,7 @@ impl MainViewState {
                     .bg(rgba(0xFFFFFF04u32))
                     .child(match selected_item {
                         None => div()
-                            .flex_grow()
+                            .flex_grow(1.0)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1126,7 +1126,7 @@ impl MainViewState {
                         }
                         Some(ref item) => div()
                             .id("miller-col3-file-preview")
-                            .flex_grow()
+                            .flex_grow(1.0)
                             .overflow_y_scroll()
                             .p(px(16.0))
                             .child(MainView::render_details_pane(
@@ -1639,8 +1639,8 @@ impl MainViewState {
                 .min_h(px(0.0))
                 .h_full()
                 .p(px(4.0))
-                .track_scroll(scroll_handle)
-                .on_scroll_wheel(move |event, _win, cx| {
+                .track_scroll(&scroll_handle)
+                .on_scroll(move |event, _win, cx| {
                     if event.modifiers.control {
                         return;
                     }

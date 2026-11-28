@@ -723,7 +723,7 @@ impl StatusBarView {
                         }
                     });
                 })
-                .on_scroll_wheel(move |event, _win, cx| {
+                .on_scroll(move |event, _win, cx| {
                     cx.stop_propagation();
                     let delta = event.delta.pixel_delta(px(22.0));
                     let delta_y: f32 = delta.y.into();
@@ -797,7 +797,7 @@ impl StatusBarView {
                                 }
                             });
                         })
-                        .on_scroll_wheel(move |event, _win, cx| {
+                        .on_scroll(move |event, _win, cx| {
                             cx.stop_propagation();
                             let delta = event.delta.pixel_delta(px(22.0));
                             let delta_y: f32 = delta.y.into();

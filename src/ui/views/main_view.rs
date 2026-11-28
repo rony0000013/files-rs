@@ -638,7 +638,7 @@ impl MainView {
         div()
             .flex()
             .flex_row()
-            .flex_grow()
+            .flex_grow(1.0)
             .w_full()
             .h_full()
             .min_h(px(0.0))
@@ -646,7 +646,7 @@ impl MainView {
                 div()
                     .flex()
                     .flex_col()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .w_full()
                     .h_full()
                     .min_h(px(0.0))
@@ -713,7 +713,7 @@ impl MainView {
             PaneType::Single => div()
                 .flex()
                 .flex_col()
-                .flex_grow()
+                .flex_grow(1.0)
                 .w_full()
                 .h_full()
                 .child(Self::render_file_view(
@@ -786,7 +786,7 @@ impl MainView {
                     sp
                 };
 
-                let base = div().flex().flex_grow().w_full().h_full();
+                let base = div().flex().flex_grow(1.0).w_full().h_full();
 
                 if is_horiz {
                     base.flex_row()
@@ -1363,7 +1363,7 @@ impl MainView {
                             .w_full()
                             .overflow_y_scroll()
                             .track_scroll(&state.side_pane_scroll_handle)
-                            .on_scroll_wheel(smooth_scroll_handle_wheel(
+                            .on_scroll(smooth_scroll_handle_wheel(
                                 view.clone(),
                                 |app_state| &mut app_state.main_view.side_pane_bouncy_scroll,
                                 |app_state| &app_state.main_view.side_pane_scroll_handle,
@@ -1410,7 +1410,7 @@ impl MainView {
                     )
                     .child(
                         div()
-                            .flex_grow()
+                            .flex_grow(1.0)
                             .text_size(px(12.0))
                             .font_weight(FontWeight(600.0))
                             .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
@@ -1439,7 +1439,7 @@ impl MainView {
             )
             .child(if state.shelf_items.is_empty() {
                 div()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1453,7 +1453,7 @@ impl MainView {
                     .into_any_element()
             } else {
                 div()
-                    .flex_grow()
+                    .flex_grow(1.0)
                     .flex_col()
                     .overflow_hidden()
                     .children(state.shelf_items.iter().enumerate().map(|(i, item)| {
@@ -1478,7 +1478,7 @@ impl MainView {
                             )
                             .child(
                                 div()
-                                    .flex_grow()
+                                    .flex_grow(1.0)
                                     .text_size(px(12.0))
                                     .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
                                     .child(name),
@@ -1540,7 +1540,7 @@ impl MainView {
 
         let mut outer = div()
             .flex_col()
-            .flex_grow()
+            .flex_grow(1.0)
             .h_full()
             .w_full()
             .min_h(px(0.0))
@@ -1685,7 +1685,7 @@ impl MainView {
                     .top(px((1.0 - ease) * 10.0))
                     .opacity(0.45 + 0.55 * ease);
             }
-            view_container = view_container.on_scroll_wheel(bouncy_scroll_handler_with_handle(
+            view_container = view_container.on_scroll(bouncy_scroll_handler_with_handle(
                 view.clone(),
                 move |app_state: &mut crate::app::AppState| {
                     &mut app_state.pane_view_mut(pane_focus).bouncy_scroll
@@ -2215,7 +2215,7 @@ impl MainView {
             .flex_col()
             .items_center()
             .justify_center()
-            .flex_grow()
+            .flex_grow(1.0)
             .w_full()
             .h_full()
             .gap(px(12.0))

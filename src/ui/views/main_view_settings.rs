@@ -38,7 +38,7 @@ impl MainView {
                 view.clone(),
             ))
             .child({
-                let max_off: f32 = state.scroll_handle.max_offset().height.into();
+                let max_off: f32 = state.scroll_handle.max_offset().y.into();
                 let cur_off: f32 = (-f32::from(state.scroll_handle.offset().y)).max(0.0);
                 let vp_h: f32 = f32::from(state.scroll_handle.bounds().size.height).max(1.0);
                 let track_h = (vp_h - 16.0).max(40.0);
@@ -68,7 +68,7 @@ impl MainView {
                             .h_full()
                             .overflow_y_scroll()
                             .track_scroll(&state.scroll_handle)
-                            .on_scroll_wheel(crate::ui::components::bouncy_scroll::smooth_scroll_handle_wheel(
+                            .on_scroll(crate::ui::components::bouncy_scroll::smooth_scroll_handle_wheel(
                                 view.clone(),
                                 |app_state| &mut app_state.main_view.bouncy_scroll,
                                 |app_state| &app_state.main_view.scroll_handle,
