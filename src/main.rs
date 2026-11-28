@@ -5,13 +5,19 @@ use files_rs::config::config::AppConfig;
 use files_rs::config::settings_model::SettingsModel;
 use files_rs::core::database::Database;
 use files_rs::core::path_util::FilesPath;
+use files_rs::ui::components::file_picker::{PickerConfig, PickerState};
 use files_rs::ui::views::main_view::FileItems;
 use gpui::AppContext as _;
 use gpui::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 fn main() {
     let _logger = files_rs::core::logger::Logger::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (positional_path, picker_config) = PickerConfig::from_args(&args);
+    let picker_output_file = picker_config.as_ref().and_then(|c| c.output_file.clone());
+    let is_picker_mode = picker_config.is_some();
+    let picker_result: Arc<Mutex<Option<Vec<std::path::PathBuf>>>> = Arc::new(Mutex::new(None));
 
     let db_path = dirs::data_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -27,7 +33,7 @@ fn main() {
         }),
     );
     let progress = Arc::new(files_rs::core::progress::ProgressEngine::new());
-    let root = dirs::home_dir().unwrap_or_else(|| {
+    let default_root = dirs::home_dir().unwrap_or_else(|| {
         #[cfg(windows)]
         {
             std::path::PathBuf::from("C:\\")
@@ -37,7 +43,22 @@ fn main() {
             std::path::PathBuf::from("/")
         }
     });
+    let root = if let Some(ref cfg) = picker_config {
+        cfg.initial_dir
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(dirs::download_dir)
+            .unwrap_or(default_root)
+    } else if let Some(ref pos) = positional_path
+        && pos.is_dir()
+    {
+        pos.clone()
+    } else {
+        default_root
+    };
 
+    let picker_config_app = picker_config;
+    let picker_result_app = picker_result.clone();
     Application::new().run(move |cx| {
         let config = AppConfig::load();
         files_rs::ui::constants::ThemePalette::apply_from_appearance(&config.appearance);
@@ -48,7 +69,11 @@ fn main() {
         ) {
             tracing::warn!("apply_render_backend failed: {:?}", e);
         }
-        let initial_view_mode = config.view.last_view_mode;
+        let initial_view_mode = if picker_config_app.is_some() {
+            files_rs::config::config::ViewMode::Grid
+        } else {
+            config.view.last_view_mode
+        };
         let mica_enabled = config.appearance.mica_enabled;
         let mica_alt = config.appearance.mica_alt;
         let transparent_window = config.appearance.transparent_window;
@@ -62,7 +87,7 @@ fn main() {
         let loc = cx.new(|_cx| files_rs::localization::localization::LocalizationManager::new());
         let slot = cx.reserve_entity();
         let file_items = cx.insert_entity(slot, |_| FileItems::default());
-        let state = AppState::new(
+        let mut state = AppState::new(
             FilesPath::new(&root),
             file_items,
             settings,
@@ -72,6 +97,10 @@ fn main() {
             db.clone(),
             cx,
         );
+        if let Some(cfg) = picker_config_app {
+            state.picker = Some(PickerState::new(cfg));
+            state.picker_result_out = Some(picker_result_app);
+        }
 
         // gpui 0.2.2 only exposes Opaque/Transparent/Blurred (no native Mica
         // variants). Use Opaque (ACCENT_DISABLED: no legacy composition
@@ -86,11 +115,21 @@ fn main() {
             WindowBackgroundAppearance::Opaque
         };
 
-        let opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Maximized(Bounds::new(
+        let window_bounds = if is_picker_mode {
+            Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(940.0), px(620.0)),
+                cx,
+            )))
+        } else {
+            Some(WindowBounds::Maximized(Bounds::new(
                 point(px(0.0), px(0.0)),
                 size(px(1280.0), px(800.0)),
-            ))),
+            )))
+        };
+
+        let opts = WindowOptions {
+            window_bounds,
             window_min_size: Some(size(px(500.0), px(340.0))),
             titlebar: None,
             window_background,
@@ -136,4 +175,23 @@ fn main() {
         })
         .expect("Failed to open window");
     });
+
+    if is_picker_mode {
+        let selected = picker_result.lock().ok().and_then(|g| g.clone());
+        if let Some(paths) = selected {
+            let joined: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            let output_text = joined.join("\n");
+            if !output_text.is_empty() {
+                println!("{output_text}");
+            }
+            if let Some(out_path) = picker_output_file {
+                let _ = std::fs::write(out_path, output_text);
+            }
+            std::process::exit(0);
+        }
+        std::process::exit(1);
+    }
 }

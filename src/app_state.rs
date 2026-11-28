@@ -227,6 +227,10 @@ pub struct AppState {
     /// State for the separate OS Properties window (when `open_properties_in_separate_window` is enabled)
     pub standalone_properties:
         Option<Box<crate::ui::dialog_services::custom_properties_dialog::CustomPropertiesState>>,
+    /// Active File Picker / System Dialog Mode state (`Some` when launched with `--picker`)
+    pub picker: Option<crate::ui::components::file_picker::PickerState>,
+    /// Shared output slot written when the user confirms a Picker dialog (`None` = cancelled)
+    pub picker_result_out: Option<Arc<Mutex<Option<Vec<std::path::PathBuf>>>>>,
 }
 
 impl AppState {
@@ -322,6 +326,8 @@ impl AppState {
             highlighted_button: None,
             overlay_entrance_progress: 1.0,
             standalone_properties: None,
+            picker: None,
+            picker_result_out: None,
         }
     }
 

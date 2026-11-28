@@ -391,23 +391,37 @@ impl Render for AppWindow {
                                     .h_full()
                                     .w_full()
                                     .child({
-                                        // TabBar (fixed height) — also dismisses omnibar on click
+                                        // TabBar (or Picker titlebar in File Picker mode) — also dismisses omnibar on click
                                         let view = cx.entity();
-                                        div().flex_shrink_0().w_full()
-                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                view.update(cx, |this, cx| {
-                                                    this.dismiss_omnibar(cx);
-                                                    this.commit_rename_if_active(cx);
-                                                });
-                                            })
-                                            .child(TabBarView::build(
+                                        let top_bar_el = if let Some(ref picker) = state.picker {
+                                            crate::ui::components::file_picker::PickerTitleBarView::build(
+                                                &picker.config.title,
+                                                cx.entity(),
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            TabBarView::build(
                                                 state.navigation.read(cx),
                                                 cx.entity(),
                                                 &state.tab_thumbnail_cache,
                                                 &state.tab_drag,
                                                 state.is_maximized,
                                                 f32::from(live_size.width),
-                                            ))
+                                            )
+                                            .into_any_element()
+                                        };
+                                        div().flex_shrink_0().w_full()
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                view.update(cx, |this, cx| {
+                                                    this.dismiss_omnibar(cx);
+                                                    this.commit_rename_if_active(cx);
+                                                    if let Some(ref mut p) = this.state.picker {
+                                                        p.name_input_focused = false;
+                                                        p.filter_dropdown_open = false;
+                                                    }
+                                                });
+                                            })
+                                            .child(top_bar_el)
                                     })
                                     .child({
                                         // Navigation Bar (fixed height)
@@ -604,6 +618,10 @@ impl Render for AppWindow {
                                                     view.update(cx, |this, cx| {
                                                         this.dismiss_omnibar(cx);
                                                         this.commit_rename_if_active(cx);
+                                                        if let Some(ref mut p) = this.state.picker {
+                                                            p.name_input_focused = false;
+                                                            p.filter_dropdown_open = false;
+                                                        }
                                                     });
                                                 }
                                             });
@@ -700,7 +718,7 @@ impl Render for AppWindow {
                                                             let content_w = vp_w - sidebar_w;
                                                             let layout_content_w = state.pane_layout_content_width(vp_w);
                                                             let sidebar_offset_x = sidebar_w;
-                                                            let status_bar_el = if show_status_bar {
+                                                            let status_bar_el = if show_status_bar && state.picker.is_none() {
                                                                 let has_sp = state.main_view.side_pane
                                                                     != crate::ui::views::main_view::SidePaneMode::None
                                                                     && !matches!(
@@ -749,6 +767,17 @@ impl Render for AppWindow {
                                                         }),
                                                 ),
                                         )
+                                    })
+                                    .children(if let Some(ref picker) = state.picker {
+                                        vec![
+                                            crate::ui::components::file_picker::PickerFooterView::build(
+                                                picker,
+                                                cx.entity(),
+                                            )
+                                            .into_any_element(),
+                                        ]
+                                    } else {
+                                        vec![]
                                     }),
                             )
                     })
@@ -821,6 +850,15 @@ impl Render for AppWindow {
                 f32::from(live_size.height),
             );
         tab_floating_overlays.extend(toast_overlays);
+        if let Some(ref picker) = state.picker
+            && let Some(filter_overlay) =
+                crate::ui::components::file_picker::PickerFooterView::render_filter_dropdown_overlay(
+                    picker,
+                    cx.entity(),
+                )
+        {
+            tab_floating_overlays.push(filter_overlay);
+        }
 
         let mut base = {
             let view_drop = cx.entity();

@@ -109,9 +109,17 @@ impl AppWindow {
                 }
         }
 
-        // Restore tabs from saved session ONLY for the initial startup window (window_id == 1).
+        // Restore tabs from saved session ONLY for the initial startup window (window_id == 1)
+        // and never in File Picker mode.
         // Secondary windows spawned via "Move tab to new window" or drag-out keep their own TabState!
-        let is_primary_launch_window = window_view.state.window_id == 1;
+        let is_primary_launch_window =
+            window_view.state.window_id == 1 && window_view.state.picker.is_none();
+        if let Some(ref picker) = window_view.state.picker {
+            window_view.state.main_view.pane_type = crate::ui::views::main_view::PaneType::Single;
+            window_view.state.main_view.picker_folders_only = picker.config.mode.is_folder_only();
+            window_view.state.main_view.picker_allowed_extensions =
+                picker.active_filter_extensions();
+        }
         let restored = {
             let config = window_view.state.settings.read(cx);
             let session = &config.config.session;
@@ -569,6 +577,14 @@ impl AppWindow {
         {
             return true;
         }
+        if self
+            .state
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.name_input_focused)
+        {
+            return true;
+        }
         match self.state.active_dialog {
             Some(DialogType::AddItem { .. } | DialogType::Rename { .. }) => true,
             Some(DialogType::DecompressArchive { ref state }) => state.focused_field.is_some(),
@@ -746,6 +762,11 @@ impl AppWindow {
         }
         if self.state.settings_ui.new_tag_input.dragging {
             return Some(&mut self.state.settings_ui.new_tag_input);
+        }
+        if let Some(ref mut picker) = self.state.picker
+            && picker.name_input.dragging
+        {
+            return Some(&mut picker.name_input);
         }
         match self.state.active_dialog {
             Some(DialogType::AddItem { ref mut input, .. }) => {
@@ -1725,6 +1746,64 @@ impl AppWindow {
                 | TextInputKeyOutcome::AutocompleteCycle { .. }
                 | TextInputKeyOutcome::Handled => cx.notify(),
                 _ => {}
+            }
+            return;
+        }
+
+        // Intercept File Picker name input when focused (and no modal dialog is open)
+        if self.state.active_dialog.is_none()
+            && self
+                .state
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.name_input_focused)
+        {
+            use crate::ui::components::text_input::{TextInputKeyOptions, TextInputKeyOutcome};
+            let outcome = if let Some(ref mut picker) = self.state.picker {
+                picker.name_input.handle_keystroke(
+                    keystroke,
+                    cx,
+                    &TextInputKeyOptions::default(),
+                )
+            } else {
+                TextInputKeyOutcome::Ignored
+            };
+            match outcome {
+                TextInputKeyOutcome::Cancelled => {
+                    self.cancel_picker(cx);
+                    return;
+                }
+                TextInputKeyOutcome::Submitted => {
+                    self.confirm_picker(cx);
+                    return;
+                }
+                TextInputKeyOutcome::Changed
+                | TextInputKeyOutcome::AutocompleteAccepted
+                | TextInputKeyOutcome::AutocompleteCycle { .. }
+                | TextInputKeyOutcome::Handled => {
+                    if let Some(ref mut picker) = self.state.picker {
+                        picker.validation_error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // Escape in File Picker mode (when no text input or modal is active) closes filter dropdown or cancels
+        if self.state.active_dialog.is_none()
+            && !self.is_any_text_input_active()
+            && !self.state.main_view.show_peek_modal
+            && keystroke.key.as_str().eq_ignore_ascii_case("escape")
+            && !keystroke.modifiers.modified()
+            && let Some(ref mut picker) = self.state.picker
+        {
+            if picker.filter_dropdown_open {
+                picker.filter_dropdown_open = false;
+                cx.notify();
+            } else {
+                self.cancel_picker(cx);
             }
             return;
         }
@@ -5775,6 +5854,9 @@ impl AppWindow {
         }
 
         self.sync_pane_selection_model(pane_focus, cx);
+        if self.state.picker.is_some() {
+            self.sync_picker_name_from_selection();
+        }
         cx.notify();
     }
 
@@ -6202,6 +6284,9 @@ impl AppWindow {
             }
         }
         self.sync_pane_selection_model(pane_focus, cx);
+        if self.state.picker.is_some() {
+            self.sync_picker_name_from_selection();
+        }
         cx.notify();
     }
 
@@ -6218,6 +6303,9 @@ impl AppWindow {
         }
         self.state.main_view.preview_text = None;
         self.sync_pane_selection_model(pane_focus, cx);
+        if self.state.picker.is_some() {
+            self.sync_picker_name_from_selection();
+        }
         cx.notify();
     }
 
@@ -6236,6 +6324,9 @@ impl AppWindow {
             }
         }
         self.sync_pane_selection_model(pane_focus, cx);
+        if self.state.picker.is_some() {
+            self.sync_picker_name_from_selection();
+        }
         cx.notify();
     }
 
@@ -6965,6 +7056,9 @@ impl AppWindow {
             }
         }
         self.sync_pane_selection_model(pane_focus, cx);
+        if self.state.picker.is_some() {
+            self.sync_picker_name_from_selection();
+        }
         cx.notify();
     }
 
@@ -9801,5 +9895,99 @@ impl AppWindow {
                     })),
             )
             .into_any_element()
+    }
+
+    /// Sync the File Picker `Folder:` / `File name:` text input from current selection.
+    pub fn sync_picker_name_from_selection(&mut self) {
+        let pane_focus = self.state.active_pane_focus();
+        let view = match pane_focus {
+            crate::core::navigation_manager::PaneFocus::Primary => &self.state.main_view,
+            crate::core::navigation_manager::PaneFocus::Secondary => &self.state.secondary_view,
+        };
+        let selected: Vec<&crate::domain::metadata::FileItem> = view
+            .selected_indices
+            .iter()
+            .filter_map(|&idx| view.items.get(idx))
+            .collect();
+        if let Some(ref mut picker) = self.state.picker {
+            picker.sync_from_selection(&selected);
+        }
+    }
+
+    /// Change the active file-type filter in File Picker mode and refresh the view.
+    pub fn set_picker_filter(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(ref mut picker) = self.state.picker {
+            if index < picker.config.filters.len() {
+                picker.active_filter_index = index;
+            }
+            picker.filter_dropdown_open = false;
+            let exts = picker.active_filter_extensions();
+            self.state.main_view.picker_allowed_extensions = exts;
+            self.state.main_view.bump_items_revision();
+            cx.notify();
+        }
+    }
+
+    /// Confirm the File Picker selection, record the chosen path(s), and close the picker.
+    pub fn confirm_picker(&mut self, cx: &mut Context<Self>) {
+        use crate::ui::components::file_picker::PickerResolveOutcome;
+        let current_dir = self.state.main_view.primary_path.as_path().to_path_buf();
+        let outcome = {
+            let Some(ref picker) = self.state.picker else {
+                return;
+            };
+            let pane_focus = self.state.active_pane_focus();
+            let view = self.state.pane_view(pane_focus);
+            let selected: Vec<&crate::domain::metadata::FileItem> = view
+                .selected_indices
+                .iter()
+                .filter_map(|&idx| view.items.get(idx))
+                .collect();
+            picker.resolve_selection(&current_dir, &selected)
+        };
+
+        match outcome {
+            PickerResolveOutcome::Confirmed(paths) => {
+                if let Some(ref out_slot) = self.state.picker_result_out
+                    && let Ok(mut guard) = out_slot.lock()
+                {
+                    *guard = Some(paths);
+                }
+                cx.quit();
+            }
+            PickerResolveOutcome::NavigateTo(dir_path) => {
+                if let Some(ref mut picker) = self.state.picker {
+                    if !matches!(
+                        picker.config.mode,
+                        crate::ui::components::file_picker::PickerMode::SaveFile
+                    ) {
+                        picker.name_input.set_text(String::new());
+                    }
+                    picker.validation_error = None;
+                }
+                let pane_focus = self.state.active_pane_focus();
+                self.navigate_pane(
+                    crate::core::path_util::FilesPath::new(&dir_path),
+                    pane_focus,
+                    cx,
+                );
+            }
+            PickerResolveOutcome::Error(msg) => {
+                if let Some(ref mut picker) = self.state.picker {
+                    picker.validation_error = Some(msg);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Cancel the File Picker dialog and exit with no selection.
+    pub fn cancel_picker(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref out_slot) = self.state.picker_result_out
+            && let Ok(mut guard) = out_slot.lock()
+        {
+            *guard = None;
+        }
+        cx.quit();
     }
 }

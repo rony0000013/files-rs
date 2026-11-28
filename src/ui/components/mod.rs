@@ -10,6 +10,7 @@ pub mod dialogs_context;
 pub mod dialogs_panels;
 pub mod dialogs_settings;
 pub mod empty_states;
+pub mod file_picker;
 pub mod icon_renderer;
 pub mod navigation_bar;
 pub mod quick_jump_dialog;

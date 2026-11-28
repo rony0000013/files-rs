@@ -31,7 +31,7 @@ use gpui::*;
 /// `PostMessageW(WM_SYSCOMMAND, SC_MOVE | HTCAPTION)` (double-click maximizes).
 /// Never synchronous `SendMessageW` (it starves `bounds_changed`).
 #[cfg(target_os = "windows")]
-fn handle_titlebar_drag_mouse_down(
+pub(crate) fn handle_titlebar_drag_mouse_down(
     click_count: usize,
     window: &mut Window,
     cx: &mut App,
@@ -67,7 +67,7 @@ fn handle_titlebar_drag_mouse_down(
 }
 
 #[cfg(not(target_os = "windows"))]
-fn handle_titlebar_drag_mouse_down(
+pub(crate) fn handle_titlebar_drag_mouse_down(
     click_count: usize,
     window: &mut Window,
     cx: &mut App,

@@ -116,6 +116,8 @@ impl MainViewState {
             reflow_anim: ReflowAnimState::new(),
             nav_entrance_progress: 1.0,
             side_pane_anim_width: 0.0,
+            picker_folders_only: false,
+            picker_allowed_extensions: Vec::new(),
         }
     }
 
@@ -206,6 +208,8 @@ impl MainViewState {
             search_results_len: self.search_state.results.len(),
             tags_cache_len: self.tags_cache.len(),
             is_tree_mode: matches!(self.view_mode, ViewMode::Tree),
+            picker_folders_only: self.picker_folders_only,
+            picker_allowed_extensions: self.picker_allowed_extensions.clone(),
         };
 
         if let Some((cached_key, cached_rc)) = self.visible_cache.borrow().as_ref()
@@ -236,6 +240,21 @@ impl MainViewState {
                     && !self.search_state.results.contains(i)
                 {
                     return false;
+                }
+                if self.picker_folders_only && !matches!(item.file_type, FileType::Directory) {
+                    return false;
+                }
+                if !self.picker_allowed_extensions.is_empty()
+                    && !matches!(item.file_type, FileType::Directory)
+                {
+                    let ext = std::path::Path::new(&item.name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase());
+                    match ext {
+                        Some(ref e) if self.picker_allowed_extensions.iter().any(|a| a == e) => {}
+                        _ => return false,
+                    }
                 }
                 true
             })
@@ -3076,5 +3095,37 @@ mod tests {
             crate::app_state::compute_pane_layout_content_width(300.0, true, 220.0, true, 300.0),
             200.0
         );
+    }
+
+    #[test]
+    fn test_visible_items_rc_respects_picker_filters() {
+        let make = |name: &str, path: &str, file_type: FileType| FileItem {
+            name: name.to_string(),
+            path: FilesPath::new(path),
+            file_type,
+            size: 0,
+            is_hidden: false,
+            is_system: false,
+            modified: None,
+            created: None,
+            tags: Vec::new(),
+            cloud_status: Default::default(),
+        };
+        let mut st = MainViewState::new(FilesPath::new("C:\\test"), ViewMode::Grid);
+        st.items = vec![
+            make("docs", "C:\\test\\docs", FileType::Directory),
+            make("a.png", "C:\\test\\a.png", FileType::File),
+            make("b.txt", "C:\\test\\b.txt", FileType::File),
+        ];
+        st.bump_items_revision();
+
+        // Folders only: hides both files, keeps directory
+        st.picker_folders_only = true;
+        assert_eq!(*st.visible_items_rc(), vec![0]);
+
+        // Extension filter: keeps directory + matching extension
+        st.picker_folders_only = false;
+        st.picker_allowed_extensions = vec!["png".to_string()];
+        assert_eq!(*st.visible_items_rc(), vec![0, 1]);
     }
 }

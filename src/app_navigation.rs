@@ -1051,6 +1051,51 @@ impl AppWindow {
         self.focus_pane(pane_focus, cx);
         let item_opt = self.state.pane_view(pane_focus).items.get(index).cloned();
         if let Some(item) = item_opt {
+            if let Some(ref mut picker) = self.state.picker {
+                match item.file_type {
+                    FileType::Directory => {
+                        if picker.config.mode.is_folder_only() {
+                            picker.name_input.set_text(String::new());
+                        }
+                        picker.validation_error = None;
+                        self.navigate_pane(item.path.clone(), pane_focus, cx);
+                    }
+                    FileType::File => {
+                        if !picker.config.mode.is_folder_only() {
+                            {
+                                let view = self.state.pane_view_mut(pane_focus);
+                                view.selected_indices.clear();
+                                view.selected_indices.insert(index);
+                                view.selection_anchor_index = Some(index);
+                                view.last_clicked_index = Some(index);
+                            }
+                            self.sync_picker_name_from_selection();
+                            self.confirm_picker(cx);
+                        }
+                    }
+                    FileType::Symlink => {
+                        if item.path.as_path().is_dir() {
+                            if picker.config.mode.is_folder_only() {
+                                picker.name_input.set_text(String::new());
+                            }
+                            picker.validation_error = None;
+                            self.navigate_pane(item.path.clone(), pane_focus, cx);
+                        } else if !picker.config.mode.is_folder_only() {
+                            {
+                                let view = self.state.pane_view_mut(pane_focus);
+                                view.selected_indices.clear();
+                                view.selected_indices.insert(index);
+                                view.selection_anchor_index = Some(index);
+                                view.last_clicked_index = Some(index);
+                            }
+                            self.sync_picker_name_from_selection();
+                            self.confirm_picker(cx);
+                        }
+                    }
+                }
+                return;
+            }
+
             match item.file_type {
                 FileType::Directory => {
                     self.navigate_pane(item.path.clone(), pane_focus, cx);

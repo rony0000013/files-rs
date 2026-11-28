@@ -1175,6 +1175,12 @@ pub struct MainViewState {
     /// Smoothly interpolated displayed width of the right-hand Details/Preview side pane
     #[serde(skip)]
     pub side_pane_anim_width: f32,
+    /// When true (Select Folder picker mode), hide non-directory items in `visible_items_rc()`.
+    #[serde(skip)]
+    pub picker_folders_only: bool,
+    /// When non-empty (Open/Save picker filter), hide files whose extension is not in this list.
+    #[serde(skip)]
+    pub picker_allowed_extensions: Vec<String>,
 }
 
 impl MainViewState {
@@ -1249,6 +1255,8 @@ pub struct VisibleCacheKey {
     pub search_results_len: usize,
     pub tags_cache_len: usize,
     pub is_tree_mode: bool,
+    pub picker_folders_only: bool,
+    pub picker_allowed_extensions: Vec<String>,
 }
 
 fn default_dual_pane_ratio() -> f32 {
