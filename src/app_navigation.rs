@@ -21,6 +21,23 @@ type EnrichedMetadataRow = (
     crate::platform::windows::cloud_filter_service::CloudSyncStatus,
 );
 
+#[inline]
+fn items_match_snapshot(
+    a: &[crate::domain::metadata::FileItem],
+    b: &[crate::domain::metadata::FileItem],
+) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.path == y.path
+                && x.file_type == y.file_type
+                && x.size == y.size
+                && x.modified == y.modified
+                && x.is_hidden == y.is_hidden
+                && x.is_system == y.is_system
+                && x.cloud_status == y.cloud_status
+        })
+}
+
 fn apply_enriched_batch_to_view(
     view: &mut crate::ui::views::main_view::MainViewState,
     file_items: &Entity<crate::ui::views::main_view::FileItems>,
@@ -307,13 +324,12 @@ impl AppWindow {
         }
         cx.notify();
 
-        let virtual_archive_target = if is_home || is_recycle_bin {
-            None
-        } else {
-            crate::storage::archive_service::ArchiveService::split_archive_path(path.as_path())
-        };
-        let is_virtual_archive = virtual_archive_target.is_some();
-        let is_virtual_location = is_home || is_recycle_bin || is_virtual_archive;
+        let maybe_archive = !is_home
+            && !is_recycle_bin
+            && crate::storage::archive_service::ArchiveService::has_archive_ancestor(
+                path.as_path(),
+            );
+        let is_virtual_location = is_home || is_recycle_bin || maybe_archive;
 
         // Start watching this folder asynchronously off the UI thread
         if !is_virtual_location {
@@ -481,6 +497,58 @@ impl AppWindow {
         self.save_session(cx);
         self.save_session_path(cx);
 
+        // Stale-while-revalidate: if we have a recent directory snapshot in RAM,
+        // paint it immediately (< 0.5ms) so tab switching never stalls on spun-down HDDs.
+        let mut used_snapshot = false;
+        if !is_home && !is_recycle_bin && !same_path_refresh
+            && let Some(snap) = self.state.dir_snapshot_cache.get(&path).cloned()
+        {
+            used_snapshot = true;
+            let snap_len = snap.items.len();
+            let folder_count = snap
+                .items
+                .iter()
+                .filter(|i| matches!(i.file_type, FileType::Directory))
+                .count();
+            let file_count = snap_len - folder_count;
+            let file_items = if is_secondary {
+                self.state.secondary_file_items.clone()
+            } else {
+                self.state.file_items.clone()
+            };
+            {
+                let view = if is_secondary {
+                    &mut self.state.secondary_view
+                } else {
+                    &mut self.state.main_view
+                };
+                if matches!(view.view_mode, crate::config::config::ViewMode::Tree) {
+                    view.tree_top_items = snap.items.clone();
+                    view.items = snap.items;
+                    view.rebuild_tree_items();
+                } else {
+                    view.tree_top_items.clear();
+                    view.tree_depths.clear();
+                    view.items = snap.items;
+                    view.bump_items_revision();
+                }
+                view.folder_background = snap.folder_background;
+                let updated_items = view.items.clone();
+                let updated_sel = view.selected_indices.clone();
+                file_items.update(cx, |m, _| {
+                    m.items = updated_items;
+                    m.selected_indices = updated_sel;
+                });
+            }
+            if is_focused_pane {
+                self.state.status_bar.sync(snap_len, folder_count, file_count);
+                self.state.status_bar.show_git_actions = snap.git_branch.is_some();
+                self.state.status_bar.git_branch = snap.git_branch;
+            }
+            self.sync_pane_icon_paths();
+            cx.notify();
+        }
+
         // Virtual non-directory targets (Home / Recycle Bin) do not read disk directories or git repos
         if is_home || is_recycle_bin {
             let (view, file_items) = if is_secondary {
@@ -510,6 +578,7 @@ impl AppWindow {
         }
 
         let path_clone = path.clone();
+        let tag_service = self.state.tag_service.clone();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
@@ -518,29 +587,50 @@ impl AppWindow {
                     return;
                 }
                 // =================================================================
-                // PHASE 1: Fast initial listing (uses entry.file_type() — no stat)
+                // PHASE 1: Fast initial listing (on Windows, entry.metadata() reads
+                // WIN32_FIND_DATAW directly with zero extra syscalls)
                 // =================================================================
                 let token_p1 = cancel_token.clone();
-                let (fast_items, desktop_ini_opt, read_err): (
+                let is_cloud_root_p1 =
+                    crate::platform::windows::cloud_filter_service::CloudFilterService::is_cloud_provider_path(
+                        &path_clone,
+                    );
+                let (fast_items, desktop_ini_opt, read_err, is_virtual_archive, indexed_paths, all_tags_map): (
                     Vec<crate::domain::metadata::FileItem>,
                     Option<crate::storage::desktop_ini::DesktopIni>,
                     Option<String>,
+                    bool,
+                    Vec<(usize, FilesPath)>,
+                    std::collections::HashMap<String, Vec<String>>,
                 ) = async_cx
                     .background_executor()
                     .spawn({
                         let p = path_clone.clone();
-                        let v_arch = virtual_archive_target.clone();
+                        let tag_svc = tag_service.clone();
                         async move {
+                            let v_arch = if maybe_archive {
+                                crate::storage::archive_service::ArchiveService::split_archive_path(
+                                    p.as_path(),
+                                )
+                            } else {
+                                None
+                            };
                             if let Some((arch_path, inner_dir)) = v_arch {
                                 match crate::storage::archive_service::ArchiveService::list_virtual_directory(
                                     &arch_path,
                                     &inner_dir,
                                 ) {
-                                    Ok(v_items) => return (v_items, None, None),
-                                    Err(e) => return (Vec::new(), None, Some(e.to_string())),
+                                    Ok(v_items) => {
+                                        let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
+                                        return (v_items, None, None, true, Vec::new(), tags_map);
+                                    }
+                                    Err(e) => {
+                                        return (Vec::new(), None, Some(e.to_string()), true, Vec::new(), Default::default());
+                                    }
                                 }
                             }
                             let mut items = Vec::new();
+                            let mut needs_phase2: Vec<(usize, FilesPath)> = Vec::new();
                             let mut read_err = None;
                             match std::fs::read_dir(p.as_path()) {
                                 Ok(rd) => {
@@ -548,6 +638,7 @@ impl AppWindow {
                                         if token_p1.is_cancelled() {
                                             break;
                                         }
+                                        let idx = items.len();
                                         let path = FilesPath::new(entry.path());
                                         let name = entry.file_name().to_string_lossy().into_owned();
                                         let file_type = entry
@@ -562,24 +653,76 @@ impl AppWindow {
                                                 }
                                             })
                                             .unwrap_or(FileType::File);
-                                        let size = if matches!(file_type, FileType::Directory) {
-                                            crate::storage::folder_size::peek_cached_size(path.as_path())
-                                                .unwrap_or(0)
-                                        } else {
-                                            0
+
+                                        let mut is_hidden = name.starts_with('.');
+                                        #[cfg(windows)]
+                                        let (size, modified, created, is_system, cloud_status) = {
+                                            if !matches!(file_type, FileType::Symlink)
+                                                && let Ok(meta) = entry.metadata()
+                                            {
+                                                use std::os::windows::fs::MetadataExt;
+                                                let sz = if matches!(file_type, FileType::Directory) {
+                                                    crate::storage::folder_size::peek_cached_size(
+                                                        path.as_path(),
+                                                    )
+                                                    .unwrap_or(0)
+                                                } else {
+                                                    meta.len()
+                                                };
+                                                let mod_t = meta.modified().ok();
+                                                let cre_t = meta.created().ok();
+                                                let attrs = meta.file_attributes();
+                                                is_hidden = is_hidden
+                                                    || (attrs
+                                                        & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0)
+                                                        != 0;
+                                                let is_sys = (attrs
+                                                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
+                                                    != 0;
+                                                let cs = crate::platform::windows::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
+                                                    attrs,
+                                                    path.as_path(),
+                                                    is_cloud_root_p1,
+                                                );
+                                                (sz, mod_t, cre_t, is_sys, cs)
+                                            } else {
+                                                needs_phase2.push((idx, path.clone()));
+                                                let sz = if matches!(file_type, FileType::Directory) {
+                                                    crate::storage::folder_size::peek_cached_size(
+                                                        path.as_path(),
+                                                    )
+                                                    .unwrap_or(0)
+                                                } else {
+                                                    0
+                                                };
+                                                (sz, None, None, false, Default::default())
+                                            }
                                         };
-                                        let is_hidden = name.starts_with('.');
+                                        #[cfg(not(windows))]
+                                        let (size, modified, created, is_system, cloud_status) = {
+                                            needs_phase2.push((idx, path.clone()));
+                                            let sz = if matches!(file_type, FileType::Directory) {
+                                                crate::storage::folder_size::peek_cached_size(
+                                                    path.as_path(),
+                                                )
+                                                .unwrap_or(0)
+                                            } else {
+                                                0
+                                            };
+                                            (sz, None, None, false, Default::default())
+                                        };
+
                                         items.push(crate::domain::metadata::FileItem {
                                             name,
                                             path,
                                             file_type,
                                             size,
                                             is_hidden,
-                                            is_system: false,
-                                            modified: None,
-                                            created: None,
+                                            is_system,
+                                            modified,
+                                            created,
                                             tags: Vec::new(),
-                                            cloud_status: Default::default(),
+                                            cloud_status,
                                         });
                                     }
                                 }
@@ -592,7 +735,8 @@ impl AppWindow {
                                 }
                             }
                             let ini = crate::storage::desktop_ini::DesktopIni::load(p.as_path());
-                            (items, ini, read_err)
+                            let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
+                            (items, ini, read_err, false, needs_phase2, tags_map)
                         }
                     })
                     .await;
@@ -613,86 +757,106 @@ impl AppWindow {
                     return;
                 }
 
-                let indexed_paths: Vec<(usize, FilesPath)> = fast_items
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, i)| (idx, i.path.clone()))
-                    .collect();
-
                 // Show items immediately so the user sees content without delay
                 {
                     let p1 = path_clone.clone();
                     this_weak
                         .update(&mut async_cx, |this, cx| {
-                            if is_secondary {
-                                this.state.secondary_view.tree_top_items = fast_items.clone();
-                                this.state.secondary_view.items = fast_items;
-                                if matches!(this.state.secondary_view.view_mode, crate::config::config::ViewMode::Tree) {
-                                    this.state.secondary_view.rebuild_tree_items();
-                                } else {
-                                    this.state.secondary_view.tree_depths.clear();
-                                    this.state.secondary_view.bump_items_revision();
+                            let new_bg = if let Some(desktop_ini) = desktop_ini_opt {
+                                let mut fb = crate::ui::views::main_view::FolderBackground::default();
+                                fb.image_path = desktop_ini
+                                    .background_image
+                                    .map(crate::core::path_util::FilesPath::new);
+                                if let Some(opacity) = desktop_ini.background_opacity {
+                                    fb.opacity = opacity;
                                 }
-                                this.state.secondary_file_items.update(cx, |m, _| {
-                                    m.items = this.state.secondary_view.items.clone();
-                                    m.selected_indices =
-                                        this.state.secondary_view.selected_indices.clone();
-                                });
-                                this.state.secondary_view.primary_path = p1.clone();
-                                this.state.main_view.secondary_path = Some(p1.clone());
+                                fb
                             } else {
-                                this.state.main_view.tree_top_items = fast_items.clone();
-                                this.state.main_view.items = fast_items;
-                                if matches!(this.state.main_view.view_mode, crate::config::config::ViewMode::Tree) {
-                                    this.state.main_view.rebuild_tree_items();
-                                } else {
-                                    this.state.main_view.tree_depths.clear();
-                                    this.state.main_view.bump_items_revision();
-                                }
-                                this.state.file_items.update(cx, |m, _| {
-                                    m.items = this.state.main_view.items.clone();
-                                    m.selected_indices =
-                                        this.state.main_view.selected_indices.clone();
-                                });
-                                this.state.main_view.primary_path = p1.clone();
+                                crate::ui::views::main_view::FolderBackground::default()
+                            };
+
+                            if fast_items.len() <= crate::app_state::MAX_SNAPSHOT_ITEMS {
+                                let prev_branch = this
+                                    .state
+                                    .dir_snapshot_cache
+                                    .peek(&p1)
+                                    .and_then(|s| s.git_branch.clone());
+                                this.state.dir_snapshot_cache.put(
+                                    p1.clone(),
+                                    crate::app_state::CachedDirSnapshot {
+                                        items: fast_items.clone(),
+                                        folder_background: new_bg.clone(),
+                                        git_branch: prev_branch,
+                                    },
+                                );
                             }
 
-                            {
-                                let tv = if is_secondary {
-                                    &mut this.state.secondary_view
-                                } else {
-                                    &mut this.state.main_view
-                                };
-                                if let Some(desktop_ini) = desktop_ini_opt {
-                                    tv.folder_background.image_path = desktop_ini
-                                        .background_image
-                                        .map(crate::core::path_util::FilesPath::new);
-                                    if let Some(opacity) = desktop_ini.background_opacity {
-                                        tv.folder_background.opacity = opacity;
+                            let current_items = if is_secondary {
+                                &this.state.secondary_view.items
+                            } else {
+                                &this.state.main_view.items
+                            };
+                            let unchanged_from_snapshot = used_snapshot
+                                && items_match_snapshot(current_items, &fast_items);
+
+                            if !unchanged_from_snapshot {
+                                if is_secondary {
+                                    if matches!(this.state.secondary_view.view_mode, crate::config::config::ViewMode::Tree) {
+                                        this.state.secondary_view.tree_top_items = fast_items.clone();
+                                        this.state.secondary_view.items = fast_items;
+                                        this.state.secondary_view.rebuild_tree_items();
+                                    } else {
+                                        this.state.secondary_view.tree_top_items.clear();
+                                        this.state.secondary_view.tree_depths.clear();
+                                        this.state.secondary_view.items = fast_items;
+                                        this.state.secondary_view.bump_items_revision();
                                     }
+                                    this.state.secondary_file_items.update(cx, |m, _| {
+                                        m.items = this.state.secondary_view.items.clone();
+                                        m.selected_indices =
+                                            this.state.secondary_view.selected_indices.clone();
+                                    });
+                                    this.state.secondary_view.primary_path = p1.clone();
+                                    this.state.main_view.secondary_path = Some(p1.clone());
+                                    this.state.secondary_view.folder_background = new_bg;
                                 } else {
-                                    tv.folder_background =
-                                        crate::ui::views::main_view::FolderBackground::default();
+                                    if matches!(this.state.main_view.view_mode, crate::config::config::ViewMode::Tree) {
+                                        this.state.main_view.tree_top_items = fast_items.clone();
+                                        this.state.main_view.items = fast_items;
+                                        this.state.main_view.rebuild_tree_items();
+                                    } else {
+                                        this.state.main_view.tree_top_items.clear();
+                                        this.state.main_view.tree_depths.clear();
+                                        this.state.main_view.items = fast_items;
+                                        this.state.main_view.bump_items_revision();
+                                    }
+                                    this.state.file_items.update(cx, |m, _| {
+                                        m.items = this.state.main_view.items.clone();
+                                        m.selected_indices =
+                                            this.state.main_view.selected_indices.clone();
+                                    });
+                                    this.state.main_view.primary_path = p1.clone();
+                                    this.state.main_view.folder_background = new_bg;
                                 }
-                            }
 
-                            if this.state.active_pane_focus() == pane_focus {
-                                this.state.nav_bar.update_path(p1.clone());
-                                this.state.sidebar.set_active(&p1);
-                                let items_ref = &this.state.pane_view(pane_focus).items;
-                                let folder_count = items_ref
-                                    .iter()
-                                    .filter(|i| matches!(i.file_type, FileType::Directory))
-                                    .count();
-                                let file_count = items_ref.len() - folder_count;
-                                this.state
-                                    .status_bar
-                                    .sync(items_ref.len(), folder_count, file_count);
-                            }
+                                if this.state.active_pane_focus() == pane_focus {
+                                    this.state.nav_bar.update_path(p1.clone());
+                                    this.state.sidebar.set_active(&p1);
+                                    let items_ref = &this.state.pane_view(pane_focus).items;
+                                    let folder_count = items_ref
+                                        .iter()
+                                        .filter(|i| matches!(i.file_type, FileType::Directory))
+                                        .count();
+                                    let file_count = items_ref.len() - folder_count;
+                                    this.state
+                                        .status_bar
+                                        .sync(items_ref.len(), folder_count, file_count);
+                                }
 
-                            this.sync_directory_tags(cx);
-                            this.sync_pane_icon_paths();
-                            cx.notify();
+                                this.apply_directory_tags_map(all_tags_map, cx);
+                                this.sync_pane_icon_paths();
+                                cx.notify();
+                            }
                         })
                         .ok();
                 }
@@ -836,6 +1000,11 @@ impl AppWindow {
                         }
                         git_weak
                             .update(&mut git_cx, |this, cx| {
+                                if let Some(snap) =
+                                    this.state.dir_snapshot_cache.peek_mut(&git_path_apply)
+                                {
+                                    snap.git_branch = branch.clone();
+                                }
                                 if this.state.active_pane_focus() == pane_focus {
                                     this.state.status_bar.show_git_actions = branch.is_some();
                                     this.state.status_bar.git_branch = branch;
@@ -1102,11 +1271,9 @@ impl AppWindow {
                 }
                 FileType::File => {
                     // Windows Explorer-style: double-clicking an archive opens it as a browsable virtual folder
-                    if item.path.as_path().is_file()
-                        && crate::storage::archive_service::ArchiveService::is_browsable_archive(
-                            item.path.as_path(),
-                        )
-                    {
+                    if crate::storage::archive_service::ArchiveService::is_browsable_archive(
+                        item.path.as_path(),
+                    ) {
                         self.navigate_pane(item.path.clone(), pane_focus, cx);
                         return;
                     }

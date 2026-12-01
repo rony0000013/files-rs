@@ -12,32 +12,37 @@ Navigating into a 50,000+ file directory must render the first interactive viewp
 
 ```text
 User calls AppWindow::navigate(path, cx) or AppWindow::navigate_pane(pane, path, cx)
-  │  (Archive paths route through ArchiveService::list_virtual_entries for 12 formats)
+  │  (Lexical zero-syscall `ArchiveService::has_archive_ancestor` check on UI thread;
+  │   actual `split_archive_path` + `ArchiveService::list_virtual_directory` run off-thread)
+  │
+  ├─► 0. Stale-While-Revalidate Snapshot Hit (`AppState::dir_snapshot_cache`, 24-dir LRU, <=10k items/dir)
+  │      - Immediately paints cached `items`, `folder_background`, and `git_branch` in <0.5 ms
+  │        so tab switches to spun-down HDDs never stall the UI thread
   │
   ├─► 1. CancelGuard::reset() ──► atomically sets previous CancelToken = true
   │      - `nav_cancel_guard` (Primary pane) / `nav_cancel_guard_secondary` (Secondary pane)
   │
-  ├─► 2. Phase 1 (Background Executor: Fast Readdir, No Stat)
-  │      - Reads directory entries using `entry.file_type()` (d_type on Unix / WIN32_FIND_DATA on Windows)
-  │      - Emits FileType::Directory, FileType::Symlink, FileType::File
+  ├─► 2. Phase 1 (Background Executor: Single-Pass Listing + Background Tags)
+  │      - Reads directory entries using `entry.file_type()`; on Windows (`#[cfg(windows)]`),
+  │        `entry.metadata()` reads `WIN32_FIND_DATAW` directly (zero extra syscalls) for all
+  │        non-symlink entries, populating `size`, `modified`, `created`, `is_hidden`, `is_system`, `cloud_status`
+  │      - Loads `tag_service.get_all_file_tags_map()` on the background thread (zero UI SQLite)
   │      - Checks `cancel_token.is_cancelled()` per entry and surfaces `read_dir` errors via toast
-  │      - Builds `Vec<FileItem>` + `indexed_paths: Vec<(usize, FilesPath)>`
-  │      - Commits Phase 1 items to `target_view.items` and `Entity<FileItems>` immediately
+  │      - Updates `dir_snapshot_cache` (if <=10,000 items); skips UI re-sort if snapshot already matches
   │
   ├─► 3. Phase 2 (Background Executor: O(1)-Indexed 2,048-Item Stat Batches)
-  │      - Processes `indexed_paths.chunks(2048)`
-  │      - Fetches `size`, `modified`, `created`, `is_hidden`, `is_system`
+  │      - Processes only `needs_phase2` entries (symlinks/fallbacks on Windows, all items on Unix)
   │      - Applies batches via `apply_enriched_batch_to_view` (path-verified O(1) `items.get_mut(idx)`
   │        with lazy `HashMap<FilesPath, usize>` fallback if re-sorted while loading)
   │
   ├─► 4. Phase 2.5 (Detached Background Tasks: Single-Pass Git Scan & Optional Folder Sizes)
   │      - Calls `GitService::get_directory_statuses(&git_path)` (opens `git2::Repository` ONCE)
-  │      - Extends `target_view.git_status_cache`
+  │      - Extends `target_view.git_status_cache` and updates `dir_snapshot_cache` branch
   │      - When `view.calculate_folder_sizes` is enabled, triggers `folder_size::compute_and_store`
   │
   └─► 5. Phase 3 (Background Executor: Viewport-First Thumbnail & Icon Extraction)
          - Extracts shell icons / thumbnails via persistent `StaThumbnailPool` (`thumbnail_service.rs`)
-         - Prioritizes `viewport_item_indices` plus a bounded 48-item trickle fill
+         - Prioritizes `viewport_item_indices` plus a bounded 48-item trickle fill (without cloning `items`)
          - Writes `(size, mtime)`-keyed PNG files `<stem>_<hash16>_<size_hex>_<mtime_hex>.png` to disk cache
 ```
 

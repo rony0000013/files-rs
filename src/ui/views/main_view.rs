@@ -99,7 +99,7 @@ impl MainViewState {
             peek_fullscreen: false,
             preview_request_id: 0,
             preview_highlighted_lines: std::sync::Arc::new(Vec::new()),
-            cached_drives: crate::platform::windows::drive_service::enumerate_drives(),
+            cached_drives: Vec::new(),
             video_playing: false,
             video_progress: 0.0,
             video_muted: false,
@@ -142,22 +142,26 @@ impl MainViewState {
     /// Look up tags for `item` from `tags_cache` (by full path or `primary_path/name`)
     /// or fallback to `item.tags`.
     pub fn item_tags<'a>(&'a self, item: &'a FileItem) -> Option<&'a [String]> {
-        let path_str = item.path.to_string_lossy();
-        if let Some(tags) = self.tags_cache.get(path_str.as_ref())
-            && !tags.is_empty() {
+        if !self.tags_cache.is_empty() {
+            let path_str = item.path.to_string_lossy();
+            if let Some(tags) = self.tags_cache.get(path_str.as_ref())
+                && !tags.is_empty()
+            {
                 return Some(tags.as_slice());
             }
-        let joined = format!(
-            "{}/{}",
-            self.primary_path
-                .to_string_lossy()
-                .trim_end_matches(['/', '\\']),
-            item.name
-        );
-        if let Some(tags) = self.tags_cache.get(&joined)
-            && !tags.is_empty() {
+            let joined = format!(
+                "{}/{}",
+                self.primary_path
+                    .to_string_lossy()
+                    .trim_end_matches(['/', '\\']),
+                item.name
+            );
+            if let Some(tags) = self.tags_cache.get(&joined)
+                && !tags.is_empty()
+            {
                 return Some(tags.as_slice());
             }
+        }
         if !item.tags.is_empty() {
             return Some(item.tags.as_slice());
         }
@@ -486,9 +490,10 @@ impl MainViewState {
         if !self.show_extensions && matches!(item.file_type, FileType::File) {
             let name = &item.name;
             if let Some(pos) = name.rfind('.')
-                && pos > 0 {
-                    return std::borrow::Cow::Owned(name[..pos].to_string());
-                }
+                && pos > 0
+            {
+                return std::borrow::Cow::Borrowed(&name[..pos]);
+            }
         }
         std::borrow::Cow::Borrowed(&item.name)
     }

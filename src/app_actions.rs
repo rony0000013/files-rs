@@ -45,8 +45,28 @@ impl AppWindow {
             .tag_service
             .get_all_file_tags_map()
             .unwrap_or_default();
+        self.apply_directory_tags_map(all_map, cx);
+    }
+
+    /// Apply a pre-fetched `tags_cache` map across active panes without touching SQLite on the UI thread.
+    pub fn apply_directory_tags_map(
+        &mut self,
+        all_map: std::collections::HashMap<String, Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let is_dual =
+            self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual;
+        if all_map.is_empty()
+            && self.state.main_view.tags_cache.is_empty()
+            && (!is_dual || self.state.secondary_view.tags_cache.is_empty())
+        {
+            return;
+        }
 
         for is_secondary in [false, true] {
+            if is_secondary && !is_dual {
+                continue;
+            }
             let view = if is_secondary {
                 &mut self.state.secondary_view
             } else {
@@ -54,17 +74,25 @@ impl AppWindow {
             };
             view.tags_cache = all_map.clone();
             for item in &mut view.items {
-                let key = item.path.to_string_lossy().to_string();
-                item.tags = all_map.get(&key).cloned().unwrap_or_default();
+                if all_map.is_empty() {
+                    item.tags.clear();
+                } else {
+                    let key = item.path.to_string_lossy();
+                    item.tags = all_map.get(key.as_ref()).cloned().unwrap_or_default();
+                }
             }
             view.bump_items_revision();
         }
+        let main_items = self.state.main_view.items.clone();
         self.state.file_items.update(cx, |m, _| {
-            m.items = self.state.main_view.items.clone();
+            m.items = main_items;
         });
-        self.state.secondary_file_items.update(cx, |m, _| {
-            m.items = self.state.secondary_view.items.clone();
-        });
+        if is_dual {
+            let sec_items = self.state.secondary_view.items.clone();
+            self.state.secondary_file_items.update(cx, |m, _| {
+                m.items = sec_items;
+            });
+        }
     }
 
     // === Tag operations ===

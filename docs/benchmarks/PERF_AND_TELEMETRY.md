@@ -125,3 +125,27 @@ cargo test --release --lib ui::components::bouncy_scroll::tests
 | **Config restored** | User `settings.json` (6 tabs) restored after run | — | ✅ |
 
 > **Baseline Note (`2026-11`):** The `2026-10-15` numbers above predate subsequent optimizations (`StaThumbnailPool`, memory-cached `wallpaper_mica`, `FilterType::Triangle` thumbnail resize, off-UI-thread Columns/Settings/COM loading, and smooth target scroll interpolation) and should be re-measured on the current `release` binary with `FILES_RS_FPS=1`.
+
+---
+
+## 6. Multi-Category Release Benchmark Suite (`2026-12`)
+
+Run the built-in 8-category release benchmark suite (`src/core/perf/benchmarks.rs`):
+```bash
+cargo test --release --lib core::perf::benchmarks::tests::bench_all_categories -- --nocapture
+```
+
+| Category | Benchmark | Measured (`--release`) |
+| :--- | :--- | :--- |
+| **1. Tab-Switch Path Check** | `ArchiveService::split_archive_path` (100k normal paths) | **58.41 ms** (**584.1 ns/op**, 0 syscalls) |
+| **2. Directory Enumeration** | 1,000 files: single-pass vs two-pass `metadata()` | **1.11 ms** (903,751 files/s) vs 34.31 ms (**31.01x speedup**) |
+| **2. Directory Enumeration** | 10,000 files: single-pass vs two-pass `metadata()` | **5.60 ms** (1,785,395 files/s) vs 302.10 ms (**53.94x speedup**) |
+| **3. Sorting & Filtering (10k)** | Name / Size / DateModified / Substring Filter | **3.50 ms** / **0.53 ms** / **0.71 ms** / **0.33 ms** |
+| **3. Sorting & Filtering (50k)** | Name / Size / DateModified / Substring Filter | **16.09 ms** / **3.33 ms** / **3.62 ms** / **1.18 ms** |
+| **3. Cache Hit** | `visible_items_rc()` (10k / 50k items) | **136 ns/call** / **80 ns/call** |
+| **4. Grouped View (10k)** | Group by Name / DateModified / Size / FileType | **0.35 ms** / **0.69 ms** / **0.38 ms** / **0.94 ms** |
+| **5. Render Micro-Ops (50k)** | `natural_cmp` / `format_system_time` / `format_size` | **1.13 ms** / **7.84 ms** / **4.58 ms** |
+| **5. Render Micro-Ops (50k)** | `item_tags` empty vs populated / `display_name` / 3-line label | **0.21 ms** vs 10.68 ms / **0.55 ms** / **2.23 ms** |
+| **6. Caches & Lookups** | `ThumbnailCache` 10k insert+get / `icon_paths_for_dir` (8,192 LRU) / `peek_cached_size` (10k) | **132.42 ms** / **0.882 ms** / **0.43 ms** |
+| **7. Scroll Spring Physics** | `BouncyScrollState::tick_spring` (10k frames @ 144 Hz) | **0.028 ms** (**2.8 ns/frame**) |
+| **8. Git Status Scan** | `GitService::get_directory_statuses` (`d:\files-rs`) | **10.34 ms** |

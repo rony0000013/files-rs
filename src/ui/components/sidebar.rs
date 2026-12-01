@@ -1153,6 +1153,25 @@ impl SidebarView {
 
     /// Resolve (and if needed rasterize / grayscale) a WSL distro icon to a PNG path for `gpui::img`.
     fn wsl_distro_icon_png(name: &str, running: bool) -> Option<std::path::PathBuf> {
+        static WSL_ICON_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<(String, bool), Option<std::path::PathBuf>>>,
+        > = std::sync::OnceLock::new();
+        let cache = WSL_ICON_CACHE
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let cache_key = (name.to_string(), running);
+        if let Ok(guard) = cache.lock()
+            && let Some(cached) = guard.get(&cache_key)
+        {
+            return cached.clone();
+        }
+        let resolved = Self::wsl_distro_icon_png_uncached(name, running);
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(cache_key, resolved.clone());
+        }
+        resolved
+    }
+
+    fn wsl_distro_icon_png_uncached(name: &str, running: bool) -> Option<std::path::PathBuf> {
         let rel = Self::wsl_distro_icon_relpath(name);
         let src = bundled_icon_path(rel)?;
         let is_svg = src.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg"));

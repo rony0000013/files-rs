@@ -791,9 +791,26 @@ impl ArchiveService {
         ArchiveFormat::detect(path).is_some()
     }
 
+    /// Purely lexical check (zero syscalls) that returns `true` only if `path`
+    /// or any of its ancestors has a browsable archive extension.
+    pub fn has_archive_ancestor(path: &Path) -> bool {
+        for ancestor in path.ancestors() {
+            if ancestor.as_os_str().is_empty() {
+                break;
+            }
+            if Self::is_browsable_archive(ancestor) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Splits a virtual archive path like `C:\dir\foo.zip\sub\bar` into `(C:\dir\foo.zip, "sub/bar")`.
     /// Returns `Some((archive_path, ""))` when `path` itself is an existing browsable archive file.
     pub fn split_archive_path(path: &Path) -> Option<(PathBuf, String)> {
+        if !Self::has_archive_ancestor(path) {
+            return None;
+        }
         if path.is_dir() {
             return None;
         }

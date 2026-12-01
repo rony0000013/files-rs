@@ -16,6 +16,7 @@ Designed for **120+ FPS / 144 Hz** frame pacing (`< 6.94 ms` frame time), **`< 6
 
 ### Tabs & Dual-Pane Workspace
 - **Browser-Style Reorderable Tabs**: Drag-to-reorder, pinned tabs, curved WinUI 3 bottom fillets, distinct active/hover/background states, tab hover preview cards, and session restore.
+- **Instant Stale-While-Revalidate Tab Switching**: Bounded 24-directory LRU snapshot cache (`dir_snapshot_cache`, up to 10k items/dir) renders cached tabs in `< 0.5 ms` even when the target folder lives on a spun-down HDD, while background revalidation skips redundant re-sorts if unchanged.
 - **Per-Tab Split-Pane Mode**: Horizontal or vertical dual panes bound per tab, `Primary / Secondary` tab titles, independent navigation per pane, and synchronized Details/Preview pane tracking whichever pane is focused.
 
 ### Sidebar, Cloud Drives & WSL Integration
@@ -40,8 +41,8 @@ Designed for **120+ FPS / 144 Hz** frame pacing (`< 6.94 ms` frame time), **`< 6
 - **Configurable Render Backend**: Select between automatic, CPU, integrated GPU (iGPU), or dedicated GPU (dGPU) rendering.
 
 ### Storage Engine & File Operations
-- **Zero Main-Thread Blocking**: Cooperative cancellation (`CancelGuard`) aborts stale loads during rapid navigation; directory walking uses `jwalk` + `rayon`.
-- **Persistent Folder-Size Cache**: Normalized background drive/folder-size index cache reused across restarts.
+- **Zero Main-Thread Blocking**: Cooperative cancellation (`CancelGuard`) aborts stale loads during rapid navigation; lexical zero-syscall archive path detection (`has_archive_ancestor`), single-pass Windows `WIN32_FIND_DATAW` Phase 1 metadata loading, background SQLite tag loading, async drive enumeration, and 250 ms debounced file-watcher refreshes keep the UI thread free of disk/COM stalls.
+- **Persistent Folder-Size Cache**: Normalized background drive/folder-size index cache reused across restarts (`jwalk` + `rayon`).
 - **Git, Tags & Shell Interop**: Single-pass `git2` repository status & branch detection, SQLite-backed file tags (`tags.db`), bulk rename, conflict resolution, undo/redo, archive compression/extraction, and in-app or standalone OS **Properties** dialogs.
 
 ---
@@ -78,7 +79,7 @@ files-rs/
 
 ## Tech Stack
 
-- **UI & Rendering**: `gpui = "0.2.2"`, `window-vibrancy = "0.8.1"`, `resvg = "0.48.1"`, `raw-window-handle = "0.6"`
+- **UI & Rendering**: `gpui` (upstream Zed `0f009536`), `resvg = "0.49"`, `raw-window-handle = "0.6"`
 - **Concurrency & Traversal**: `tokio = "1.54"`, `rayon = "1.12"`, `jwalk = "0.9.0"`, `notify = "9.0.0"`
 - **Storage, Git & Caching**: `rusqlite = "0.43"` (bundled SQLite), `lru = "0.19"`, `git2 = "0.21.0"`
 - **Previews & Media**: `pdfium-render = "0.9"`, `lopdf = "0.47"`, `betteroffice-{docx,xlsx,pptx} = "0.5"`, `image = "0.25"`, `rodio = "0.23"`, `rexif = "0.7.6"`, `id3 = "1.17.4"`
@@ -109,11 +110,14 @@ cargo run --release
 
 # Build optimized release binary -> target/release/files-gpui.exe
 cargo build --release
+
+# Run multi-category release performance benchmark suite
+cargo test --release --lib core::perf::benchmarks::tests::bench_all_categories -- --nocapture
 ```
 
 ### Performance Telemetry
 
-Set `FILES_RS_FPS=1` (or enable **Show FPS** in Settings) to display live frame time, FPS, and worst-frame telemetry for verifying `>120 FPS` (`< 6.94 ms`) pacing.
+Set `FILES_RS_FPS=1` (or enable **Show FPS** in Settings) to display live frame time, FPS, and worst-frame telemetry for verifying `>120 FPS` (`< 6.94 ms`) pacing. See [`docs/benchmarks/PERF_AND_TELEMETRY.md`](docs/benchmarks/PERF_AND_TELEMETRY.md) for the full 8-category release benchmark results (`5.60 ms` single-pass 10k dir enum, `16.09 ms` 50k natural sort, `2.8 ns/frame` scroll spring physics).
 
 ---
 

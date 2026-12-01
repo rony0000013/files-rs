@@ -19,9 +19,14 @@ use crate::ui::components::clipboard_manager::ClipboardState;
 
 /// Directory for cached icon PNG files
 pub fn icons_cache_dir() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join("files-rs-icons");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    static ICON_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    ICON_DIR
+        .get_or_init(|| {
+            let dir = std::env::temp_dir().join("files-rs-icons");
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        })
+        .clone()
 }
 
 /// Disk cache filename for a path's extracted thumbnail/icon PNG.
@@ -112,6 +117,21 @@ pub fn prune_disk_thumbnail_cache(max_files: usize) {
 /// Scales up/down dynamically with `config.experimental.thumbnail_cache_size_limit`.
 pub const MAX_ICON_CACHE_ENTRIES: usize = 8_192;
 
+/// Maximum number of directories retained in the stale-while-revalidate snapshot LRU.
+pub const MAX_DIR_SNAPSHOT_CACHE_ENTRIES: usize = 24;
+
+/// Maximum item count per cached directory snapshot so huge 50k+ directories don't duplicate RAM.
+pub const MAX_SNAPSHOT_ITEMS: usize = 10_000;
+
+/// Cached directory listing snapshot used for instant stale-while-revalidate tab switching
+/// (especially critical when a tab's folder resides on a spun-down HDD).
+#[derive(Clone)]
+pub struct CachedDirSnapshot {
+    pub items: Vec<crate::domain::metadata::FileItem>,
+    pub folder_background: crate::ui::views::main_view::FolderBackground,
+    pub git_branch: Option<String>,
+}
+
 /// Collects only the cached icon paths belonging to `dir` (children whose
 /// parent is `dir`), so `MainViewState::icon_paths` stays proportional to the
 /// visible directory instead of the whole session history.
@@ -186,6 +206,8 @@ pub struct AppState {
     pub image_cache: Option<Entity<crate::ui::components::bounded_image_cache::BoundedImageCache>>,
     /// Cache of tab folder thumbnail paths, keyed by FilesPath
     pub tab_thumbnail_cache: Arc<Mutex<HashMap<FilesPath, std::path::PathBuf>>>,
+    /// Bounded LRU cache of directory listings for instant stale-while-revalidate tab switching
+    pub dir_snapshot_cache: lru::LruCache<FilesPath, CachedDirSnapshot>,
     /// Undo/redo manager for file operations
     pub undo_redo: UndoRedoManager,
     /// Tab drag, scroll animation, hover preview, and cross-window docking state
@@ -303,6 +325,9 @@ impl AppState {
             ))),
             in_flight_thumbnails: Arc::new(Mutex::new(std::collections::HashSet::new())),
             tab_thumbnail_cache: Arc::new(Mutex::new(HashMap::new())),
+            dir_snapshot_cache: lru::LruCache::new(
+                NonZeroUsize::new(MAX_DIR_SNAPSHOT_CACHE_ENTRIES).unwrap(),
+            ),
             image_cache: None,
             undo_redo: UndoRedoManager::new(),
             tab_drag: TabDragState::default(),
@@ -767,6 +792,8 @@ pub struct AppWindow {
     pub settle_task: Option<Task<()>>,
     /// Previous dialog variant discriminant to trigger overlay entrance animations automatically
     pub prev_dialog_disc: Option<std::mem::Discriminant<DialogType>>,
+    /// Timestamp of last file-watcher-triggered directory refresh (for burst debouncing)
+    pub last_watcher_refresh: Option<std::time::Instant>,
 }
 
 #[cfg(test)]

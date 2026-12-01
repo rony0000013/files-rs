@@ -70,6 +70,7 @@ impl AppWindow {
             bounds_subscription: None,
             settle_task: None,
             prev_dialog_disc: None,
+            last_watcher_refresh: None,
         };
         let _initial_path = window_view.state.main_view.primary_path.clone();
 
@@ -401,6 +402,9 @@ impl AppWindow {
             })
             .detach();
         }
+
+        // Populate drive list asynchronously so startup never blocks or wakes sleeping HDDs on the UI thread.
+        window_view.refresh_drives_async(cx);
 
         window_view
     }
@@ -4833,7 +4837,7 @@ impl AppWindow {
     }
 
     /// Poll for file system events, incrementally invalidate changed folder-size cache branches,
-    /// and coalesce burst events into a single refresh per frame.
+    /// and coalesce burst events into a debounced directory reload without re-enumerating drives.
     pub fn poll_file_events(&mut self, cx: &mut Context<Self>) {
         let mut refresh_primary = false;
         if let Some(rx) = &mut self.file_event_rx {
@@ -4857,9 +4861,6 @@ impl AppWindow {
                 }
                 refresh_primary = true;
             }
-        }
-        if refresh_primary {
-            self.refresh(cx);
         }
 
         let mut refresh_secondary = false;
@@ -4885,8 +4886,39 @@ impl AppWindow {
                 refresh_secondary = true;
             }
         }
+
+        if !refresh_primary && !refresh_secondary {
+            return;
+        }
+
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_watcher_refresh
+            && now.duration_since(last) < std::time::Duration::from_millis(250)
+        {
+            return;
+        }
+        self.last_watcher_refresh = Some(now);
+
+        if refresh_primary {
+            let p = self.state.main_view.primary_path.clone();
+            if !p.as_path().as_os_str().is_empty()
+                && !matches!(
+                    self.state.main_view.target,
+                    crate::ui::views::types::ViewTarget::Home
+                        | crate::ui::views::types::ViewTarget::RecycleBin
+                        | crate::ui::views::types::ViewTarget::Settings
+                )
+            {
+                self.state.dir_snapshot_cache.pop(&p);
+                self.navigate_pane(p, crate::core::navigation_manager::PaneFocus::Primary, cx);
+            }
+        }
         if refresh_secondary {
-            self.refresh_secondary_pane(cx);
+            let p = self.state.secondary_view.primary_path.clone();
+            if !p.as_path().as_os_str().is_empty() {
+                self.state.dir_snapshot_cache.pop(&p);
+                self.navigate_pane(p, crate::core::navigation_manager::PaneFocus::Secondary, cx);
+            }
         }
     }
 
@@ -5443,6 +5475,7 @@ impl AppWindow {
     pub fn refresh_secondary_pane(&mut self, cx: &mut Context<Self>) {
         let secondary_path = self.state.secondary_view.primary_path.clone();
         if !secondary_path.as_path().as_os_str().is_empty() {
+            self.state.dir_snapshot_cache.pop(&secondary_path);
             self.navigate_pane(
                 secondary_path,
                 crate::core::navigation_manager::PaneFocus::Secondary,
@@ -5462,6 +5495,7 @@ impl AppWindow {
             return;
         }
         let path = self.state.pane_view(pane_focus).primary_path.clone();
+        self.state.dir_snapshot_cache.pop(&path);
         self.refresh_drives_async(cx);
         self.navigate_pane(path, pane_focus, cx);
     }
@@ -8343,19 +8377,28 @@ impl AppWindow {
             let is_dual = self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual;
             let pane_w = if is_dual { (win_w - 260.0) * 0.5 } else { win_w - 240.0 }.max(320.0);
 
-            let mut combined_items = self.state.main_view.items.clone();
-            let primary_len = combined_items.len();
+            let main_items = &self.state.main_view.items;
+            let primary_len = main_items.len();
             let (_, mut priority_items) =
                 Self::viewport_item_indices(&self.state.main_view, pane_w, 40);
 
             if is_dual {
                 let (_, sec_prio) =
                     Self::viewport_item_indices(&self.state.secondary_view, pane_w, 32);
-                combined_items.extend(self.state.secondary_view.items.iter().cloned());
                 priority_items.extend(sec_prio.into_iter().map(|i| primary_len + i));
             }
 
-            let items = std::sync::Arc::new(combined_items);
+            let sec_items = &self.state.secondary_view.items;
+            let item_at = |idx: usize| -> Option<&crate::domain::metadata::FileItem> {
+                if idx < primary_len {
+                    main_items.get(idx)
+                } else if is_dual {
+                    sec_items.get(idx - primary_len)
+                } else {
+                    None
+                }
+            };
+
             let thumbnail_service = self.state.thumbnail_service.clone();
             let icon_cache = self.state.icon_cache.clone();
             let in_flight = self.state.in_flight_thumbnails.clone();
@@ -8365,7 +8408,11 @@ impl AppWindow {
 
             // Trickle-fill: append up to 48 uncached items ahead of the cursor so
             // off-screen items warm in the background while scrolling stays smooth.
-            let total = items.len();
+            let total = if is_dual {
+                primary_len + sec_items.len()
+            } else {
+                primary_len
+            };
             if total > 0
                 && let Ok(cache) = icon_cache.lock() {
                     let queued: std::collections::HashSet<usize> =
@@ -8379,7 +8426,7 @@ impl AppWindow {
                         if queued.contains(&idx) {
                             continue;
                         }
-                        if let Some(item) = items.get(idx)
+                        if let Some(item) = item_at(idx)
                             && !cache.contains(&item.path) {
                                 priority_items.push(idx);
                                 added += 1;
@@ -8394,7 +8441,7 @@ impl AppWindow {
                 let cache_guard = icon_cache.lock().ok();
                 let mut flight_guard = in_flight.lock().ok();
                 for idx in priority_items {
-                    let Some(item) = items.get(idx) else {
+                    let Some(item) = item_at(idx) else {
                         continue;
                     };
                     if let Some(ref cg) = cache_guard
