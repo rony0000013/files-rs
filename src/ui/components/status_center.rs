@@ -579,20 +579,9 @@ impl StatusCenterToastView {
             return Vec::new();
         }
 
-        let toast_w = 340.0f32;
-        let right_x = (window_width - toast_w - 16.0).max(12.0);
-        let base_bottom_y = (window_height - 44.0).max(80.0);
-
-        let mut elements = Vec::with_capacity(active_toasts.len());
-        let mut cursor_bottom_y = base_bottom_y;
-        for toast in active_toasts.into_iter() {
-            let card_h = if toast.target_path.is_some() {
-                84.0f32
-            } else {
-                68.0f32
-            };
-            let top_y = (cursor_bottom_y - card_h).max(48.0);
-            cursor_bottom_y = top_y - 8.0;
+        let toast_w = (window_width - 32.0).clamp(280.0, 400.0);
+        let mut cards: Vec<AnyElement> = Vec::with_capacity(active_toasts.len());
+        for toast in active_toasts.into_iter().rev() {
             let (ring_bg, icon_glyph, icon_color, border_accent) = match toast.severity {
                 NotificationSeverity::Success => (
                     rgba(0x107C1038u32),
@@ -622,17 +611,22 @@ impl StatusCenterToastView {
 
             let toast_id = toast.id;
             let target_path = toast.target_path.clone();
+            let is_alert = matches!(
+                toast.severity,
+                NotificationSeverity::Error | NotificationSeverity::Warning
+            );
+            let copy_payload = format!("{}: {}", toast.title, toast.message);
             let v_dismiss = view.clone();
             let v_open = view.clone();
             let v_center = view.clone();
+            let v_copy = view.clone();
             let frac = toast.toast_remaining_fraction();
             let (slide_x, opacity) = toast.toast_motion();
 
             let mut card = div()
-                .absolute()
-                .left(px(right_x + slide_x))
-                .top(px(top_y))
-                .w(px(toast_w))
+                .relative()
+                .left(px(slide_x))
+                .w_full()
                 .opacity(opacity)
                 .bg(rgba(0x262626F8u32))
                 .border(px(1.0))
@@ -648,7 +642,7 @@ impl StatusCenterToastView {
                 .child(
                     div()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .gap(px(10.0))
                         .px(px(12.0))
                         .py(px(10.0))
@@ -676,6 +670,7 @@ impl StatusCenterToastView {
                                 .flex_col()
                                 .flex_1()
                                 .min_w(px(0.0))
+                                .gap(px(2.0))
                                 .child(
                                     div()
                                         .text_size(px(12.5))
@@ -689,8 +684,8 @@ impl StatusCenterToastView {
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                        .max_h(px(54.0))
                                         .overflow_hidden()
-                                        .whitespace_nowrap()
                                         .child(toast.message.clone()),
                                 ),
                         )
@@ -699,6 +694,7 @@ impl StatusCenterToastView {
                                 .w(px(24.0))
                                 .h(px(24.0))
                                 .rounded(px(4.0))
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -721,61 +717,93 @@ impl StatusCenterToastView {
                         ),
                 );
 
-            if let Some(dest) = target_path {
-                card = card.child(
+            if target_path.is_some() || is_alert {
+                let mut action_row = div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .px(px(12.0))
+                    .pb(px(8.0));
+
+                if let Some(dest) = target_path {
+                    action_row = action_row.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x0078D433u32))
+                            .hover(|s| s.bg(rgba(0x0078D455u32)))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                let p = dest.clone();
+                                v_open.update(cx, |this, cx| {
+                                    this.state.status_center.dismiss_toast(toast_id);
+                                    let target_dir = if p.as_path().is_file() {
+                                        p.parent().unwrap_or_else(|| p.clone())
+                                    } else {
+                                        p
+                                    };
+                                    this.navigate(target_dir, cx);
+                                });
+                            })
+                            .child("Open folder"),
+                    );
+                }
+
+                if is_alert {
+                    action_row = action_row.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0xFFFFFF12u32))
+                            .hover(|s| s.bg(rgba(0xFFFFFF24u32)))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy_payload.clone(),
+                                ));
+                                v_copy.update(cx, |this, cx| {
+                                    this.state.status_center.dismiss_toast(toast_id);
+                                    cx.notify();
+                                });
+                            })
+                            .child("Copy error"),
+                    );
+                }
+
+                action_row = action_row.child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(6.0))
-                        .px(px(12.0))
-                        .pb(px(8.0))
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(rgba(0x0078D433u32))
-                                .hover(|s| s.bg(rgba(0x0078D455u32)))
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    let p = dest.clone();
-                                    v_open.update(cx, |this, cx| {
-                                        this.state.status_center.dismiss_toast(toast_id);
-                                        let target_dir = if p.as_path().is_file() {
-                                            p.parent().unwrap_or_else(|| p.clone())
-                                        } else {
-                                            p
-                                        };
-                                        this.navigate(target_dir, cx);
-                                    });
-                                })
-                                .child("Open folder"),
-                        )
-                        .child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(rgba(0xFFFFFF10u32))
-                                .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                .on_mouse_down(MouseButton::Left, move |_, win, cx| {
-                                    cx.stop_propagation();
-                                    v_center.update(cx, |this, cx| {
-                                        this.state.status_center.dismiss_toast(toast_id);
-                                        this.toggle_status_center(win, cx);
-                                    });
-                                })
-                                .child("Status Center"),
-                        ),
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(rgba(0xFFFFFF10u32))
+                        .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .on_mouse_down(MouseButton::Left, move |_, win, cx| {
+                            cx.stop_propagation();
+                            v_center.update(cx, |this, cx| {
+                                this.state.status_center.dismiss_toast(toast_id);
+                                if !this.state.status_center.is_expanded(&toast_id) {
+                                    this.state.status_center.toggle_expanded(toast_id);
+                                }
+                                this.toggle_status_center(win, cx);
+                            });
+                        })
+                        .child(if is_alert { "Details" } else { "Status Center" }),
                 );
+
+                card = card.child(action_row);
             }
 
             // Bottom countdown progress strip
@@ -792,10 +820,20 @@ impl StatusCenterToastView {
                     ),
             );
 
-            elements.push(card.into_any_element());
+            cards.push(card.into_any_element());
         }
 
-        elements
+        let _ = window_height;
+        vec![div()
+            .absolute()
+            .right(px(16.0))
+            .bottom(px(44.0))
+            .w(px(toast_w))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .children(cards)
+            .into_any_element()]
     }
 }
 
@@ -1064,5 +1102,21 @@ mod tests {
 
         state.sync_jobs(state.jobs.clone());
         assert!(state.oldest_active_time.is_some());
+    }
+
+    #[test]
+    fn test_notification_expansion_toggle() {
+        let mut state = StatusCenterState::new();
+        let id = state.push_notification(
+            "Error",
+            "Very long error message",
+            NotificationSeverity::Error,
+            None,
+        );
+        assert!(!state.is_expanded(&id));
+        state.toggle_expanded(id);
+        assert!(state.is_expanded(&id));
+        state.toggle_expanded(id);
+        assert!(!state.is_expanded(&id));
     }
 }

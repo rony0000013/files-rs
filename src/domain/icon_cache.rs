@@ -5,7 +5,6 @@
 use crate::core::path_util::FilesPath;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -64,22 +63,24 @@ pub struct IconInfo {
     pub ntfs_attributes: NtfsAttributes,
 }
 
-/// Enhanced Icon Cache Service with overlay support
+/// Enhanced Icon Cache Service with overlay support (bounded at 2,048 entries).
 pub struct IconCacheService {
-    cache: Arc<RwLock<HashMap<String, IconInfo>>>,
+    cache: Arc<RwLock<lru::LruCache<String, IconInfo>>>,
 }
 
 impl IconCacheService {
     pub fn new() -> Self {
         Self {
-            cache: Arc::new(RwLock::new(HashMap::new())),
+            cache: Arc::new(RwLock::new(lru::LruCache::new(
+                std::num::NonZeroUsize::new(2048).unwrap(),
+            ))),
         }
     }
 
     /// Get cached icon with overlay information
     pub async fn get_icon_info(&self, path: &FilesPath) -> Option<IconInfo> {
         let key = path.as_path().to_string_lossy().to_string();
-        let cache = self.cache.read().await;
+        let mut cache = self.cache.write().await;
         cache.get(&key).cloned()
     }
 
@@ -92,7 +93,7 @@ impl IconCacheService {
     pub async fn set_icon_info(&self, path: &FilesPath, info: IconInfo) -> Result<()> {
         let key = path.as_path().to_string_lossy().to_string();
         let mut cache = self.cache.write().await;
-        cache.insert(key, info);
+        cache.put(key, info);
         Ok(())
     }
 

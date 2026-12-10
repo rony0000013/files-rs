@@ -217,10 +217,17 @@ fn collect_quick_access_cards(
     }
 
     #[cfg(windows)]
-    for explorer_pin in
-        crate::platform::windows::quick_access_service::enumerate_quick_access_pinned_dirs()
     {
-        push_custom(explorer_pin.as_path().to_path_buf());
+        static QA_PINS_CACHE: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+        let cached_pins = QA_PINS_CACHE.get_or_init(|| {
+            crate::platform::windows::quick_access_service::enumerate_quick_access_pinned_dirs()
+                .into_iter()
+                .map(|p| p.as_path().to_path_buf())
+                .collect()
+        });
+        for explorer_pin in cached_pins {
+            push_custom(explorer_pin.clone());
+        }
     }
 
     cards

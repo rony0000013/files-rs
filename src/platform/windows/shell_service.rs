@@ -116,8 +116,7 @@ impl ShellService {
         #[cfg(windows)]
         {
             use windows::Win32::System::Com::{
-                CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject,
-                COINIT_APARTMENTTHREADED,
+                CoTaskMemFree, IDataObject, COINIT_APARTMENTTHREADED,
             };
             use windows::Win32::UI::Shell::Common::ITEMIDLIST;
             use windows::Win32::UI::Shell::{
@@ -126,7 +125,9 @@ impl ShellService {
             };
 
             unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let _com = crate::platform::windows::windows_interop::ComGuard::new(
+                    COINIT_APARTMENTTHREADED,
+                );
                 let mut opened = false;
                 if let Some(first) = paths.first()
                     && let Some(parent_dir) = first.as_path().parent() {
@@ -202,7 +203,6 @@ impl ShellService {
                             CoTaskMemFree(Some(dir_pidl as *const _ as _));
                         }
                     }
-                CoUninitialize();
                 if !opened {
                     let _ = Self::open_properties_with_hwnd(&paths[0], hwnd);
                 }

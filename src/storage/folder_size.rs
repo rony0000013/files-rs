@@ -223,11 +223,15 @@ pub fn compute_and_store(dir: &Path) -> u64 {
                 dirty: false,
             },
         );
+        const MAX_SIZE_CACHE_ENTRIES: usize = 200_000;
+        if guard.len() > MAX_SIZE_CACHE_ENTRIES {
+            let excess = guard.len() - MAX_SIZE_CACHE_ENTRIES;
+            let keys_to_remove: Vec<PathBuf> = guard.keys().take(excess).cloned().collect();
+            for k in keys_to_remove {
+                guard.remove(&k);
+            }
+        }
         CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
-    }
-
-    if let Ok(mut inflight) = in_flight_dirs().lock() {
-        inflight.remove(&key);
     }
 
     maybe_persist_cache_throttled();
@@ -417,15 +421,67 @@ fn maybe_persist_cache_throttled() {
 /// bottom-up. When `force_full` is `false`, any folder whose `mtime` signature matches the
 /// persisted cache is reused without re-walking its subtree.
 pub fn index_all_drives_background(drive_roots: Vec<PathBuf>, force_full: bool) {
+    index_all_drives_background_with_progress(drive_roots, force_full, None);
+}
+
+/// Same as [`index_all_drives_background`], optionally reporting live progress to `ProgressEngine`
+/// so Status Center displays a progress bar and completion notification.
+pub fn index_all_drives_background_with_progress(
+    drive_roots: Vec<PathBuf>,
+    force_full: bool,
+    progress: Option<(std::sync::Arc<crate::core::progress::ProgressEngine>, uuid::Uuid)>,
+) {
     if DRIVE_INDEXING_ACTIVE.swap(true, Ordering::SeqCst) {
+        if let Some((ref engine, job_id)) = progress {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                crate::core::transfer::io_handle().block_on(async move {
+                    engine.complete_job(job_id).await;
+                });
+            });
+        }
         return;
     }
     std::thread::spawn(move || {
+        let rt = crate::core::transfer::io_handle();
+        let total_drives = drive_roots.len().max(1) as u64;
+        if let Some((ref engine, job_id)) = progress {
+            rt.block_on(engine.report_with_items(
+                job_id,
+                0,
+                total_drives,
+                0,
+                total_drives,
+                "Loading folder size cache...",
+            ));
+        }
+
         ensure_persistent_cache_loaded();
         let mut did_work = false;
+        let mut cancelled = false;
+        let mut done_drives = 0u64;
+
         for root in drive_roots {
+            if let Some((ref engine, job_id)) = progress
+                && engine.cancel_flag(job_id).load(Ordering::SeqCst)
+            {
+                cancelled = true;
+                break;
+            }
             if !root.exists() {
+                done_drives += 1;
                 continue;
+            }
+            let root_label = root.to_string_lossy().to_string();
+            if let Some((ref engine, job_id)) = progress {
+                rt.block_on(engine.report_with_items(
+                    job_id,
+                    done_drives,
+                    total_drives,
+                    done_drives,
+                    total_drives,
+                    &root_label,
+                ));
             }
             let norm_root = normalize_key(&root);
             if !force_full
@@ -433,6 +489,7 @@ pub fn index_all_drives_background(drive_roots: Vec<PathBuf>, force_full: bool) 
                 && let Ok(guard) = size_cache().read()
                 && guard.get(&norm_root).is_some_and(|e| !e.dirty)
             {
+                done_drives += 1;
                 continue;
             }
             did_work = true;
@@ -455,9 +512,27 @@ pub fn index_all_drives_background(drive_roots: Vec<PathBuf>, force_full: bool) 
                 );
                 CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
             }
+            done_drives += 1;
+            if let Some((ref engine, job_id)) = progress {
+                rt.block_on(engine.report_with_items(
+                    job_id,
+                    done_drives,
+                    total_drives,
+                    done_drives,
+                    total_drives,
+                    &root_label,
+                ));
+            }
         }
         if did_work {
             save_persistent_cache();
+        }
+        if let Some((ref engine, job_id)) = progress {
+            if cancelled {
+                rt.block_on(engine.fail_job(job_id, "Cancelled".to_string()));
+            } else {
+                rt.block_on(engine.complete_job(job_id));
+            }
         }
         DRIVE_INDEXING_ACTIVE.store(false, Ordering::SeqCst);
     });

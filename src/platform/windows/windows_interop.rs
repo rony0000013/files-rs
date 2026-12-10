@@ -35,6 +35,45 @@ pub fn focus_existing_window(window_title: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
+pub struct ComGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl ComGuard {
+    /// Initialize COM on the current thread and uninitialize on drop only when
+    /// `CoInitializeEx` succeeded (`S_OK` or `S_FALSE`), never on `RPC_E_CHANGED_MODE`.
+    pub fn new(coinit: windows::Win32::System::Com::COINIT) -> Self {
+        let hr = unsafe { windows::Win32::System::Com::CoInitializeEx(None, coinit) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+
+    pub fn sta() -> Self {
+        Self::new(
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED
+                | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE,
+        )
+    }
+
+    pub fn mta() -> Self {
+        Self::new(windows::Win32::System::Com::COINIT_MULTITHREADED)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
 pub struct ComThread {
     tx: std::sync::mpsc::Sender<ComTask>,
     _handle: std::thread::JoinHandle<()>,
@@ -50,14 +89,7 @@ impl ComThread {
 
         let handle = std::thread::spawn(move || {
             #[cfg(windows)]
-            {
-                use windows::Win32::System::Com::{
-                    CoInitializeEx, COINIT_APARTMENTTHREADED,
-                };
-                unsafe {
-                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                }
-            }
+            let _com_guard = ComGuard::new(windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
 
             while let Ok(task) = rx.recv() {
                 match task {
@@ -65,11 +97,6 @@ impl ComThread {
                         f();
                     }
                 }
-            }
-
-            #[cfg(windows)]
-            unsafe {
-                windows::Win32::System::Com::CoUninitialize();
             }
         });
 

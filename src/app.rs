@@ -70,6 +70,8 @@ impl AppWindow {
             bounds_subscription: None,
             settle_task: None,
             prev_dialog_disc: None,
+            prev_context_menu_gen: 0,
+            prev_submenu_kind: None,
             last_watcher_refresh: None,
         };
         let _initial_path = window_view.state.main_view.primary_path.clone();
@@ -590,7 +592,13 @@ impl AppWindow {
             return true;
         }
         match self.state.active_dialog {
-            Some(DialogType::AddItem { .. } | DialogType::Rename { .. }) => true,
+            Some(
+                DialogType::AddItem { .. }
+                | DialogType::Rename { .. }
+                | DialogType::CreateArchive { .. }
+                | DialogType::CreateShortcut { .. }
+                | DialogType::CloneRepo { .. },
+            ) => true,
             Some(DialogType::DecompressArchive { ref state }) => state.focused_field.is_some(),
             Some(DialogType::CustomProperties { ref state }) => state.focused_input.is_some(),
             _ => false,
@@ -929,7 +937,12 @@ impl AppWindow {
         }
 
         // Ctrl+Tab / Ctrl+Shift+Tab and Ctrl+PageDown / Ctrl+PageUp: cycle tabs
-        if keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform {
+        if keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform
+            && !self.is_any_text_input_active()
+            && self.state.active_dialog.is_none()
+        {
             let key = keystroke.key.as_str();
             if key.eq_ignore_ascii_case("tab") {
                 if keystroke.modifiers.shift {
@@ -976,6 +989,8 @@ impl AppWindow {
             && !keystroke.modifiers.alt
             && !keystroke.modifiers.platform
             && !keystroke.modifiers.shift
+            && !self.is_any_text_input_active()
+            && self.state.active_dialog.is_none()
         {
             let key = keystroke.key.as_str();
             if key == "9" {
@@ -1126,7 +1141,8 @@ impl AppWindow {
         }
 
         // Intercept Navigation Bar / Omnibar input typing & keyboard shortcuts
-        let is_nav_bar_active = self.state.nav_bar.is_focused();
+        // (only when no modal dialog is open so modals never lose keystrokes to the omnibar)
+        let is_nav_bar_active = self.state.nav_bar.is_focused() && self.state.active_dialog.is_none();
 
         if is_nav_bar_active {
             use crate::ui::components::navigation_bar::{OmnibarMode, SuggestionKind};
@@ -1674,6 +1690,8 @@ impl AppWindow {
                 TextInputKeyOutcome::Submitted => {
                     if matches!(self.state.active_dialog, Some(DialogType::AddItem { .. })) {
                         self.confirm_add_item(cx);
+                    } else if matches!(self.state.active_dialog, Some(DialogType::Rename { .. })) {
+                        self.confirm_rename_dialog(cx);
                     } else {
                         self.close_dialog(cx);
                     }
@@ -1696,6 +1714,49 @@ impl AppWindow {
             let key = keystroke.key.as_str();
             if key.eq_ignore_ascii_case("escape") {
                 self.close_dialog(cx);
+            }
+            return;
+        }
+
+        if matches!(
+            self.state.active_dialog,
+            Some(DialogType::CreateArchive { .. } | DialogType::CreateShortcut { .. })
+        ) {
+            let key = keystroke.key.as_str();
+            if key.eq_ignore_ascii_case("escape") {
+                self.close_dialog(cx);
+            } else if key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return") {
+                if matches!(self.state.active_dialog, Some(DialogType::CreateArchive { .. })) {
+                    self.confirm_create_archive(cx);
+                } else {
+                    self.confirm_create_shortcut(cx);
+                }
+            }
+            return;
+        }
+
+        if matches!(self.state.active_dialog, Some(DialogType::CloneRepo { .. })) {
+            let key = keystroke.key.as_str();
+            if key.eq_ignore_ascii_case("escape") {
+                self.close_dialog(cx);
+            } else if key.eq_ignore_ascii_case("backspace") {
+                if let Some(DialogType::CloneRepo { ref mut state }) = self.state.active_dialog {
+                    state.url.pop();
+                    cx.notify();
+                }
+            } else if !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform
+                && key.chars().count() == 1
+            {
+                let ch = key.chars().next().unwrap();
+                if !ch.is_control()
+                    && let Some(DialogType::CloneRepo { ref mut state }) =
+                        self.state.active_dialog
+                {
+                    state.url.push(ch);
+                    cx.notify();
+                }
             }
             return;
         }
@@ -2107,7 +2168,7 @@ impl AppWindow {
             "d" => {
                 self.highlight_button_with_expiry("tb-delete", cx);
                 if matches!(
-                    self.state.main_view.target,
+                    self.state.active_view().target,
                     crate::ui::views::main_view::ViewTarget::RecycleBin
                 ) {
                     self.delete_selected_recycle_bin(cx);
@@ -2828,26 +2889,30 @@ impl AppWindow {
         tracing::info!("Opening help URL: {}", url);
         #[cfg(windows)]
         {
-            use std::ffi::OsStr;
-            use std::os::windows::ffi::OsStrExt;
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+            let url = url.to_string();
+            std::thread::spawn(move || {
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                use windows::Win32::UI::Shell::ShellExecuteW;
+                use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-            let url_wide: Vec<u16> = OsStr::new(url)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
+                let _com = crate::platform::windows::windows_interop::ComGuard::sta();
+                let url_wide: Vec<u16> = OsStr::new(&url)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
 
-            unsafe {
-                ShellExecuteW(
-                    None,
-                    windows::core::PCWSTR::null(),
-                    windows::core::PCWSTR(url_wide.as_ptr()),
-                    windows::core::PCWSTR::null(),
-                    None,
-                    SW_SHOW,
-                );
-            }
+                unsafe {
+                    ShellExecuteW(
+                        None,
+                        windows::core::PCWSTR::null(),
+                        windows::core::PCWSTR(url_wide.as_ptr()),
+                        windows::core::PCWSTR::null(),
+                        None,
+                        SW_SHOW,
+                    );
+                }
+            });
         }
         #[cfg(not(windows))]
         {
@@ -4836,27 +4901,28 @@ impl AppWindow {
         self.stop_file_watcher(true);
     }
 
-    /// Poll for file system events, incrementally invalidate changed folder-size cache branches,
-    /// and coalesce burst events into a debounced directory reload without re-enumerating drives.
+    /// Poll for file system events, incrementally invalidate changed folder-size cache branches
+    /// in a single coalesced background task, and trigger a debounced directory reload.
     pub fn poll_file_events(&mut self, cx: &mut Context<Self>) {
+        let mut changed_paths: std::collections::HashSet<std::path::PathBuf> =
+            std::collections::HashSet::new();
         let mut refresh_primary = false;
         if let Some(rx) = &mut self.file_event_rx {
             while let Ok(event) = rx.try_recv() {
-                match event {
-                    crate::storage::storage::FileEvent::Created(p)
-                    | crate::storage::storage::FileEvent::Modified(p)
-                    | crate::storage::storage::FileEvent::Removed(p) => {
-                        crate::storage::folder_size::refresh_changed_branch_background(
-                            p.as_path().to_path_buf(),
-                        );
-                    }
-                    crate::storage::storage::FileEvent::Renamed(from, to) => {
-                        crate::storage::folder_size::refresh_changed_branch_background(
-                            from.as_path().to_path_buf(),
-                        );
-                        crate::storage::folder_size::refresh_changed_branch_background(
-                            to.as_path().to_path_buf(),
-                        );
+                if changed_paths.len() < 64 {
+                    match event {
+                        crate::storage::storage::FileEvent::Created(p)
+                        | crate::storage::storage::FileEvent::Modified(p)
+                        | crate::storage::storage::FileEvent::Removed(p) => {
+                            let pb = p.as_path().to_path_buf();
+                            changed_paths.insert(pb.parent().map(|par| par.to_path_buf()).unwrap_or(pb));
+                        }
+                        crate::storage::storage::FileEvent::Renamed(from, to) => {
+                            let fb = from.as_path().to_path_buf();
+                            let tb = to.as_path().to_path_buf();
+                            changed_paths.insert(fb.parent().map(|par| par.to_path_buf()).unwrap_or(fb));
+                            changed_paths.insert(tb.parent().map(|par| par.to_path_buf()).unwrap_or(tb));
+                        }
                     }
                 }
                 refresh_primary = true;
@@ -4866,25 +4932,37 @@ impl AppWindow {
         let mut refresh_secondary = false;
         if let Some(rx) = &mut self.file_event_rx_secondary {
             while let Ok(event) = rx.try_recv() {
-                match event {
-                    crate::storage::storage::FileEvent::Created(p)
-                    | crate::storage::storage::FileEvent::Modified(p)
-                    | crate::storage::storage::FileEvent::Removed(p) => {
-                        crate::storage::folder_size::refresh_changed_branch_background(
-                            p.as_path().to_path_buf(),
-                        );
-                    }
-                    crate::storage::storage::FileEvent::Renamed(from, to) => {
-                        crate::storage::folder_size::refresh_changed_branch_background(
-                            from.as_path().to_path_buf(),
-                        );
-                        crate::storage::folder_size::refresh_changed_branch_background(
-                            to.as_path().to_path_buf(),
-                        );
+                if changed_paths.len() < 64 {
+                    match event {
+                        crate::storage::storage::FileEvent::Created(p)
+                        | crate::storage::storage::FileEvent::Modified(p)
+                        | crate::storage::storage::FileEvent::Removed(p) => {
+                            let pb = p.as_path().to_path_buf();
+                            changed_paths.insert(pb.parent().map(|par| par.to_path_buf()).unwrap_or(pb));
+                        }
+                        crate::storage::storage::FileEvent::Renamed(from, to) => {
+                            let fb = from.as_path().to_path_buf();
+                            let tb = to.as_path().to_path_buf();
+                            changed_paths.insert(fb.parent().map(|par| par.to_path_buf()).unwrap_or(fb));
+                            changed_paths.insert(tb.parent().map(|par| par.to_path_buf()).unwrap_or(tb));
+                        }
                     }
                 }
                 refresh_secondary = true;
             }
+        }
+
+        if !changed_paths.is_empty() {
+            cx.background_executor()
+                .spawn(async move {
+                    for p in changed_paths {
+                        crate::storage::folder_size::invalidate_path_and_ancestors(&p);
+                        if p.is_dir() {
+                            crate::storage::folder_size::compute_and_store(&p);
+                        }
+                    }
+                })
+                .detach();
         }
 
         if !refresh_primary && !refresh_secondary {
@@ -5019,11 +5097,20 @@ impl AppWindow {
 
         // Detect newly opened dialogs/menus and drive cohesive Fluent entrance animations
         let cur_dialog_disc = self.state.active_dialog.as_ref().map(std::mem::discriminant);
-        if cur_dialog_disc.is_some() && cur_dialog_disc != self.prev_dialog_disc {
+        let cur_ctx_gen = self.state.context_menu_gen;
+        if cur_dialog_disc.is_some()
+            && (cur_dialog_disc != self.prev_dialog_disc || cur_ctx_gen != self.prev_context_menu_gen)
+        {
             self.state.overlay_entrance_progress = 0.0;
         }
         self.prev_dialog_disc = cur_dialog_disc;
+        self.prev_context_menu_gen = cur_ctx_gen;
 
+        let is_ctx_menu = matches!(
+            self.state.active_dialog,
+            Some(DialogType::ContextMenu { .. })
+        );
+        let overlay_dur = if is_ctx_menu { 0.095 } else { 0.13 };
         let mut overlay_anim_tick = false;
         if (self.state.active_dialog.is_some()
             || self
@@ -5038,7 +5125,25 @@ impl AppWindow {
                 self.state.overlay_entrance_progress = 0.01;
             } else {
                 self.state.overlay_entrance_progress =
-                    (self.state.overlay_entrance_progress + dt / 0.13).min(1.0);
+                    (self.state.overlay_entrance_progress + dt / overlay_dur).min(1.0);
+            }
+            overlay_anim_tick = true;
+        }
+
+        let cur_sub = match &self.state.active_dialog {
+            Some(DialogType::ContextMenu { open_submenu, .. }) => *open_submenu,
+            _ => None,
+        };
+        if cur_sub.is_some() && cur_sub != self.prev_submenu_kind {
+            self.state.submenu_entrance_progress = 0.0;
+        }
+        self.prev_submenu_kind = cur_sub;
+        if cur_sub.is_some() && self.state.submenu_entrance_progress < 1.0 {
+            if self.state.submenu_entrance_progress == 0.0 {
+                self.state.submenu_entrance_progress = 0.01;
+            } else {
+                self.state.submenu_entrance_progress =
+                    (self.state.submenu_entrance_progress + dt / 0.085).min(1.0);
             }
             overlay_anim_tick = true;
         }
@@ -8497,173 +8602,161 @@ impl AppWindow {
                 }
             }
 
-            // Process in parallel waves of 12 across the persistent STA COM worker pool!
+            // Dispatch all work items to the persistent STA COM worker pool and stream
+            // results back incrementally (no 12-item wave head-of-line blocking).
             cx.foreground_executor()
                 .spawn(async move {
-                    for chunk in work_items.chunks(12) {
-                        if cancel.is_cancelled() {
-                            if let Ok(mut fg) = in_flight.lock() {
-                                for (p, _, _, _) in chunk {
-                                    fg.remove(p);
+                    let total_items = work_items.len();
+                    if total_items == 0 {
+                        return;
+                    }
+                    let (tx, mut rx) =
+                        tokio::sync::mpsc::unbounded_channel::<(FilesPath, Option<std::path::PathBuf>)>();
+                    let pool = StaThumbnailPool::global();
+
+                    for (path, is_dir, known_size, known_mtime) in work_items {
+                        let tx = tx.clone();
+                        let svc = thumbnail_service.clone();
+                        let dir = icon_dir.clone();
+                        let c_tok = cancel.clone();
+                        pool.spawn(move || {
+                            if c_tok.is_cancelled() {
+                                let _ = tx.send((path, None));
+                                return;
+                            }
+
+                            let mut resolved_png: Option<std::path::PathBuf> = None;
+                            let meta_opt = std::fs::metadata(path.as_path()).ok();
+
+                            if let Some(meta) = meta_opt {
+                                let fsize = meta.len();
+                                let mtime_secs = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(known_mtime);
+                                let cache_path = dir.join(format!(
+                                    "{}.png",
+                                    crate::app_state::thumbnail_disk_cache_key(
+                                        &path, fsize, mtime_secs
+                                    )
+                                ));
+                                let ext = path
+                                    .as_path()
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                let use_ext_cache =
+                                    !is_dir && (!show_thumbnails || !is_thumbnail_eligible_ext(&ext));
+
+                                if enable_disk_cache && cache_path.exists() {
+                                    resolved_png = Some(cache_path);
+                                } else if use_ext_cache {
+                                    let ext_key = if ext.is_empty() {
+                                        "_noext".to_string()
+                                    } else {
+                                        ext.clone()
+                                    };
+                                    let ext_png = dir.join(format!("_ext_{}.png", ext_key));
+                                    if enable_disk_cache && ext_png.exists() {
+                                        resolved_png = Some(ext_png);
+                                    } else if let Some(res) = svc
+                                        .extract_shell_icon_by_extension(
+                                            &ext,
+                                            false,
+                                            ThumbnailSize::Large,
+                                        )
+                                        && ThumbnailService::save_bgra_as_fast_png(
+                                            &res.data, res.width, res.height, &ext_png,
+                                        )
+                                    {
+                                        resolved_png = Some(ext_png);
+                                    }
+                                } else {
+                                    // Fast probe of Windows thumbcache first, then full extraction.
+                                    let thumb_res =
+                                        ThumbnailService::extract_cached_shell_thumbnail(
+                                            &path,
+                                            ThumbnailSize::Large,
+                                        )
+                                        .map(Ok)
+                                        .unwrap_or_else(|| {
+                                            svc.extract_thumbnail(&path, ThumbnailSize::Large)
+                                        });
+                                    if let Ok(thumb) = thumb_res
+                                        && ThumbnailService::save_bgra_as_fast_png(
+                                            &thumb.data,
+                                            thumb.width,
+                                            thumb.height,
+                                            &cache_path,
+                                        )
+                                    {
+                                        resolved_png = Some(cache_path);
+                                    }
+                                }
+                            } else {
+                                // Virtual item (e.g. inside an archive): resolve crisp per-extension icon!
+                                let _ = known_size;
+                                let ext = if is_dir {
+                                    "__folder".to_string()
+                                } else {
+                                    path.as_path()
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .unwrap_or("")
+                                        .to_ascii_lowercase()
+                                };
+                                let ext_key = if ext.is_empty() {
+                                    "_noext".to_string()
+                                } else {
+                                    ext.clone()
+                                };
+                                let ext_png = dir.join(format!("_ext_{}.png", ext_key));
+                                if ext_png.exists() {
+                                    resolved_png = Some(ext_png);
+                                } else if let Some(res) = svc.extract_shell_icon_by_extension(
+                                    &ext,
+                                    is_dir,
+                                    ThumbnailSize::Large,
+                                ) && ThumbnailService::save_bgra_as_fast_png(
+                                    &res.data, res.width, res.height, &ext_png,
+                                ) {
+                                    resolved_png = Some(ext_png);
                                 }
                             }
-                            continue;
+
+                            let _ = tx.send((path, resolved_png));
+                        });
+                    }
+                    drop(tx);
+
+                    while let Some((first_path, first_png)) = rx.recv().await {
+                        let mut any_inserted = false;
+                        let mut batch = vec![(first_path, first_png)];
+                        while batch.len() < 16 {
+                            match rx.try_recv() {
+                                Ok(item) => batch.push(item),
+                                Err(_) => break,
+                            }
                         }
-                        let chunk_vec = chunk.to_vec();
-                        let thumb_clone = thumbnail_service.clone();
-                        let cache_clone = icon_cache.clone();
-                        let flight_clone = in_flight.clone();
-                        let dir_clone = icon_dir.clone();
-                        let cancel_wave = cancel.clone();
-
-                        let wave_updated = async_cx
-                            .background_executor()
-                            .spawn(async move {
-                                let (tx, rx) =
-                                    std::sync::mpsc::channel::<(FilesPath, Option<std::path::PathBuf>)>();
-                                let total_in_wave = chunk_vec.len();
-                                let pool = StaThumbnailPool::global();
-
-                                for (path, is_dir, known_size, known_mtime) in chunk_vec {
-                                    let tx = tx.clone();
-                                    let svc = thumb_clone.clone();
-                                    let dir = dir_clone.clone();
-                                    let c_tok = cancel_wave.clone();
-                                    pool.spawn(move || {
-                                        if c_tok.is_cancelled() {
-                                            let _ = tx.send((path, None));
-                                            return;
-                                        }
-
-                                        let mut resolved_png: Option<std::path::PathBuf> = None;
-                                        let meta_opt = std::fs::metadata(path.as_path()).ok();
-
-                                        if let Some(meta) = meta_opt {
-                                            let fsize = meta.len();
-                                            let mtime_secs = meta
-                                                .modified()
-                                                .ok()
-                                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                                                .map(|d| d.as_secs())
-                                                .unwrap_or(known_mtime);
-                                            let cache_path = dir.join(format!(
-                                                "{}.png",
-                                                crate::app_state::thumbnail_disk_cache_key(
-                                                    &path, fsize, mtime_secs
-                                                )
-                                            ));
-
-                                            if enable_disk_cache && cache_path.exists() {
-                                                resolved_png = Some(cache_path);
-                                            } else if !show_thumbnails && !is_dir {
-                                                let ext = path
-                                                    .as_path()
-                                                    .extension()
-                                                    .and_then(|e| e.to_str())
-                                                    .unwrap_or("")
-                                                    .to_ascii_lowercase();
-                                                let ext_key = if ext.is_empty() {
-                                                    "_noext".to_string()
-                                                } else {
-                                                    ext.clone()
-                                                };
-                                                let ext_png =
-                                                    dir.join(format!("_ext_{}.png", ext_key));
-                                                if enable_disk_cache && ext_png.exists() {
-                                                    resolved_png = Some(ext_png);
-                                                } else if let Some(res) = svc
-                                                    .extract_shell_icon_by_extension(
-                                                        &ext,
-                                                        false,
-                                                        ThumbnailSize::Large,
-                                                    )
-                                                    && ThumbnailService::save_bgra_as_fast_png(
-                                                        &res.data, res.width, res.height, &ext_png,
-                                                    ) {
-                                                        resolved_png = Some(ext_png);
-                                                    }
-                                            } else {
-                                                // Fast probe of Windows thumbcache first, then full extraction.
-                                                let thumb_res =
-                                                    ThumbnailService::extract_cached_shell_thumbnail(
-                                                        &path,
-                                                        ThumbnailSize::Large,
-                                                    )
-                                                    .map(Ok)
-                                                    .unwrap_or_else(|| {
-                                                        svc.extract_thumbnail(
-                                                            &path,
-                                                            ThumbnailSize::Large,
-                                                        )
-                                                    });
-                                                if let Ok(thumb) = thumb_res
-                                                    && ThumbnailService::save_bgra_as_fast_png(
-                                                        &thumb.data,
-                                                        thumb.width,
-                                                        thumb.height,
-                                                        &cache_path,
-                                                    ) {
-                                                        resolved_png = Some(cache_path);
-                                                    }
-                                            }
-                                        } else {
-                                            // Virtual item (e.g. inside an archive): resolve crisp per-extension icon!
-                                            let _ = known_size;
-                                            let ext = if is_dir {
-                                                "__folder".to_string()
-                                            } else {
-                                                path.as_path()
-                                                    .extension()
-                                                    .and_then(|e| e.to_str())
-                                                    .unwrap_or("")
-                                                    .to_ascii_lowercase()
-                                            };
-                                            let ext_key = if ext.is_empty() {
-                                                "_noext".to_string()
-                                            } else {
-                                                ext.clone()
-                                            };
-                                            let ext_png =
-                                                dir.join(format!("_ext_{}.png", ext_key));
-                                            if ext_png.exists() {
-                                                resolved_png = Some(ext_png);
-                                            } else if let Some(res) = svc
-                                                .extract_shell_icon_by_extension(
-                                                    &ext,
-                                                    is_dir,
-                                                    ThumbnailSize::Large,
-                                                )
-                                                && ThumbnailService::save_bgra_as_fast_png(
-                                                    &res.data, res.width, res.height, &ext_png,
-                                                ) {
-                                                    resolved_png = Some(ext_png);
-                                                }
-                                        }
-
-                                        let _ = tx.send((path, resolved_png));
-                                    });
+                        {
+                            let mut fg = in_flight.lock().ok();
+                            let mut cg = icon_cache.lock().ok();
+                            for (path, maybe_png) in batch {
+                                if let Some(ref mut fg) = fg {
+                                    fg.remove(&path);
                                 }
-                                drop(tx);
-
-                                let mut any_inserted = false;
-                                for _ in 0..total_in_wave {
-                                    let Ok((path, maybe_png)) = rx.recv() else {
-                                        break;
-                                    };
-                                    if let Ok(mut fg) = flight_clone.lock() {
-                                        fg.remove(&path);
-                                    }
-                                    if let Some(png_path) = maybe_png
-                                        && let Ok(mut cg) = cache_clone.lock() {
-                                            cg.put(path, png_path);
-                                            any_inserted = true;
-                                        }
+                                if let Some(png_path) = maybe_png
+                                    && let Some(ref mut cg) = cg
+                                {
+                                    cg.put(path, png_path);
+                                    any_inserted = true;
                                 }
-                                any_inserted
-                            })
-                            .await;
-
-                        if wave_updated {
+                            }
+                        }
+                        if any_inserted {
                             let _ = weak_entity.update(&mut async_cx, |this, cx| {
                                 this.sync_pane_icon_paths();
                                 cx.notify();
@@ -9087,17 +9180,34 @@ impl AppWindow {
             ActionKind::PasteAsShortcut => self.paste_as_shortcut(cx),
             ActionKind::CopyItemPath => self.copy_item_path(cx),
             ActionKind::CopyItemPathWithQuotes => {
-                let paths: Vec<String> = self
-                    .state
-                    .active_view()
-                    .selected_indices
-                    .iter()
-                    .filter_map(|&idx| self.state.active_view().items.get(idx))
+                let active_view = self.state.active_view();
+                let mut indices: Vec<usize> = active_view.selected_indices.iter().copied().collect();
+                indices.sort_unstable();
+                let paths: Vec<String> = indices
+                    .into_iter()
+                    .filter_map(|idx| active_view.items.get(idx))
                     .map(|item| format!("\"{}\"", item.path.to_string_lossy()))
                     .collect();
-                if !paths.is_empty() {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(paths.join("\n")));
-                }
+                let count = paths.len();
+                let text = if paths.is_empty() {
+                    format!("\"{}\"", active_view.primary_path.to_string_lossy())
+                } else {
+                    #[cfg(windows)]
+                    let sep = "\r\n";
+                    #[cfg(not(windows))]
+                    let sep = "\n";
+                    paths.join(sep)
+                };
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.push_toast(
+                    if count > 1 {
+                        format!("Copied {} quoted paths", count)
+                    } else {
+                        "Copied quoted path".to_string()
+                    },
+                    crate::ui::components::status_center::ToastSeverity::Info,
+                    cx,
+                );
             }
             ActionKind::NewFolder => self.new_folder(cx),
             ActionKind::NewFile => self.new_file(cx),
@@ -9379,42 +9489,56 @@ impl AppWindow {
                 {
                     #[cfg(windows)]
                     {
-                        use std::os::windows::ffi::OsStrExt;
-                        use windows::core::{w, PCWSTR};
-                        use windows::Win32::UI::Shell::ShellExecuteW;
-                        use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+                        let weak = cx.weak_entity();
+                        let mut async_cx = cx.to_async();
+                        let target_path = dunce::simplified(&target_path).to_path_buf();
+                        let bg = cx.background_executor().spawn(async move {
+                            use std::os::windows::ffi::OsStrExt;
+                            use windows::core::{w, PCWSTR};
+                            use windows::Win32::UI::Shell::ShellExecuteW;
+                            use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-                        let wide_file: Vec<u16> = target_path
-                            .as_os_str()
-                            .encode_wide()
-                            .chain(std::iter::once(0))
-                            .collect();
-                        let wide_dir: Vec<u16> = target_path
-                            .parent()
-                            .map(|p| {
-                                p.as_os_str()
-                                    .encode_wide()
-                                    .chain(std::iter::once(0))
-                                    .collect()
+                            let _com = crate::platform::windows::windows_interop::ComGuard::sta();
+                            let wide_file: Vec<u16> = target_path
+                                .as_os_str()
+                                .encode_wide()
+                                .chain(std::iter::once(0))
+                                .collect();
+                            let wide_dir: Vec<u16> = target_path
+                                .parent()
+                                .map(|p| {
+                                    p.as_os_str()
+                                        .encode_wide()
+                                        .chain(std::iter::once(0))
+                                        .collect()
+                                })
+                                .unwrap_or_else(|| vec![0]);
+                            let res = unsafe {
+                                ShellExecuteW(
+                                    None,
+                                    w!("runas"),
+                                    PCWSTR(wide_file.as_ptr()),
+                                    PCWSTR::null(),
+                                    PCWSTR(wide_dir.as_ptr()),
+                                    SW_SHOW,
+                                )
+                            };
+                            res.0 as isize
+                        });
+                        cx.foreground_executor()
+                            .spawn(async move {
+                                let code = bg.await;
+                                if code <= 32 {
+                                    let _ = weak.update(&mut async_cx, |this, cx| {
+                                        this.push_toast(
+                                            format!("Could not elevate: ShellExecuteW error {}", code),
+                                            crate::ui::components::status_center::ToastSeverity::Warning,
+                                            cx,
+                                        );
+                                    });
+                                }
                             })
-                            .unwrap_or_else(|| vec![0]);
-                        let res = unsafe {
-                            ShellExecuteW(
-                                None,
-                                w!("runas"),
-                                PCWSTR(wide_file.as_ptr()),
-                                PCWSTR::null(),
-                                PCWSTR(wide_dir.as_ptr()),
-                                SW_SHOW,
-                            )
-                        };
-                        if (res.0 as isize) <= 32 {
-                            self.push_toast(
-                                format!("Could not elevate: ShellExecuteW error {}", res.0 as isize),
-                                crate::ui::components::status_center::ToastSeverity::Warning,
-                                cx,
-                            );
-                        }
+                            .detach();
                     }
                     #[cfg(not(windows))]
                     {
@@ -10058,5 +10182,78 @@ impl AppWindow {
             *guard = None;
         }
         cx.quit();
+    }
+}
+
+/// Returns `true` for file extensions that have per-file visual thumbnails (images, videos,
+/// PDFs, Office docs, executables, shortcuts, etc.). Other extensions share a single cached
+/// per-extension shell icon even when `show_thumbnails` is enabled, avoiding redundant COM calls.
+pub fn is_thumbnail_eligible_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "ico"
+            | "cur"
+            | "tiff"
+            | "tif"
+            | "tga"
+            | "dds"
+            | "hdr"
+            | "heic"
+            | "heif"
+            | "avif"
+            | "jxl"
+            | "svg"
+            | "raw"
+            | "cr2"
+            | "nef"
+            | "arw"
+            | "dng"
+            | "psd"
+            | "mp4"
+            | "mkv"
+            | "avi"
+            | "mov"
+            | "wmv"
+            | "webm"
+            | "m4v"
+            | "flv"
+            | "mpg"
+            | "mpeg"
+            | "ts"
+            | "3gp"
+            | "pdf"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "exe"
+            | "lnk"
+            | "url"
+            | "msi"
+            | "appx"
+            | "msix"
+            | "scr"
+            | "cpl"
+    )
+}
+
+#[cfg(test)]
+mod icon_ext_tests {
+    use super::is_thumbnail_eligible_ext;
+
+    #[test]
+    fn test_is_thumbnail_eligible_ext() {
+        assert!(is_thumbnail_eligible_ext("png"));
+        assert!(is_thumbnail_eligible_ext("MP4"));
+        assert!(is_thumbnail_eligible_ext("pdf"));
+        assert!(is_thumbnail_eligible_ext("exe"));
+        assert!(!is_thumbnail_eligible_ext("rs"));
+        assert!(!is_thumbnail_eligible_ext("txt"));
+        assert!(!is_thumbnail_eligible_ext("json"));
     }
 }

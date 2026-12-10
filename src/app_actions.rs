@@ -24,6 +24,7 @@ impl AppWindow {
         self.state
             .status_center
             .push_notification(title.to_string(), message.into(), severity, None);
+        self.sync_status_center_dialog();
         cx.notify();
     }
 
@@ -107,12 +108,12 @@ impl AppWindow {
 
     /// Get tags for currently selected items
     pub fn get_selected_items_tags(&self) -> Vec<(usize, Vec<String>)> {
-        self.state
-            .main_view
+        let active = self.state.active_view();
+        active
             .selected_indices
             .iter()
             .filter_map(|&idx| {
-                self.state.main_view.items.get(idx).map(|item| {
+                active.items.get(idx).map(|item| {
                     let tags = self.get_file_tags(&item.path);
                     (idx, tags)
                 })
@@ -244,15 +245,29 @@ impl AppWindow {
     /// Each file is opened using the default system handler.
     pub fn open_all_tagged_items(&mut self, tag: String, cx: &mut Context<Self>) {
         let paths = self.get_files_with_tag(&tag);
+        let mut dir_to_open: Option<FilesPath> = None;
+        let mut files_to_open: Vec<std::path::PathBuf> = Vec::new();
         for path_str in paths {
-            let path = FilesPath::new(&path_str);
-            let meta = std::fs::metadata(path.as_path());
-            if let Ok(m) = meta {
-                if m.is_dir() {
-                    // Navigate into folder
-                    self.navigate(path.clone(), cx);
-                } else {
-                    // Open file with default handler — independent process (no parent-child)
+            let p = std::path::PathBuf::from(&path_str);
+            if p.is_dir() {
+                if dir_to_open.is_none() {
+                    dir_to_open = Some(FilesPath::new(&path_str));
+                }
+            } else {
+                files_to_open.push(p);
+            }
+        }
+        if let Some(dir) = dir_to_open {
+            self.navigate(dir, cx);
+        }
+        if !files_to_open.is_empty() {
+            std::thread::spawn(move || {
+                #[cfg(windows)]
+                let _com = crate::platform::windows::windows_interop::ComGuard::sta();
+                for p in files_to_open {
+                    if !p.exists() {
+                        continue;
+                    }
                     #[cfg(windows)]
                     {
                         use std::ffi::OsStr;
@@ -260,10 +275,17 @@ impl AppWindow {
                         use windows::Win32::UI::Shell::ShellExecuteW;
                         use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-                        let path_wide: Vec<u16> = OsStr::new(path.as_path())
+                        let simplified = dunce::simplified(&p);
+                        let path_wide: Vec<u16> = OsStr::new(simplified)
                             .encode_wide()
                             .chain(std::iter::once(0))
                             .collect();
+                        let dir_wide: Option<Vec<u16>> = simplified.parent().map(|par| {
+                            par.as_os_str()
+                                .encode_wide()
+                                .chain(std::iter::once(0))
+                                .collect()
+                        });
 
                         unsafe {
                             ShellExecuteW(
@@ -271,7 +293,10 @@ impl AppWindow {
                                 windows::core::PCWSTR::null(),
                                 windows::core::PCWSTR(path_wide.as_ptr()),
                                 windows::core::PCWSTR::null(),
-                                None,
+                                dir_wide
+                                    .as_ref()
+                                    .map(|d| windows::core::PCWSTR(d.as_ptr()))
+                                    .unwrap_or(windows::core::PCWSTR::null()),
                                 SW_SHOW,
                             );
                         }
@@ -279,16 +304,15 @@ impl AppWindow {
                     #[cfg(not(windows))]
                     {
                         use std::process::Command;
-                        let path_s = path.as_path().to_string_lossy();
                         let _ = Command::new("xdg-open")
-                            .arg(path_s.as_ref())
+                            .arg(&p)
                             .stdin(std::process::Stdio::null())
                             .stdout(std::process::Stdio::null())
                             .stderr(std::process::Stdio::null())
                             .spawn();
                     }
                 }
-            }
+            });
         }
     }
 
@@ -597,36 +621,49 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Copy the first selected item's full path as text (Files parity:
+    /// Copy all selected items' full paths as text (Files parity:
     /// "Copy item path", Ctrl+Shift+C). Falls back to the current folder.
     pub fn copy_item_path(&mut self, cx: &mut Context<Self>) {
         let active_view = self.state.active_view();
-        let path_str = active_view
-            .selected_indices
-            .iter()
-            .next()
-            .and_then(|&idx| active_view.items.get(idx))
+        let mut indices: Vec<usize> = active_view.selected_indices.iter().copied().collect();
+        indices.sort_unstable();
+        let selected_paths: Vec<String> = indices
+            .into_iter()
+            .filter_map(|idx| active_view.items.get(idx))
             .map(|item| item.path.as_path().to_string_lossy().to_string())
-            .unwrap_or_else(|| {
-                active_view
-                    .primary_path
-                    .as_path()
-                    .to_string_lossy()
-                    .to_string()
-            });
+            .collect();
+        let count = selected_paths.len();
+        let path_str = if selected_paths.is_empty() {
+            active_view
+                .primary_path
+                .as_path()
+                .to_string_lossy()
+                .to_string()
+        } else {
+            #[cfg(windows)]
+            let sep = "\r\n";
+            #[cfg(not(windows))]
+            let sep = "\n";
+            selected_paths.join(sep)
+        };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(path_str));
-        cx.notify();
+        let msg = if count > 1 {
+            format!("Copied {} item paths", count)
+        } else {
+            "Copied item path".to_string()
+        };
+        self.push_toast(
+            msg,
+            crate::ui::components::status_center::ToastSeverity::Info,
+            cx,
+        );
     }
 
     /// Create a "New folder" in the current directory and move the current
     /// selection into it (Files "Create folder with selection").
     pub fn create_folder_with_selection(&mut self, cx: &mut Context<Self>) {
-        let dir = self
-            .state
-            .main_view
-            .primary_path
-            .as_path()
-            .to_path_buf();
+        let active = self.state.active_view();
+        let dir = active.primary_path.as_path().to_path_buf();
         let mut name = "New folder".to_string();
         let mut i = 2;
         while dir.join(&name).exists() {
@@ -637,12 +674,10 @@ impl AppWindow {
         if std::fs::create_dir(&new_dir).is_err() {
             return;
         }
-        let selected: Vec<std::path::PathBuf> = self
-            .state
-            .main_view
+        let selected: Vec<std::path::PathBuf> = active
             .selected_indices
             .iter()
-            .filter_map(|&idx| self.state.main_view.items.get(idx))
+            .filter_map(|&idx| active.items.get(idx))
             .map(|item| item.path.as_path().to_path_buf())
             .collect();
         for src in selected {
@@ -660,57 +695,58 @@ impl AppWindow {
         use crate::core::shortcut_service::{ShortcutOptions, ShortcutService};
         let dir = self
             .state
-            .main_view
+            .active_view()
             .primary_path
             .as_path()
             .to_path_buf();
-        let targets: Vec<std::path::PathBuf> = match &self.state.clipboard {
+        let mut targets: Vec<std::path::PathBuf> = match &self.state.clipboard {
             crate::ui::components::clipboard_manager::ClipboardState::Cut(items)
             | crate::ui::components::clipboard_manager::ClipboardState::Copy(items) => {
                 items.iter().map(|item| item.path.clone()).collect()
             }
             _ => Vec::new(),
         };
+        if targets.is_empty()
+            && let Some((os_paths, _)) =
+                crate::core::clipboard_service::ClipboardService::get_clipboard_files()
+        {
+            targets = os_paths;
+        }
         if targets.is_empty() {
             self.close_dialog(cx);
             return;
         }
-        for target in targets {
-            let stem = target
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "Shortcut".to_string());
-            let mut link_name = format!("{} - Shortcut.lnk", stem);
-            let mut i = 2;
-            while dir.join(&link_name).exists() {
-                link_name = format!("{} - Shortcut ({}).lnk", stem, i);
-                i += 1;
-            }
-            let target_fp = crate::core::path_util::FilesPath::from(target);
-            let link_fp =
-                crate::core::path_util::FilesPath::from(dir.join(&link_name));
-            ShortcutService::create_shortcut(ShortcutOptions::new(target_fp, link_fp));
-        }
         self.close_dialog(cx);
-        self.refresh(cx);
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            for target in targets {
+                let stem = target
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Shortcut".to_string());
+                let mut link_name = format!("{} - Shortcut.lnk", stem);
+                let mut i = 2;
+                while dir.join(&link_name).exists() {
+                    link_name = format!("{} - Shortcut ({}).lnk", stem, i);
+                    i += 1;
+                }
+                let target_fp = crate::core::path_util::FilesPath::from(target);
+                let link_fp = crate::core::path_util::FilesPath::from(dir.join(&link_name));
+                let _ = ShortcutService::create_shortcut(ShortcutOptions::new(target_fp, link_fp));
+            }
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.refresh(cx);
+                });
+            })
+            .detach();
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        // Query the OS clipboard first (supports items copied from Explorer, browsers, etc.)
-        if let Some((os_paths, is_move)) =
-            crate::core::clipboard_service::ClipboardService::get_clipboard_files()
-            && !os_paths.is_empty() {
-                let items: Vec<ClipboardItem> = os_paths
-                    .into_iter()
-                    .map(ClipboardItem::new)
-                    .collect();
-                self.state.clipboard = if is_move {
-                    ClipboardState::Cut(items)
-                } else {
-                    ClipboardState::Copy(items)
-                };
-            }
-
         let target_view = self.state.active_view();
         if !matches!(
             target_view.target,
@@ -724,6 +760,26 @@ impl AppWindow {
             return;
         }
         let target_dir = target_view.primary_path.clone();
+        self.paste_into(target_dir, cx);
+    }
+
+    pub fn paste_into(&mut self, target_dir: FilesPath, cx: &mut Context<Self>) {
+        // Query the OS clipboard first (supports items copied from Explorer, browsers, etc.)
+        if let Some((os_paths, is_move)) =
+            crate::core::clipboard_service::ClipboardService::get_clipboard_files()
+            && !os_paths.is_empty()
+        {
+            let items: Vec<ClipboardItem> = os_paths
+                .into_iter()
+                .map(ClipboardItem::new)
+                .collect();
+            self.state.clipboard = if is_move {
+                ClipboardState::Cut(items)
+            } else {
+                ClipboardState::Copy(items)
+            };
+        }
+
         if crate::storage::archive_service::ArchiveService::split_archive_path(target_dir.as_path())
             .is_some()
         {
@@ -2897,7 +2953,33 @@ impl AppWindow {
                 }
             }
         }
-        crate::storage::folder_size::index_all_drives_background(roots, force_full);
+        let progress_engine = self.state.progress_engine.clone();
+        let total = roots.len().max(1) as u64;
+        self.state.status_center.push_notification(
+            "Indexing folder sizes".to_string(),
+            format!("Scanning {} drive(s) in the background…", roots.len()),
+            crate::ui::components::status_center::ToastSeverity::Info,
+            None,
+        );
+        self.sync_status_center_dialog();
+        cx.foreground_executor()
+            .spawn(async move {
+                use crate::core::progress::OpKind;
+                let job_id = progress_engine
+                    .start_job_with_meta(
+                        "Indexing drive folder sizes".to_string(),
+                        OpKind::Index,
+                        None,
+                        total,
+                    )
+                    .await;
+                crate::storage::folder_size::index_all_drives_background_with_progress(
+                    roots,
+                    force_full,
+                    Some((progress_engine, job_id)),
+                );
+            })
+            .detach();
         cx.notify();
     }
 
@@ -3447,6 +3529,148 @@ impl AppWindow {
         }
     }
 
+    /// Confirm the modal Rename dialog (`DialogType::Rename`).
+    pub fn confirm_rename_dialog(&mut self, cx: &mut Context<Self>) {
+        let (index, raw_name) = match self.state.active_dialog {
+            Some(DialogType::Rename {
+                item_index,
+                ref input,
+                ..
+            }) => (item_index, input.text.clone()),
+            _ => return,
+        };
+        let new_name = raw_name.trim().to_string();
+        self.close_dialog(cx);
+        if new_name.is_empty() {
+            return;
+        }
+        let pane_focus = self.state.active_pane_focus();
+        let old_path = match self.state.pane_view(pane_focus).items.get(index) {
+            Some(it) => it.path.as_path().to_path_buf(),
+            None => return,
+        };
+        let old_name = old_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if new_name == old_name {
+            return;
+        }
+        let Some(parent) = old_path.parent() else {
+            return;
+        };
+        let new_path = parent.join(&new_name);
+        if Self::detect_rename_conflict(&old_path, &old_name, &new_path, &new_name) {
+            let suggested_name = Self::unique_rename_candidate(parent, &new_name);
+            let src_meta = std::fs::symlink_metadata(&old_path).ok();
+            let dst_meta = std::fs::symlink_metadata(&new_path).ok();
+            self.state.active_dialog = Some(DialogType::RenameConflict {
+                pane_focus,
+                item_index: index,
+                old_path,
+                old_name,
+                new_path,
+                new_name,
+                suggested_name,
+                source_size: src_meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                source_modified: Self::format_meta_timestamp(src_meta.as_ref()),
+                source_is_dir: src_meta.as_ref().is_some_and(|m| m.is_dir()),
+                existing_size: dst_meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                existing_modified: Self::format_meta_timestamp(dst_meta.as_ref()),
+                existing_is_dir: dst_meta.as_ref().is_some_and(|m| m.is_dir()),
+            });
+            cx.notify();
+            return;
+        }
+        self.apply_resolved_rename(pane_focus, index, old_path, new_path, new_name, false, cx);
+    }
+
+    /// Confirm the Create Archive modal dialog (`DialogType::CreateArchive`).
+    pub fn confirm_create_archive(&mut self, cx: &mut Context<Self>) {
+        let state = match self.state.active_dialog {
+            Some(DialogType::CreateArchive { ref state }) => state.clone(),
+            _ => return,
+        };
+        self.close_dialog(cx);
+        if state.source_paths.is_empty() {
+            return;
+        }
+        let sources: Vec<FilesPath> = state
+            .source_paths
+            .iter()
+            .cloned()
+            .map(FilesPath::from)
+            .collect();
+        let dest = FilesPath::from(state.destination_path());
+        let name = dest
+            .as_path()
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Archive".to_string());
+        let progress_engine = self.state.progress_engine.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                use crate::core::progress::OpKind;
+                let job_id = progress_engine
+                    .start_job_with_meta(
+                        format!("Compressing {}", name),
+                        OpKind::Compress,
+                        Some(dest.clone()),
+                        sources.len() as u64,
+                    )
+                    .await;
+                let res =
+                    crate::storage::archive_service::ArchiveService::create_zip(&sources, &dest)
+                        .await;
+                match res {
+                    Ok(()) => progress_engine.complete_job(job_id).await,
+                    Err(e) => progress_engine.fail_job(job_id, e.to_string()).await,
+                }
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.refresh(cx);
+                });
+            })
+            .detach();
+    }
+
+    /// Confirm the Create Shortcut modal dialog (`DialogType::CreateShortcut`).
+    pub fn confirm_create_shortcut(&mut self, cx: &mut Context<Self>) {
+        let state = match self.state.active_dialog {
+            Some(DialogType::CreateShortcut { ref state }) => state.clone(),
+            _ => return,
+        };
+        self.close_dialog(cx);
+        if state.target_path.as_os_str().is_empty() {
+            return;
+        }
+        let link_path = state.shortcut_path();
+        let mut opts = crate::core::shortcut_service::ShortcutOptions::new(
+            FilesPath::from(state.target_path),
+            FilesPath::from(link_path),
+        );
+        opts.description = state.description;
+        opts.working_directory = state.working_directory.map(FilesPath::from);
+        opts.arguments = state.arguments;
+        opts.icon_path = state.icon_path.map(FilesPath::from);
+        opts.icon_index = state.icon_index;
+        opts.run_as_admin = state.run_as_admin;
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            crate::core::shortcut_service::ShortcutService::create_shortcut(opts)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let _ = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.refresh(cx);
+                });
+            })
+            .detach();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn apply_resolved_rename(
         &mut self,
@@ -3710,21 +3934,18 @@ impl AppWindow {
         self.hover_timer_task = None;
         self.submenu_grace = None;
         self.submenu_intent = None;
+        self.state.context_menu_gen = self.state.context_menu_gen.wrapping_add(1);
+        self.state.submenu_entrance_progress = 1.0;
 
-        let selected_paths: Vec<std::path::PathBuf> = self
-            .state
-            .main_view
+        let active_view = self.state.active_view();
+        let selected_paths: Vec<std::path::PathBuf> = active_view
             .selected_indices
             .iter()
-            .filter_map(|&idx| self.state.main_view.items.get(idx))
+            .filter_map(|&idx| active_view.items.get(idx))
             .map(|item| item.path.as_path().to_path_buf())
             .collect();
-        let current_dir: std::path::PathBuf = self
-            .state
-            .main_view
-            .primary_path
-            .as_path()
-            .to_path_buf();
+        let current_dir_fp = active_view.primary_path.clone();
+        let current_dir: std::path::PathBuf = current_dir_fp.as_path().to_path_buf();
 
         // "Windows classic" style: skip the GPUI menu entirely and show the
         // native shell popup (real verbs, real owners, zero porting).
@@ -3746,36 +3967,38 @@ impl AppWindow {
                         (i32::MIN, i32::MIN)
                     }
                 };
-                crate::platform::windows::shell_menu_service::show_classic_menu(
-                    selected_paths,
-                    current_dir,
-                    sx,
-                    sy,
-                );
+                std::thread::spawn(move || {
+                    crate::platform::windows::shell_menu_service::show_classic_menu(
+                        selected_paths,
+                        current_dir,
+                        sx,
+                        sy,
+                    );
+                });
                 return;
             }
         }
 
-        let current_sort = self.state.main_view.sort.column.clone();
-        let current_group = self.state.main_view.group_by;
-        let is_pinned_to_sidebar = selected_path.as_ref().is_some_and(|p| {
-            self.state.sidebar.sections.iter().any(|sec| {
-                sec.items.iter().any(|item| {
-                    if let crate::ui::components::sidebar_state::SidebarItemId::Pinned(ref path) = item.id {
-                        path == p
-                    } else {
-                        false
-                    }
-                })
+        let current_sort = self.state.active_view().sort.column.clone();
+        let current_group = self.state.active_view().group_by;
+        let pin_target = selected_path.as_ref().unwrap_or(&current_dir_fp);
+        let is_pinned_to_sidebar = self.state.sidebar.sections.iter().any(|sec| {
+            sec.items.iter().any(|item| {
+                if let crate::ui::components::sidebar_state::SidebarItemId::Pinned(ref path) =
+                    item.id
+                {
+                    path == pin_target
+                } else {
+                    false
+                }
             })
         });
         let available_tags = self.state.settings.read(cx).config.tag_definitions.clone();
         let item_tags: Vec<String> = if let Some(idx) = item_index {
-            self.state
-                .main_view
-                .items
+            let av = self.state.active_view();
+            av.items
                 .get(idx)
-                .and_then(|item| self.state.main_view.item_tags(item))
+                .and_then(|item| av.item_tags(item))
                 .map(|t| t.to_vec())
                 .unwrap_or_default()
         } else {
@@ -4017,7 +4240,7 @@ impl AppWindow {
             move |weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
                 async_app
                     .background_executor()
-                    .timer(std::time::Duration::from_millis(200))
+                    .timer(std::time::Duration::from_millis(75))
                     .await;
                 weak.update(&mut async_app, |this, cx| {
                     if this.submenu_intent_gen == intent_gen {
@@ -4053,7 +4276,7 @@ impl AppWindow {
             move |weak: WeakEntity<Self>, _: &mut AsyncApp| async move {
                 async_app
                     .background_executor()
-                    .timer(std::time::Duration::from_millis(200))
+                    .timer(std::time::Duration::from_millis(75))
                     .await;
                 weak.update(&mut async_app, |this, cx| {
                     if this.submenu_intent_gen == intent_gen {
@@ -4224,28 +4447,36 @@ impl AppWindow {
         } else if !selected.is_empty() {
             #[cfg(windows)]
             {
-                use std::os::windows::ffi::OsStrExt;
-                let verb_w: Vec<u16> = "open".encode_utf16().chain([0]).collect();
-                let file_w: Vec<u16> = target
-                    .as_os_str()
-                    .encode_wide()
-                    .chain([0])
-                    .collect();
-                let args: String = selected
+                let target_owned = dunce::simplified(&target).to_path_buf();
+                let selected_owned: Vec<std::path::PathBuf> = selected
                     .iter()
-                    .map(|p| format!("\"{}\"", p.to_string_lossy()))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let args_w: Vec<u16> = args.encode_utf16().chain([0]).collect();
-                let mut sei = windows::Win32::UI::Shell::SHELLEXECUTEINFOW::default();
-                sei.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::SHELLEXECUTEINFOW>() as u32;
-                sei.lpVerb = windows::core::PCWSTR(verb_w.as_ptr());
-                sei.lpFile = windows::core::PCWSTR(file_w.as_ptr());
-                sei.lpParameters = windows::core::PCWSTR(args_w.as_ptr());
-                sei.nShow = windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL.0;
-                unsafe {
-                    let _ = windows::Win32::UI::Shell::ShellExecuteExW(&mut sei);
-                }
+                    .map(|p| dunce::simplified(p).to_path_buf())
+                    .collect();
+                std::thread::spawn(move || {
+                    use std::os::windows::ffi::OsStrExt;
+                    let _com = crate::platform::windows::windows_interop::ComGuard::sta();
+                    let verb_w: Vec<u16> = "open".encode_utf16().chain([0]).collect();
+                    let file_w: Vec<u16> = target_owned
+                        .as_os_str()
+                        .encode_wide()
+                        .chain([0])
+                        .collect();
+                    let args: String = selected_owned
+                        .iter()
+                        .map(|p| format!("\"{}\"", p.to_string_lossy()))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let args_w: Vec<u16> = args.encode_utf16().chain([0]).collect();
+                    let mut sei = windows::Win32::UI::Shell::SHELLEXECUTEINFOW::default();
+                    sei.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::SHELLEXECUTEINFOW>() as u32;
+                    sei.lpVerb = windows::core::PCWSTR(verb_w.as_ptr());
+                    sei.lpFile = windows::core::PCWSTR(file_w.as_ptr());
+                    sei.lpParameters = windows::core::PCWSTR(args_w.as_ptr());
+                    sei.nShow = windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL.0;
+                    unsafe {
+                        let _ = windows::Win32::UI::Shell::ShellExecuteExW(&mut sei);
+                    }
+                });
             }
             self.close_dialog(cx);
         } else {
@@ -4548,33 +4779,38 @@ impl AppWindow {
         let pane = self.state.active_pane_focus();
         if let Some(item) = self.state.pane_view(pane).recycle_bin_items.get(index) {
             let orig_path_str = item.original_path.clone();
+            let item_name = item.name.clone();
             let path = std::path::PathBuf::from(&orig_path_str);
             let service = RecycleBinService::new();
+            let progress_engine = self.state.progress_engine.clone();
             let mut async_cx = cx.to_async();
             let this_weak = cx.weak_entity();
             cx.foreground_executor()
                 .spawn(async move {
+                    let job_id = progress_engine
+                        .start_job_with_meta(
+                            format!("Restore {}", item_name),
+                            crate::core::progress::OpKind::Other,
+                            None,
+                            1,
+                        )
+                        .await;
                     let res = async_cx
                         .background_executor()
                         .spawn(async move { service.restore_item(&path).await })
                         .await;
+                    match &res {
+                        Ok(_) => progress_engine.complete_job(job_id).await,
+                        Err(e) => progress_engine.fail_job(job_id, e.to_string()).await,
+                    }
                     this_weak
                         .update(&mut async_cx, |this, cx| {
-                            match res {
-                                Ok(_) => {
-                                    let view = this.state.pane_view_mut(pane);
-                                    view.recycle_bin_items
-                                        .retain(|it| it.original_path != orig_path_str);
-                                    view.selected_indices
-                                        .retain(|&i| i < view.recycle_bin_items.len());
-                                }
-                                Err(e) => {
-                                    this.push_toast(
-                                        format!("Could not restore item: {}", e),
-                                        crate::ui::components::status_center::ToastSeverity::Warning,
-                                        cx,
-                                    );
-                                }
+                            if res.is_ok() {
+                                let view = this.state.pane_view_mut(pane);
+                                view.recycle_bin_items
+                                    .retain(|it| it.original_path != orig_path_str);
+                                view.selected_indices
+                                    .retain(|&i| i < view.recycle_bin_items.len());
                             }
                             cx.notify();
                         })
@@ -4586,30 +4822,35 @@ impl AppWindow {
 
     pub fn empty_recycle_bin(&mut self, cx: &mut Context<Self>) {
         let pane = self.state.active_pane_focus();
+        let count = self.state.pane_view(pane).recycle_bin_items.len().max(1) as u64;
         let service = RecycleBinService::new();
+        let progress_engine = self.state.progress_engine.clone();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
+                let job_id = progress_engine
+                    .start_job_with_meta(
+                        "Empty Recycle Bin".to_string(),
+                        crate::core::progress::OpKind::Delete,
+                        None,
+                        count,
+                    )
+                    .await;
                 let res = async_cx
                     .background_executor()
                     .spawn(async move { service.empty().await })
                     .await;
+                match &res {
+                    Ok(_) => progress_engine.complete_job(job_id).await,
+                    Err(e) => progress_engine.fail_job(job_id, e.to_string()).await,
+                }
                 this_weak
                     .update(&mut async_cx, |this, cx| {
-                        match res {
-                            Ok(_) => {
-                                let view = this.state.pane_view_mut(pane);
-                                view.recycle_bin_items.clear();
-                                view.selected_indices.clear();
-                            }
-                            Err(e) => {
-                                this.push_toast(
-                                    format!("Could not empty Recycle Bin: {}", e),
-                                    crate::ui::components::status_center::ToastSeverity::Warning,
-                                    cx,
-                                );
-                            }
+                        if res.is_ok() {
+                            let view = this.state.pane_view_mut(pane);
+                            view.recycle_bin_items.clear();
+                            view.selected_indices.clear();
                         }
                         cx.notify();
                     })
@@ -4620,30 +4861,35 @@ impl AppWindow {
 
     pub fn restore_all_recycle_bin(&mut self, cx: &mut Context<Self>) {
         let pane = self.state.active_pane_focus();
+        let count = self.state.pane_view(pane).recycle_bin_items.len().max(1) as u64;
         let service = RecycleBinService::new();
+        let progress_engine = self.state.progress_engine.clone();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
+                let job_id = progress_engine
+                    .start_job_with_meta(
+                        "Restore all Recycle Bin items".to_string(),
+                        crate::core::progress::OpKind::Other,
+                        None,
+                        count,
+                    )
+                    .await;
                 let res = async_cx
                     .background_executor()
                     .spawn(async move { service.restore_all().await })
                     .await;
+                match &res {
+                    Ok(_) => progress_engine.complete_job(job_id).await,
+                    Err(e) => progress_engine.fail_job(job_id, e.to_string()).await,
+                }
                 this_weak
                     .update(&mut async_cx, |this, cx| {
-                        match res {
-                            Ok(_) => {
-                                let view = this.state.pane_view_mut(pane);
-                                view.recycle_bin_items.clear();
-                                view.selected_indices.clear();
-                            }
-                            Err(e) => {
-                                this.push_toast(
-                                    format!("Could not restore all items: {}", e),
-                                    crate::ui::components::status_center::ToastSeverity::Warning,
-                                    cx,
-                                );
-                            }
+                        if res.is_ok() {
+                            let view = this.state.pane_view_mut(pane);
+                            view.recycle_bin_items.clear();
+                            view.selected_indices.clear();
                         }
                         cx.notify();
                     })
@@ -4656,33 +4902,38 @@ impl AppWindow {
         let pane = self.state.active_pane_focus();
         if let Some(item) = self.state.pane_view(pane).recycle_bin_items.get(index) {
             let orig_path_str = item.original_path.clone();
+            let item_name = item.name.clone();
             let path = std::path::PathBuf::from(&orig_path_str);
             let service = RecycleBinService::new();
+            let progress_engine = self.state.progress_engine.clone();
             let mut async_cx = cx.to_async();
             let this_weak = cx.weak_entity();
             cx.foreground_executor()
                 .spawn(async move {
+                    let job_id = progress_engine
+                        .start_job_with_meta(
+                            format!("Delete {} from Recycle Bin", item_name),
+                            crate::core::progress::OpKind::Delete,
+                            None,
+                            1,
+                        )
+                        .await;
                     let res = async_cx
                         .background_executor()
                         .spawn(async move { service.delete_item(&path).await })
                         .await;
+                    match &res {
+                        Ok(_) => progress_engine.complete_job(job_id).await,
+                        Err(e) => progress_engine.fail_job(job_id, e.to_string()).await,
+                    }
                     this_weak
                         .update(&mut async_cx, |this, cx| {
-                            match res {
-                                Ok(_) => {
-                                    let view = this.state.pane_view_mut(pane);
-                                    view.recycle_bin_items
-                                        .retain(|it| it.original_path != orig_path_str);
-                                    view.selected_indices
-                                        .retain(|&i| i < view.recycle_bin_items.len());
-                                }
-                                Err(e) => {
-                                    this.push_toast(
-                                        format!("Could not delete Recycle Bin item: {}", e),
-                                        crate::ui::components::status_center::ToastSeverity::Warning,
-                                        cx,
-                                    );
-                                }
+                            if res.is_ok() {
+                                let view = this.state.pane_view_mut(pane);
+                                view.recycle_bin_items
+                                    .retain(|it| it.original_path != orig_path_str);
+                                view.selected_indices
+                                    .retain(|&i| i < view.recycle_bin_items.len());
                             }
                             cx.notify();
                         })
@@ -4704,18 +4955,47 @@ impl AppWindow {
             return;
         }
 
+        let total = paths.len() as u64;
         let service = RecycleBinService::new();
+        let progress_engine = self.state.progress_engine.clone();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
+                let job_id = progress_engine
+                    .start_job_with_meta(
+                        format!("Restore {} Recycle Bin item(s)", total),
+                        crate::core::progress::OpKind::Other,
+                        None,
+                        total,
+                    )
+                    .await;
+                let pe_bg = progress_engine.clone();
                 let (succeeded, failed) = async_cx
                     .background_executor()
                     .spawn(async move {
                         let mut ok_paths = std::collections::HashSet::new();
                         let mut errs = 0usize;
-                        for p_str in paths {
+                        for (idx, p_str) in paths.into_iter().enumerate() {
+                            if pe_bg
+                                .cancel_flag(job_id)
+                                .load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                break;
+                            }
                             let p = std::path::PathBuf::from(&p_str);
+                            let name = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            crate::core::transfer::io_handle().block_on(pe_bg.report_with_items(
+                                job_id,
+                                idx as u64,
+                                total,
+                                idx as u64,
+                                total,
+                                &name,
+                            ));
                             if service.restore_item(&p).await.is_ok() {
                                 ok_paths.insert(p_str);
                             } else {
@@ -4725,6 +5005,13 @@ impl AppWindow {
                         (ok_paths, errs)
                     })
                     .await;
+                if failed > 0 {
+                    progress_engine
+                        .fail_job(job_id, format!("Failed to restore {} item(s)", failed))
+                        .await;
+                } else {
+                    progress_engine.complete_job(job_id).await;
+                }
                 this_weak
                     .update(&mut async_cx, |this, cx| {
                         let view = this.state.pane_view_mut(pane);
@@ -4733,13 +5020,6 @@ impl AppWindow {
                                 .retain(|it| !succeeded.contains(&it.original_path));
                         }
                         view.selected_indices.clear();
-                        if failed > 0 {
-                            this.push_toast(
-                                format!("Failed to restore {} item(s)", failed),
-                                crate::ui::components::status_center::ToastSeverity::Warning,
-                                cx,
-                            );
-                        }
                         cx.notify();
                     })
                     .ok();
@@ -4759,18 +5039,47 @@ impl AppWindow {
             return;
         }
 
+        let total = paths.len() as u64;
         let service = RecycleBinService::new();
+        let progress_engine = self.state.progress_engine.clone();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         cx.foreground_executor()
             .spawn(async move {
+                let job_id = progress_engine
+                    .start_job_with_meta(
+                        format!("Delete {} Recycle Bin item(s)", total),
+                        crate::core::progress::OpKind::Delete,
+                        None,
+                        total,
+                    )
+                    .await;
+                let pe_bg = progress_engine.clone();
                 let (succeeded, failed) = async_cx
                     .background_executor()
                     .spawn(async move {
                         let mut ok_paths = std::collections::HashSet::new();
                         let mut errs = 0usize;
-                        for p_str in paths {
+                        for (idx, p_str) in paths.into_iter().enumerate() {
+                            if pe_bg
+                                .cancel_flag(job_id)
+                                .load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                break;
+                            }
                             let p = std::path::PathBuf::from(&p_str);
+                            let name = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            crate::core::transfer::io_handle().block_on(pe_bg.report_with_items(
+                                job_id,
+                                idx as u64,
+                                total,
+                                idx as u64,
+                                total,
+                                &name,
+                            ));
                             if service.delete_item(&p).await.is_ok() {
                                 ok_paths.insert(p_str);
                             } else {
@@ -4780,6 +5089,13 @@ impl AppWindow {
                         (ok_paths, errs)
                     })
                     .await;
+                if failed > 0 {
+                    progress_engine
+                        .fail_job(job_id, format!("Failed to delete {} item(s)", failed))
+                        .await;
+                } else {
+                    progress_engine.complete_job(job_id).await;
+                }
                 this_weak
                     .update(&mut async_cx, |this, cx| {
                         let view = this.state.pane_view_mut(pane);
@@ -4788,13 +5104,6 @@ impl AppWindow {
                                 .retain(|it| !succeeded.contains(&it.original_path));
                         }
                         view.selected_indices.clear();
-                        if failed > 0 {
-                            this.push_toast(
-                                format!("Failed to delete {} item(s)", failed),
-                                crate::ui::components::status_center::ToastSeverity::Warning,
-                                cx,
-                            );
-                        }
                         cx.notify();
                     })
                     .ok();
@@ -5165,25 +5474,40 @@ impl AppWindow {
 
     pub fn refresh_home_tags_cache(&mut self, cx: &mut Context<Self>) {
         let defined_tags = self.state.settings.read(cx).config.tag_definitions.clone();
-        let db_counts: std::collections::HashMap<String, i64> = self
-            .state
-            .tag_service
-            .get_all_tags()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-
-        let mut merged: Vec<(String, String, i64)> = Vec::new();
-        for def in &defined_tags {
-            let count = db_counts.get(&def.name).copied().unwrap_or(0);
-            merged.push((def.name.clone(), def.color.clone(), count));
-        }
-        for (tag_name, count) in db_counts {
-            if !merged.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&tag_name)) {
-                merged.push((tag_name, "#0078D4".to_string(), count));
+        let tag_service = self.state.tag_service.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let db_counts: std::collections::HashMap<String, i64> = tag_service
+                .get_all_tags()
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            let mut merged: Vec<(String, String, i64)> = Vec::new();
+            for def in &defined_tags {
+                let count = db_counts.get(&def.name).copied().unwrap_or(0);
+                merged.push((def.name.clone(), def.color.clone(), count));
             }
-        }
-        self.state.main_view.home_tags_cache = merged;
+            for (tag_name, count) in db_counts {
+                if !merged
+                    .iter()
+                    .any(|(n, _, _)| n.eq_ignore_ascii_case(&tag_name))
+                {
+                    merged.push((tag_name, "#0078D4".to_string(), count));
+                }
+            }
+            merged
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let merged = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.state.main_view.home_tags_cache = merged.clone();
+                    this.state.secondary_view.home_tags_cache = merged;
+                    cx.notify();
+                });
+            })
+            .detach();
     }
 
     pub fn commit_create_tag(&mut self, cx: &mut Context<Self>) {

@@ -580,9 +580,10 @@ impl StatusBarView {
                         let pos = event.position;
                         v_sort_click.update(cx, |this, cx| {
                             this.cycle_sort_priority(cx);
-                            let new_tip = if this.state.main_view.sort.folders_first {
+                            let av = this.state.active_view();
+                            let new_tip = if av.sort.folders_first {
                                 "Sort: Folders first (click for Files first)"
-                            } else if this.state.main_view.sort.files_first {
+                            } else if av.sort.files_first {
                                 "Sort: Files first (click for Interleaved)"
                             } else {
                                 "Sort: Interleaved folders & files (click for Folders first)"
@@ -732,7 +733,7 @@ impl StatusBarView {
                     }
                     let step = if delta_y > 0.0 { 0.05 } else { -0.05 };
                     v_mode_wheel.update(cx, |this, cx| {
-                        let next = (this.state.main_view.zoom_level + step).clamp(0.0, 1.0);
+                        let next = (this.state.active_view().zoom_level + step).clamp(0.0, 1.0);
                         this.set_zoom_level(next, cx);
                     });
                 })
@@ -807,7 +808,7 @@ impl StatusBarView {
                             let step = if delta_y > 0.0 { 0.05 } else { -0.05 };
                             v_pct_wheel.update(cx, |this, cx| {
                                 let next =
-                                    (this.state.main_view.zoom_level + step).clamp(0.0, 1.0);
+                                    (this.state.active_view().zoom_level + step).clamp(0.0, 1.0);
                                 this.set_zoom_level(next, cx);
                             });
                         })

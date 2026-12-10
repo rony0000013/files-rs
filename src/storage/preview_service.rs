@@ -2648,11 +2648,9 @@ pub fn decode_heic_wic_preview(path: &FilesPath, out: &std::path::Path) -> Resul
     use windows::core::HSTRING;
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::Foundation::GENERIC_READ;
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = crate::platform::windows::windows_interop::ComGuard::mta();
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = factory.CreateDecoderFromFilename(
@@ -2665,7 +2663,8 @@ pub fn decode_heic_wic_preview(path: &FilesPath, out: &std::path::Path) -> Resul
         let mut w = 0u32;
         let mut h = 0u32;
         frame.GetSize(&mut w, &mut h)?;
-        if w == 0 || h == 0 || w > 16384 || h > 16384 {
+        let total_bytes = (w as u64) * (h as u64) * 4;
+        if w == 0 || h == 0 || w > 4096 || h > 4096 || total_bytes > 64 * 1024 * 1024 {
             return Err(anyhow!("bad heic dimensions"));
         }
         let converter: IWICFormatConverter = factory.CreateFormatConverter()?;
@@ -2730,7 +2729,16 @@ pub fn render_pdf_page_range(
     target_width: i32,
 ) -> Result<Vec<std::path::PathBuf>> {
     use pdfium_render::prelude::PdfRenderConfig;
-    let pdfium = pdfium_instance().ok_or_else(|| anyhow!("pdfium unavailable"))?;
+    let Some(pdfium) = pdfium_instance() else {
+        return render_pdf_page_range_pure(
+            path,
+            out_dir,
+            cache_key,
+            start_page,
+            max_pages,
+            target_width,
+        );
+    };
     let doc = pdfium.load_pdf_from_file(path.as_path(), None)?;
     let pages = doc.pages();
     let total = pages.len();
@@ -2753,6 +2761,65 @@ pub fn render_pdf_page_range(
         let img = bitmap.as_image()?;
         let _ = std::fs::create_dir_all(out_dir);
         img.save(&png_path)?;
+        out.push(png_path);
+    }
+    Ok(out)
+}
+
+/// Pure-Rust PDF page rasterizer used when `pdfium.dll` is not installed.
+/// Renders the same cached PNG names as the Pdfium path, so the preview UI and
+/// its streaming batches need no changes. No native library or external tool.
+#[cfg(windows)]
+fn render_pdf_page_range_pure(
+    path: &FilesPath,
+    out_dir: &std::path::Path,
+    cache_key: &str,
+    start_page: i32,
+    max_pages: i32,
+    target_width: i32,
+) -> Result<Vec<std::path::PathBuf>> {
+    use pdf_render::pdf_interpret::InterpreterSettings;
+    use pdf_render::pdf_syntax::Pdf;
+    use pdf_render::vello_cpu::color::palette::css::WHITE;
+    use pdf_render::{GlyphOutlineCache, RenderSettings, render_with_glyph_cache};
+
+    let bytes = std::fs::read(path.as_path())?;
+    let pdf = Pdf::new(bytes).map_err(|e| anyhow!("pure-rust PDF load failed: {e:?}"))?;
+    let pages = pdf.pages();
+    let total = pages.len();
+    let start = start_page.max(0) as usize;
+    let end = (start + max_pages.max(0) as usize).min(total);
+    if start >= end {
+        return Ok(Vec::new());
+    }
+
+    std::fs::create_dir_all(out_dir)?;
+    let interp = InterpreterSettings::default();
+    let mut glyph_cache = GlyphOutlineCache::new();
+    let mut out = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        if i < start || i >= end {
+            continue;
+        }
+        let png_path = out_dir.join(format!("{}_pdf_p{:02}.png", cache_key, i + 1));
+        if png_path.exists() {
+            out.push(png_path);
+            continue;
+        }
+        let (native_width, _) = page.render_dimensions();
+        let scale = if native_width > 1.0 {
+            (target_width.max(1) as f32) / native_width
+        } else {
+            1.0
+        };
+        let settings = RenderSettings {
+            x_scale: scale,
+            y_scale: scale,
+            bg_color: WHITE,
+            ..Default::default()
+        };
+        let pixmap = render_with_glyph_cache(page, &interp, &settings, &mut glyph_cache);
+        std::fs::write(&png_path, pixmap.into_png()?)?;
         out.push(png_path);
     }
     Ok(out)

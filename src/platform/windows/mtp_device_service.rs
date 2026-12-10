@@ -253,8 +253,6 @@ impl MtpDeviceService {
     #[cfg(windows)]
     pub fn resolve_shell_path(device_id: &str) -> Result<FilesPath> {
         
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-        
 
         // MTP devices appear under the Devices namespace in Windows Explorer
         // The full path is: ::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\\{DEVICE_ID}
@@ -262,20 +260,10 @@ impl MtpDeviceService {
 
         let computer_guid = "{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
-        // Try to get the portable device path via WPD
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-
-            // Build the MTP device path
-            let device_path = format!("\\\\?\\{}#{}", computer_guid, device_id);
-            let _wide_path: Vec<u16> = device_path
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-
-            tracing::debug!("Resolved MTP device path: {}", device_path);
-            Ok(FilesPath::from(device_path.as_str()))
-        }
+        // Build the MTP device path
+        let device_path = format!("\\\\?\\{}#{}", computer_guid, device_id);
+        tracing::debug!("Resolved MTP device path: {}", device_path);
+        Ok(FilesPath::from(device_path.as_str()))
     }
 
     #[cfg(not(windows))]

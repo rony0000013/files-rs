@@ -243,7 +243,7 @@ impl Render for AppWindow {
             let elapsed = last_check
                 .map(|t| now - t)
                 .unwrap_or(std::time::Duration::MAX);
-            if elapsed > std::time::Duration::from_millis(500) {
+            if elapsed > std::time::Duration::from_millis(80) {
                 self.state.main_view.icon_refresh_last_check.set(Some(now));
                 let mut trigger = cx.to_async();
                 let weak = cx.weak_entity();
@@ -810,6 +810,13 @@ impl Render for AppWindow {
                     .active_flyout
                     .is_some())
                 && state.overlay_entrance_progress < 1.0)
+            || (matches!(
+                state.active_dialog,
+                Some(crate::ui::components::dialogs::DialogType::ContextMenu {
+                    open_submenu: Some(_),
+                    ..
+                })
+            ) && state.submenu_entrance_progress < 1.0)
             || side_pane_animating
             || state.status_center.has_active_animations()
             || state.sidebar.anim_start_time.is_some()
@@ -957,12 +964,14 @@ impl Render for AppWindow {
         if let Some(dialog) = &state.active_dialog {
             let settings_data = None;
             let overlay_progress = state.overlay_entrance_progress;
-            let dialog_el = crate::ui::components::dialogs::DialogsView::build(
+            let submenu_progress = state.submenu_entrance_progress;
+            let dialog_el = crate::ui::components::dialogs::DialogsView::build_with_submenu_progress(
                 dialog,
                 cx.entity(),
                 cx,
                 settings_data,
                 mica_geo.clone(),
+                submenu_progress,
             )
             .into_any_element();
             let mut dialog_wrap = div().absolute().inset_0();

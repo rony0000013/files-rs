@@ -203,7 +203,7 @@ impl TagService {
             return Ok(());
         }
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         for tag in ads_tags {
             conn.execute(
                 "INSERT OR IGNORE INTO file_tags (path, tag) VALUES (?1, ?2)",
@@ -215,7 +215,7 @@ impl TagService {
 
     /// Create a new tag definition
     pub fn create_tag(&self, name: &str, color: &str) -> Result<String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR IGNORE INTO tags (name, color) VALUES (?1, ?2)",
             params![name, color],
@@ -229,7 +229,7 @@ impl TagService {
 
     /// Delete a tag definition and all its file associations
     pub fn delete_tag(&self, name: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM file_tags WHERE tag = ?1", params![name])?;
         conn.execute("DELETE FROM tags WHERE name = ?1", params![name])?;
         Ok(())
@@ -240,7 +240,7 @@ impl TagService {
         if old_name == new_name {
             return Ok(());
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM tags WHERE name = ?1)",
             params![new_name],
@@ -269,7 +269,7 @@ impl TagService {
 
     /// Update tag color
     pub fn update_tag_color(&self, name: &str, color: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "UPDATE tags SET color = ?2 WHERE name = ?1",
             params![name, color],
@@ -282,7 +282,7 @@ impl TagService {
         // Get FRN for robust tracking
         let frn_opt = Self::get_file_frn(path).ok().flatten().map(|v| v as i64);
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR IGNORE INTO tags (name, color) VALUES (?1, ?2)",
             params![tag, color],
@@ -305,7 +305,7 @@ impl TagService {
 
     /// Remove a tag from a file
     pub fn remove_tag(&self, path: &FilesPath, tag: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "DELETE FROM file_tags WHERE path = ?1 AND tag = ?2",
             params![path.as_path().to_string_lossy(), tag],
@@ -328,7 +328,7 @@ impl TagService {
 
     /// Get all tags for a file
     pub fn get_tags(&self, path: &FilesPath) -> Result<Vec<(String, String)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT ft.tag, COALESCE(t.color, '#808080') as color
              FROM file_tags ft
@@ -347,7 +347,7 @@ impl TagService {
     /// Get all tags for a file by FRN (useful after file moves)
     pub fn get_tags_by_frn(&self, frn: u64) -> Result<Vec<(String, String)>> {
         let frn_i64 = frn as i64;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT ft.tag, COALESCE(t.color, '#808080') as color
              FROM file_tags ft
@@ -363,7 +363,7 @@ impl TagService {
 
     /// Get all unique tags with their colors and file counts
     pub fn get_all_tags(&self) -> Result<Vec<(String, String, i64)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT t.name, t.color, COUNT(ft.id) as count
              FROM tags t
@@ -379,7 +379,7 @@ impl TagService {
 
     /// Get all files with a specific tag
     pub fn get_files_with_tag(&self, tag: &str) -> Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT path FROM file_tags WHERE tag = ?1")?;
         let paths = stmt
             .query_map(params![tag], |row| row.get(0))?
@@ -390,7 +390,7 @@ impl TagService {
     /// Resolve a file path by FRN (handles file renames/moves)
     pub fn resolve_path_by_frn(&self, frn: u64) -> Result<Option<String>> {
         let frn_i64 = frn as i64;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let path: Option<String> = conn
             .query_row(
                 "SELECT path FROM file_tags WHERE frn = ?1 LIMIT 1",
@@ -406,7 +406,7 @@ impl TagService {
         let frn_opt = Self::get_file_frn(path).ok().flatten().map(|v| v as i64);
         let path_str = path.as_path().to_string_lossy();
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "UPDATE file_tags SET frn = ?1 WHERE path = ?2",
             params![frn_opt, path_str],
@@ -421,7 +421,7 @@ impl TagService {
         }
 
         let paths: Vec<String> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
             let mut stmt = conn.prepare("SELECT DISTINCT path FROM file_tags")?;
             let mut rows = stmt.query([])?;
             let mut paths = Vec::new();

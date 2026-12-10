@@ -1494,7 +1494,7 @@ impl SearchService {
         let mut needle_buf = Vec::new();
         let needle = Utf32Str::new(query, &mut needle_buf);
 
-        let mut matcher = self.matcher.lock().unwrap();
+        let mut matcher = self.matcher.lock().unwrap_or_else(|e| e.into_inner());
 
         for (idx, item) in items.iter().enumerate() {
             let mut haystack_buf = Vec::new();

@@ -1,5 +1,6 @@
 use crate::core::path_util::FilesPath;
 use anyhow::Result;
+#[cfg(not(windows))]
 use std::process::Command;
 
 pub struct ClipboardService;
@@ -39,6 +40,17 @@ impl ClipboardService {
         Ok(())
     }
 
+    pub fn has_clipboard_files() -> bool {
+        #[cfg(windows)]
+        {
+            crate::platform::windows::shell::has_hdrop_clipboard_files()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     pub fn get_clipboard_files() -> Option<(Vec<std::path::PathBuf>, bool)> {
         #[cfg(windows)]
         {
@@ -51,46 +63,68 @@ impl ClipboardService {
     }
 
     pub fn copy_path(path: &FilesPath) -> Result<()> {
-        let _ = Self::set_clipboard_text(&path.as_path().to_string_lossy());
-        Ok(())
+        Self::set_clipboard_text(&path.as_path().to_string_lossy())
     }
 
     pub fn copy_path_quoted(path: &FilesPath) -> Result<()> {
-        let _ = Self::set_clipboard_text(&format!("\"{}\"", path.as_path().to_string_lossy()));
-        Ok(())
+        Self::set_clipboard_text(&format!("\"{}\"", path.as_path().to_string_lossy()))
     }
 
     fn set_clipboard_text(text: &str) -> Result<()> {
-        use std::io::Write;
-        use std::process::Stdio;
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let mut child = Command::new("clip")
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?;
-            if let Some(mut stdin) = child.stdin.take() {
-                // Prepend UTF-16LE BOM (0xFF, 0xFE) so clip.exe decodes Unicode instead of ANSI
-                let mut bytes = Vec::with_capacity(2 + text.len() * 2);
-                bytes.extend_from_slice(&[0xFF, 0xFE]);
-                for w in text.encode_utf16() {
-                    bytes.extend_from_slice(&w.to_le_bytes());
+            use windows::Win32::Foundation::{GlobalFree, HANDLE};
+            use windows::Win32::System::DataExchange::{
+                CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+            };
+            use windows::Win32::System::Memory::{
+                GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+            };
+
+            const CF_UNICODETEXT: u32 = 13;
+            let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+            unsafe {
+                let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, byte_len)?;
+                let ptr = GlobalLock(hmem) as *mut u16;
+                if ptr.is_null() {
+                    let _ = GlobalFree(Some(hmem));
+                    anyhow::bail!("GlobalLock failed for CF_UNICODETEXT");
                 }
-                stdin.write_all(&bytes)?;
-                drop(stdin);
-            }
-            let status = child.wait()?;
-            if !status.success() {
-                anyhow::bail!("clip.exe exited with status: {:?}", status.code());
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                let _ = GlobalUnlock(hmem);
+
+                let mut opened = false;
+                for _ in 0..3 {
+                    if OpenClipboard(None).is_ok() {
+                        opened = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                if !opened {
+                    let _ = GlobalFree(Some(hmem));
+                    anyhow::bail!("Failed to open clipboard");
+                }
+                if let Err(e) = EmptyClipboard() {
+                    let _ = GlobalFree(Some(hmem));
+                    let _ = CloseClipboard();
+                    anyhow::bail!("EmptyClipboard failed: {}", e);
+                }
+                if let Err(e) = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))) {
+                    let _ = GlobalFree(Some(hmem));
+                    let _ = CloseClipboard();
+                    anyhow::bail!("SetClipboardData(CF_UNICODETEXT) failed: {}", e);
+                }
+                let _ = CloseClipboard();
             }
             Ok(())
         }
         #[cfg(target_os = "macos")]
         {
+            use std::io::Write;
+            use std::process::Stdio;
             let mut child = Command::new("pbcopy")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -104,6 +138,8 @@ impl ClipboardService {
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
+            use std::io::Write;
+            use std::process::Stdio;
             let tools: &[(&str, &[&str])] = &[
                 ("wl-copy", &[]),
                 ("xclip", &["-selection", "clipboard"]),

@@ -1178,45 +1178,65 @@ impl SidebarView {
         if !is_svg && running {
             return Some(src);
         }
-        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("wsl");
+        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("wsl").to_string();
+        static WSL_ICON_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<(String, bool), Option<std::path::PathBuf>>>,
+        > = std::sync::OnceLock::new();
+        let mem_cache = WSL_ICON_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        if let Ok(guard) = mem_cache.lock()
+            && let Some(cached) = guard.get(&(stem.clone(), running))
+        {
+            return cached.clone();
+        }
         let suffix = if running { "color" } else { "bw" };
         let out_path = crate::app_state::icons_cache_dir().join(format!("wsl_{}_{}.png", stem, suffix));
         if out_path.is_file() {
+            if let Ok(mut guard) = mem_cache.lock() {
+                guard.insert((stem, running), Some(out_path.clone()));
+            }
             return Some(out_path);
         }
+        let mut resolved: Option<std::path::PathBuf> = None;
         if is_svg {
-            let svg_bytes = std::fs::read(&src).ok()?;
-            let tree = resvg::usvg::Tree::from_data(&svg_bytes, &resvg::usvg::Options::default()).ok()?;
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(32, 32)?;
-            let sz = tree.size();
-            let sx = 32.0 / sz.width().max(1.0);
-            let sy = 32.0 / sz.height().max(1.0);
-            resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
-            let mut rgba = pixmap.take();
-            if !running {
-                for px_bytes in rgba.as_chunks_mut::<4>().0 {
-                    let luma = ((px_bytes[0] as u32 * 299 + px_bytes[1] as u32 * 587 + px_bytes[2] as u32 * 114) / 1000) as u8;
-                    px_bytes[0] = luma;
-                    px_bytes[1] = luma;
-                    px_bytes[2] = luma;
+            if let Ok(svg_bytes) = std::fs::read(&src)
+                && let Ok(tree) = resvg::usvg::Tree::from_data(&svg_bytes, &resvg::usvg::Options::default())
+                && let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(32, 32)
+            {
+                let sz = tree.size();
+                let sx = 32.0 / sz.width().max(1.0);
+                let sy = 32.0 / sz.height().max(1.0);
+                resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+                let mut rgba = pixmap.take();
+                if !running {
+                    for px_bytes in rgba.as_chunks_mut::<4>().0 {
+                        let luma = ((px_bytes[0] as u32 * 299 + px_bytes[1] as u32 * 587 + px_bytes[2] as u32 * 114) / 1000) as u8;
+                        px_bytes[0] = luma;
+                        px_bytes[1] = luma;
+                        px_bytes[2] = luma;
+                    }
+                }
+                if let Some(buf) = image::RgbaImage::from_raw(32, 32, rgba) {
+                    let _ = buf.save(&out_path);
+                    if out_path.is_file() {
+                        resolved = Some(out_path);
+                    }
                 }
             }
-            if let Some(buf) = image::RgbaImage::from_raw(32, 32, rgba) {
-                let _ = buf.save(&out_path);
-                if out_path.is_file() {
-                    return Some(out_path);
-                }
-            }
-            return None;
-        }
-        // PNG -> grayscale
-        if let Ok(dyn_img) = image::open(&src) {
+        } else if let Ok(dyn_img) = image::open(&src) {
+            // PNG -> grayscale
             let gray = dyn_img.grayscale();
             if gray.save(&out_path).is_ok() && out_path.is_file() {
-                return Some(out_path);
+                resolved = Some(out_path);
+            } else {
+                resolved = Some(src);
             }
+        } else {
+            resolved = Some(src);
         }
-        Some(src)
+        if let Ok(mut guard) = mem_cache.lock() {
+            guard.insert((stem, running), resolved.clone());
+        }
+        resolved
     }
 
     fn render_item_icon(

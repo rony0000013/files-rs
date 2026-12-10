@@ -508,6 +508,17 @@ impl DialogsView {
         _settings_data: Option<SettingsPreReadData>,
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
     ) -> impl IntoElement {
+        Self::build_with_submenu_progress(dialog, view, cx, _settings_data, mica_geo, 1.0)
+    }
+
+    pub fn build_with_submenu_progress(
+        dialog: &DialogType,
+        view: Entity<crate::app::AppWindow>,
+        cx: &mut Context<crate::app::AppWindow>,
+        _settings_data: Option<SettingsPreReadData>,
+        mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
+        submenu_progress: f32,
+    ) -> impl IntoElement {
         let content = match dialog {
             DialogType::Rename {
                 item_index,
@@ -606,6 +617,7 @@ impl DialogsView {
                 view.clone(),
                 cx,
                 mica_geo.clone(),
+                submenu_progress,
             )
             .into_any_element(),
             DialogType::SidebarContextMenu {
@@ -914,7 +926,7 @@ impl DialogsView {
                     .absolute()
                     .top(px(88.0))
                     .right(px(12.0))
-                    .w(px(412.0))
+                    .w(px(468.0))
                     .p(px(12.0));
             }
             DialogType::CustomProperties { state } => {
@@ -1018,7 +1030,7 @@ impl DialogsView {
                     .border_t(px(1.0))
                     .border_color(rgba(UiConstants::DIVIDER_RGBA))
                     .child(Self::build_button("Rename", true, move |_, _, cx| {
-                        v_ok.update(cx, |this, cx| this.close_dialog(cx));
+                        v_ok.update(cx, |this, cx| this.confirm_rename_dialog(cx));
                     }))
                     .child(Self::build_button("Cancel", false, move |_, _, cx| {
                         v_cancel.update(cx, |this, cx| this.close_dialog(cx));
@@ -1163,7 +1175,7 @@ impl DialogsView {
                         "Create Archive",
                         true,
                         move |_, _, cx| {
-                            v_ok.update(cx, |this, cx| this.close_dialog(cx));
+                            v_ok.update(cx, |this, cx| this.confirm_create_archive(cx));
                         },
                     )),
             )
@@ -1217,7 +1229,7 @@ impl DialogsView {
                         v_cancel.update(cx, |this, cx| this.close_dialog(cx));
                     }))
                     .child(Self::build_button("Create", true, move |_, _, cx| {
-                        v_ok.update(cx, |this, cx| this.close_dialog(cx));
+                        v_ok.update(cx, |this, cx| this.confirm_create_shortcut(cx));
                     })),
             )
     }
@@ -2378,9 +2390,13 @@ impl DialogsView {
             StatusCenterFilter::All | StatusCenterFilter::Alerts
         ) {
             for notif in notifications.iter().rev() {
+                let is_exp = expanded.contains(&notif.id);
                 let is_sel = card_ordinal == selected_index;
                 card_ordinal += 1;
-                cards.push(Self::notification_card(notif, is_sel, view.clone()).into_any_element());
+                cards.push(
+                    Self::notification_card(notif, is_exp, is_sel, view.clone())
+                        .into_any_element(),
+                );
             }
         }
 
@@ -2603,14 +2619,22 @@ impl DialogsView {
 
     fn notification_card(
         notif: &crate::ui::components::status_center::NotificationItem,
+        is_expanded: bool,
         is_selected: bool,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         use crate::ui::components::status_center::NotificationSeverity;
         let nid = notif.id;
         let dest = notif.target_path.clone();
+        let is_alert = matches!(
+            notif.severity,
+            NotificationSeverity::Error | NotificationSeverity::Warning
+        );
+        let is_long = notif.message.len() > 72 || notif.message.contains('\n');
+        let copy_text = format!("{}: {}", notif.title, notif.message);
         let v_dis = view.clone();
         let v_open = view.clone();
+        let v_exp = view.clone();
 
         let (ring_bg, glyph, glyph_color) = match notif.severity {
             NotificationSeverity::Success => (rgba(0x107C1038u32), "\u{E73E}", rgba(0x6CCB5FFFu32)),
@@ -2623,10 +2647,10 @@ impl DialogsView {
             ),
         };
 
-        div()
+        let mut card = div()
             .flex()
-            .items_center()
-            .gap(px(10.0))
+            .flex_col()
+            .gap(px(6.0))
             .p(px(10.0))
             .rounded(px(8.0))
             .bg(rgba(0xFFFFFF08u32))
@@ -2638,108 +2662,196 @@ impl DialogsView {
             })
             .child(
                 div()
-                    .w(px(32.0))
-                    .h(px(32.0))
-                    .rounded(px(16.0))
-                    .flex_shrink_0()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(ring_bg)
+                    .items_start()
+                    .gap(px(10.0))
                     .child(
                         div()
-                            .text_size(px(14.0))
-                            .font_family(UiConstants::FONT_ICONS)
-                            .text_color(glyph_color)
-                            .child(glyph),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .child(
-                        div()
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .rounded(px(16.0))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
+                            .justify_center()
+                            .bg(ring_bg)
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight(600.0))
-                                    .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(notif.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
-                                    .child(notif.elapsed_age_label()),
+                                    .text_size(px(14.0))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(glyph_color)
+                                    .child(glyph),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(notif.message.clone()),
-                    ),
-            )
-            .children(dest.map(|target| div()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(4.0))
-                        .bg(rgba(0x0078D433u32))
-                        .hover(|s| s.bg(rgba(0x0078D455u32)))
-                        .cursor_pointer()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight(600.0))
-                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            let p = target.clone();
-                            v_open.update(cx, |this, cx| {
-                                this.close_dialog(cx);
-                                let dir = if p.as_path().is_file() {
-                                    p.parent().unwrap_or_else(|| p.clone())
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight(600.0))
+                                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(notif.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .flex_shrink_0()
+                                            .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                                            .child(notif.elapsed_age_label()),
+                                    ),
+                            )
+                            .child({
+                                let msg_el = div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB));
+                                if is_expanded || is_alert {
+                                    msg_el.child(notif.message.clone())
                                 } else {
-                                    p
-                                };
-                                this.navigate(dir, cx);
-                            });
-                        })
-                        .child("Open")))
-            .child(
-                div()
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .rounded(px(4.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
-                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        v_dis.update(cx, |this, cx| {
-                            this.state.status_center.remove_notification(nid);
-                            this.sync_status_center_dialog();
-                            cx.notify();
-                        });
-                    })
+                                    msg_el
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(notif.message.clone())
+                                }
+                            }),
+                    )
                     .child(
                         div()
-                            .text_size(px(11.0))
-                            .font_family(UiConstants::FONT_ICONS)
-                            .child("\u{E711}"),
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_shrink_0()
+                            .children(if is_alert || is_long {
+                                Some(
+                                    div()
+                                        .px(px(7.0))
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgba(0xFFFFFF12u32))
+                                        .hover(|s| s.bg(rgba(0xFFFFFF22u32)))
+                                        .cursor_pointer()
+                                        .text_size(px(10.5))
+                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                copy_text.clone(),
+                                            ));
+                                        })
+                                        .child("Copy"),
+                                )
+                            } else {
+                                None
+                            })
+                            .children(if !is_alert && is_long {
+                                Some(
+                                    div()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            v_exp.update(cx, |this, cx| {
+                                                this.state.status_center.toggle_expanded(nid);
+                                                this.sync_status_center_dialog();
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_family(UiConstants::FONT_ICONS)
+                                                .child(if is_expanded {
+                                                    "\u{E70E}"
+                                                } else {
+                                                    "\u{E70D}"
+                                                }),
+                                        ),
+                                )
+                            } else {
+                                None
+                            })
+                            .children(dest.map(|target| {
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgba(0x0078D433u32))
+                                    .hover(|s| s.bg(rgba(0x0078D455u32)))
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let p = target.clone();
+                                        v_open.update(cx, |this, cx| {
+                                            this.close_dialog(cx);
+                                            let dir = if p.as_path().is_file() {
+                                                p.parent().unwrap_or_else(|| p.clone())
+                                            } else {
+                                                p
+                                            };
+                                            this.navigate(dir, cx);
+                                        });
+                                    })
+                                    .child("Open")
+                            }))
+                            .child(
+                                div()
+                                    .w(px(26.0))
+                                    .h(px(26.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        v_dis.update(cx, |this, cx| {
+                                            this.state.status_center.remove_notification(nid);
+                                            this.sync_status_center_dialog();
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_family(UiConstants::FONT_ICONS)
+                                            .child("\u{E711}"),
+                                    ),
+                            ),
                     ),
-            )
+            );
+        if is_expanded && is_alert {
+            card = card.child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(rgba(0x00000038u32))
+                    .text_size(px(11.0))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child(notif.message.clone()),
+            );
+        }
+        card
     }
 
     fn status_card(
@@ -2759,6 +2871,7 @@ impl DialogsView {
             OpKind::Compress => "\u{E8B7}",
             OpKind::Git => "\u{E8AD}",
             OpKind::BulkRename => "\u{E8AC}",
+            OpKind::Index => "\u{E721}",
             OpKind::Other => "\u{E9D9}",
         };
         let (ring, glyph, glyph_color) = match &job.status {
@@ -2863,18 +2976,26 @@ impl DialogsView {
                                     .whitespace_nowrap()
                                     .child(job.name.clone()),
                             )
-                            .child(
-                                div()
+                            .child({
+                                let is_failed = matches!(job.status, OperationStatus::Failed(_));
+                                let sub_el = div()
                                     .text_size(px(11.5))
                                     .text_color(if paused {
                                         rgba(0xF7B93EFFu32)
+                                    } else if is_failed {
+                                        rgba(0xF1707BFFu32)
                                     } else {
                                         rgba(UiConstants::TEXT_SECONDARY_RGBA)
-                                    })
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(subtitle),
-                            ),
+                                    });
+                                if is_failed {
+                                    sub_el.child(subtitle)
+                                } else {
+                                    sub_el
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(subtitle)
+                                }
+                            }),
                     )
                     .child(Self::status_actions(
                         job,
@@ -2994,6 +3115,27 @@ impl DialogsView {
                     ),
             );
         } else {
+            if let crate::core::progress::OperationStatus::Failed(ref reason) = job.status {
+                let err_copy = reason.clone();
+                row = row.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .bg(rgba(0xFFFFFF12u32))
+                        .hover(|s| s.bg(rgba(0xFFFFFF24u32)))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                err_copy.clone(),
+                            ));
+                        })
+                        .child("Copy"),
+                );
+            }
             if let Some(dest) = dest_path {
                 let v_open = view.clone();
                 row = row.child(

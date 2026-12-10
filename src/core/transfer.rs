@@ -264,10 +264,36 @@ fn is_same_or_descendant(src: &Path, dst: &Path) -> bool {
     if let Ok(c_dst) = std::fs::canonicalize(dst) {
         return c_dst == c_src || c_dst.starts_with(&c_src);
     }
-    if let Some(parent) = dst.parent()
-        && let Ok(c_parent) = std::fs::canonicalize(parent) {
-            return c_parent == c_src || c_parent.starts_with(&c_src);
+    let mut cur = dst.parent();
+    while let Some(anc) = cur {
+        if let Ok(c_anc) = std::fs::canonicalize(anc) {
+            return c_anc == c_src || c_anc.starts_with(&c_src);
         }
+        cur = anc.parent();
+    }
+    false
+}
+
+fn is_same_directory(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn is_cross_device_error(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if e.raw_os_error() == Some(17) {
+            return true;
+        }
+    }
     false
 }
 
@@ -523,12 +549,28 @@ pub async fn run_move_job_recorded(
         if wait_if_paused(engine, job).await {
             return (TransferOutcome::Cancelled, moved);
         }
+        // Moving an item into the directory it already lives in is a no-op (not a rename to "name (2)").
+        if src.parent().is_some_and(|p| is_same_directory(p, &dest_dir)) {
+            rep.file = src
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            rep.file_done().await;
+            continue;
+        }
         let name = src
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "item".to_string());
         let (_fcount, fbytes) = scan_tree(std::slice::from_ref(src));
         let dst = unique_dest(dest_dir.join(&name));
+        if is_same_or_descendant(src, &dst) {
+            errors.push(format!(
+                "cannot move directory into itself: {}",
+                src.display()
+            ));
+            continue;
+        }
         match tokio::fs::rename(src, &dst).await {
             Ok(_) => {
                 moved.push((src.clone(), dst));
@@ -536,7 +578,7 @@ pub async fn run_move_job_recorded(
                 rep.done_bytes = rep.done_bytes.saturating_add(fbytes).min(rep.total_bytes);
                 rep.file_done().await;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            Err(e) if is_cross_device_error(&e) => {
                 let dst = unique_dest(dest_dir.join(&name));
                 let err_before = errors.len();
                 copy_tree_stack(
@@ -551,12 +593,28 @@ pub async fn run_move_job_recorded(
                     return (TransferOutcome::Cancelled, moved);
                 }
                 if errors.len() == err_before {
-                    if src.is_dir() {
-                        let _ = tokio::fs::remove_dir_all(src).await;
-                    } else {
-                        let _ = tokio::fs::remove_file(src).await;
-                    }
-                    if dst.symlink_metadata().is_ok() {
+                    let remove_res = match tokio::fs::symlink_metadata(src).await {
+                        Ok(md) if md.file_type().is_symlink() => {
+                            #[cfg(windows)]
+                            {
+                                if md.is_dir() {
+                                    tokio::fs::remove_dir(src).await
+                                } else {
+                                    tokio::fs::remove_file(src).await
+                                }
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                tokio::fs::remove_file(src).await
+                            }
+                        }
+                        Ok(md) if md.is_dir() => tokio::fs::remove_dir_all(src).await,
+                        Ok(_) => tokio::fs::remove_file(src).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = remove_res {
+                        errors.push(format!("remove source {}: {}", src.display(), e));
+                    } else if dst.symlink_metadata().is_ok() {
                         moved.push((src.clone(), dst));
                     }
                 }
@@ -628,10 +686,26 @@ pub async fn run_delete_job_recorded(
             .await;
         let r = if use_trash {
             trash::delete(p).map_err(|e| anyhow::anyhow!("{e}"))
-        } else if p.is_dir() {
-            std::fs::remove_dir_all(p).map_err(anyhow::Error::from)
         } else {
-            std::fs::remove_file(p).map_err(anyhow::Error::from)
+            match std::fs::symlink_metadata(p) {
+                Ok(md) if md.file_type().is_symlink() => {
+                    #[cfg(windows)]
+                    {
+                        if p.is_dir() {
+                            std::fs::remove_dir(p).map_err(anyhow::Error::from)
+                        } else {
+                            std::fs::remove_file(p).map_err(anyhow::Error::from)
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        std::fs::remove_file(p).map_err(anyhow::Error::from)
+                    }
+                }
+                Ok(md) if md.is_dir() => std::fs::remove_dir_all(p).map_err(anyhow::Error::from),
+                Ok(_) => std::fs::remove_file(p).map_err(anyhow::Error::from),
+                Err(e) => Err(anyhow::Error::from(e)),
+            }
         };
         match r {
             Ok(()) if use_trash => trashed.push(p.clone()),
@@ -654,4 +728,51 @@ pub async fn run_delete_job_recorded(
         ))
     };
     (outcome, trashed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_move_into_same_directory_is_noop() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("alpha.txt");
+        std::fs::write(&file, "hello").unwrap();
+
+        let engine = std::sync::Arc::new(ProgressEngine::new());
+        let rt = io_handle();
+        let (outcome, moved) = rt.block_on(async {
+            let job = engine.start_job("Move".to_string(), crate::core::progress::OpKind::Move).await;
+            run_move_job_recorded(&engine, job, vec![file.clone()], dir.path().to_path_buf()).await
+        });
+
+        assert!(matches!(outcome, TransferOutcome::Done));
+        assert!(moved.is_empty());
+        assert!(file.exists());
+        assert!(!dir.path().join("alpha (2).txt").exists());
+    }
+
+    #[test]
+    fn test_is_same_or_descendant_handles_nonexistent_nested_dst() {
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("folder");
+        std::fs::create_dir(&src).unwrap();
+        let nested_dst = src.join("sub1").join("sub2").join("folder");
+        assert!(is_same_or_descendant(&src, &nested_dst));
+    }
+
+    #[test]
+    fn test_permanent_delete_on_nonexistent_reports_failure() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("missing.txt");
+        let engine = std::sync::Arc::new(ProgressEngine::new());
+        let rt = io_handle();
+        let (outcome, _) = rt.block_on(async {
+            let job = engine.start_job("Delete".to_string(), crate::core::progress::OpKind::Delete).await;
+            run_delete_job_recorded(&engine, job, vec![missing], false).await
+        });
+        assert!(matches!(outcome, TransferOutcome::Failed(_)));
+    }
 }

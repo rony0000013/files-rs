@@ -246,6 +246,10 @@ pub struct AppState {
     pub highlighted_button: Option<(String, std::time::Instant)>,
     /// Fluent entrance animation progress (0.0..=1.0) for dialogs, context menus, and toolbar flyouts
     pub overlay_entrance_progress: f32,
+    /// Monotonic counter incremented each time a ContextMenu opens (re-triggers entrance animation)
+    pub context_menu_gen: u64,
+    /// Fluent entrance animation progress (0.0..=1.0) for context-menu flyout submenus
+    pub submenu_entrance_progress: f32,
     /// State for the separate OS Properties window (when `open_properties_in_separate_window` is enabled)
     pub standalone_properties:
         Option<Box<crate::ui::dialog_services::custom_properties_dialog::CustomPropertiesState>>,
@@ -350,6 +354,8 @@ impl AppState {
             keytips_visible: false,
             highlighted_button: None,
             overlay_entrance_progress: 1.0,
+            context_menu_gen: 0,
+            submenu_entrance_progress: 1.0,
             standalone_properties: None,
             picker: None,
             picker_result_out: None,
@@ -792,6 +798,10 @@ pub struct AppWindow {
     pub settle_task: Option<Task<()>>,
     /// Previous dialog variant discriminant to trigger overlay entrance animations automatically
     pub prev_dialog_disc: Option<std::mem::Discriminant<DialogType>>,
+    /// Previous `context_menu_gen` to re-trigger entrance animation when re-opening a context menu
+    pub prev_context_menu_gen: u64,
+    /// Previous `open_submenu` kind to trigger snappy submenu entrance animation
+    pub prev_submenu_kind: Option<crate::ui::components::dialogs::SubmenuKind>,
     /// Timestamp of last file-watcher-triggered directory refresh (for burst debouncing)
     pub last_watcher_refresh: Option<std::time::Instant>,
 }

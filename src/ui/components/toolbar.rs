@@ -187,10 +187,11 @@ impl ToolbarView {
         show_labels: bool,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
-        let mv = &state.main_view;
+        let mv = state.active_view();
         let has_selection = !mv.selected_indices.is_empty();
         let single_selection = mv.selected_indices.len() == 1;
-        let has_clipboard = !matches!(state.clipboard, ClipboardState::Empty);
+        let has_clipboard = !matches!(state.clipboard, ClipboardState::Empty)
+            || crate::core::clipboard_service::ClipboardService::has_clipboard_files();
 
         // Detect contextual selection type (Archive or Image)
         let mut selected_is_archive =
@@ -491,7 +492,7 @@ impl ToolbarView {
                 if show_labels { Some("Copy") } else { None },
                 "Copy",
                 Some("Ctrl+C"),
-                has_selection && can_modify_dir,
+                has_selection,
                 false,
                 keytip_for("tb-copy"),
                 view.clone(),

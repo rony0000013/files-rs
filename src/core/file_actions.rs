@@ -77,9 +77,13 @@ impl FileActionService {
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();
-            let wide_args: Vec<u16> = path
-                .as_path()
-                .to_string_lossy()
+            let raw_path = dunce::simplified(path.as_path()).to_string_lossy();
+            let escaped_path = raw_path.replace('"', "`\"");
+            let args = format!(
+                "-NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+                escaped_path
+            );
+            let wide_args: Vec<u16> = args
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();

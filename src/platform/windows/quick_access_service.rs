@@ -10,7 +10,7 @@ use std::path::PathBuf;
 pub fn enumerate_quick_access_pinned_dirs() -> Vec<FilesPath> {
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::System::Com::{
-        CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED,
+        CoTaskMemFree,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::PSGetPropertyKeyFromName;
     use windows::Win32::UI::Shell::{
@@ -21,7 +21,7 @@ pub fn enumerate_quick_access_pinned_dirs() -> Vec<FilesPath> {
 
     let mut pins = Vec::new();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com = crate::platform::windows::windows_interop::ComGuard::sta();
         let mut pkey_pinned = PROPERTYKEY::default();
         let has_pkey = PSGetPropertyKeyFromName(w!("System.Home.IsPinned"), &mut pkey_pinned).is_ok();
         let qa_item: Result<IShellItem, _> = SHCreateItemFromParsingName(

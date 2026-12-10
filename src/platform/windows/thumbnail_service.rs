@@ -202,7 +202,7 @@ impl ThumbnailService {
     ) -> Result<ThumbnailResult> {
         // Check cache first
         {
-            let mut cache = self.cache.lock().unwrap();
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = cache.get(path) {
                 tracing::debug!("Thumbnail cache hit for {:?}", path);
                 return Ok(cached.clone());
@@ -214,7 +214,7 @@ impl ThumbnailService {
 
         // Cache result
         {
-            let mut cache = self.cache.lock().unwrap();
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.put(path.clone(), result.clone());
         }
 

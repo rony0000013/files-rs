@@ -35,6 +35,7 @@ pub enum OpKind {
     Compress,
     Git,
     BulkRename,
+    Index,
     Other,
 }
 
@@ -417,6 +418,7 @@ impl ProgressEngine {
     }
 
     pub async fn fail_job(&self, id: uuid::Uuid, reason: String) {
+        tracing::error!("Job {} failed: {}", id, reason);
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(job) = jobs.iter_mut().find(|j| j.id == id) {
             job.status = OperationStatus::Failed(reason.clone());

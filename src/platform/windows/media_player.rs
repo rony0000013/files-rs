@@ -280,7 +280,7 @@ impl MfPlayer {
             // Prime first frame so the canvas never starts blank.
             let prime = Self::read_video_frame(&reader, vstream, vw, vh, stride);
             if let Ok((rgba, pts)) = prime {
-                *shared.frame.lock().unwrap() = Some(Arc::new(VideoFrame { rgba, width: vw, height: vh, pts_secs: pts }));
+                *shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(VideoFrame { rgba, width: vw, height: vh, pts_secs: pts }));
                 shared.progress_ms.store((pts * 1000.0) as u64, Ordering::SeqCst);
             }
 
@@ -340,7 +340,7 @@ impl MfPlayer {
                     shared.progress_ms.store((t * 1000.0) as u64, Ordering::SeqCst);
                     // Show the seek landing frame immediately.
                     if let Ok((rgba, pts)) = Self::read_video_frame(&reader, vstream, vw, vh, stride) {
-                        *shared.frame.lock().unwrap() =
+                        *shared.frame.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(Arc::new(VideoFrame { rgba, width: vw, height: vh, pts_secs: pts }));
                         shared.progress_ms.store((pts * 1000.0) as u64, Ordering::SeqCst);
                     }
@@ -367,7 +367,7 @@ impl MfPlayer {
                             let wait = ((pts - playhead) as f32).min(0.5);
                             std::thread::sleep(std::time::Duration::from_secs_f32(wait));
                         }
-                        *shared.frame.lock().unwrap() =
+                        *shared.frame.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(Arc::new(VideoFrame { rgba, width: vw, height: vh, pts_secs: pts }));
                         shared.progress_ms.store((pts * 1000.0) as u64, Ordering::SeqCst);
                         // Keep audio roughly in sync: drain decoded PCM while behind video.

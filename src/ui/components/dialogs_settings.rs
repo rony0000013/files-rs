@@ -4802,9 +4802,13 @@ impl crate::ui::components::dialogs::DialogsView {
                         }
                     },
                 ));
+                static GPU_SUMMARY_CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                let gpu_summary = GPU_SUMMARY_CACHE.get_or_init(|| {
+                    crate::platform::windows::gpu_preference_service::detected_gpu_summary()
+                });
                 let gpu_desc = format!(
                     "Select preferred GPU/CPU adapter (restart required). Detected: {}",
-                    crate::platform::windows::gpu_preference_service::detected_gpu_summary()
+                    gpu_summary
                 );
                 Self::settings_card(
                     Some("\u{E7F4}"),

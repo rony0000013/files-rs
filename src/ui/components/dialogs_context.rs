@@ -101,6 +101,7 @@ impl crate::ui::components::dialogs::DialogsView {
         view: Entity<crate::app::AppWindow>,
         _cx: &mut Context<crate::app::AppWindow>,
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
+        submenu_progress: f32,
     ) -> impl IntoElement {
         // Files shows different menus for file / folder / multi-select.
         let is_multi = selected_count > 1;
@@ -164,11 +165,21 @@ impl crate::ui::components::dialogs::DialogsView {
                     });
                 });
                 let v = v_paste.clone();
+                let target_folder = if is_dir && selected_count == 1 {
+                    selected_path.clone()
+                } else {
+                    None
+                };
                 let paste_btn: Box<
                     dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
                 > = Box::new(move |_, _, cx| {
+                    let tf = target_folder.clone();
                     v.update(cx, |this, cx| {
-                        this.paste(cx);
+                        if let Some(dir) = tf {
+                            this.paste_into(dir, cx);
+                        } else {
+                            this.paste(cx);
+                        }
                         this.close_dialog(cx);
                     });
                 });
@@ -322,6 +333,34 @@ impl crate::ui::components::dialogs::DialogsView {
                 }
             }).into_any_element());
             items_acc_h += 32.0;
+
+            // Pin / Unpin from Sidebar (single folder selection)
+            if is_dir && !is_multi {
+                let (pin_glyph, pin_label) = if is_pinned_to_sidebar {
+                    ("\u{E77A}", "Unpin from Sidebar")
+                } else {
+                    ("\u{E718}", "Pin to Sidebar")
+                };
+                if let Some(target_fp) = selected_path.clone() {
+                    let v = v_close.clone();
+                    let is_pinned = is_pinned_to_sidebar;
+                    items.push(
+                        Self::context_menu_row(pin_glyph, pin_label, MenuTrailing::None, move |_, _, cx| {
+                            let fp = target_fp.clone();
+                            v.update(cx, |this, cx| {
+                                if is_pinned {
+                                    this.unpin_folder(fp, cx);
+                                } else {
+                                    this.pin_folder(fp, cx);
+                                }
+                                this.close_dialog(cx);
+                            });
+                        })
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+            }
 
             // Create Shortcut (single selection only)
             if !is_multi {
@@ -605,8 +644,20 @@ impl crate::ui::components::dialogs::DialogsView {
                 items_acc_h += 32.0;
             }
 
+            // Paste (Ctrl+V)
+            items.push(Self::context_menu_row("\u{E77F}", "Paste", MenuTrailing::Hint("Ctrl+V"), {
+                let v = v_close.clone();
+                move |_, _, cx| {
+                    v.update(cx, |this, cx| {
+                        this.paste(cx);
+                        this.close_dialog(cx);
+                    });
+                }
+            }).into_any_element());
+            items_acc_h += 32.0;
+
             // Paste shortcut (clipboard files pasted as shortcuts here)
-            items.push(Self::context_menu_row("\u{E77F}", "Paste shortcut", MenuTrailing::None, {
+            items.push(Self::context_menu_row("\u{E71B}", "Paste shortcut", MenuTrailing::None, {
                 let v = v_sub.clone();
                 move |_, _, cx| {
                     v.update(cx, |this, cx| this.paste_as_shortcut(cx));
@@ -1003,7 +1054,18 @@ impl crate::ui::components::dialogs::DialogsView {
 
         // 5. Active Submenu Flyout (attached directly to card shell, unclipped)
         if let Some(sub) = active_submenu_card {
-            card = card.child(sub);
+            let sub_el = if submenu_progress < 0.999 {
+                let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
+                    submenu_progress.clamp(0.0, 1.0),
+                );
+                let slide_dir = if flip { 6.0 } else { -6.0 };
+                sub.ml(px(slide_dir * (1.0 - ease)))
+                    .opacity(0.15 + 0.85 * ease)
+                    .into_any_element()
+            } else {
+                sub.into_any_element()
+            };
+            card = card.child(sub_el);
         }
 
         card
@@ -1013,8 +1075,11 @@ impl crate::ui::components::dialogs::DialogsView {
         glyph: &str,
         label: impl Into<String>,
         on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
+        let label_str: String = label.into();
+        let row_id = SharedString::from(format!("ctx-mi-{}-{}", glyph, label_str));
         div()
+            .id(row_id)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -1024,6 +1089,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+            .active(|s| s.bg(rgba(0xFFFFFF1Cu32)))
             .on_mouse_down(MouseButton::Left, on_click)
             .child(
                 div()
@@ -1041,7 +1107,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     .text_size(px(13.0))
                     .font_family(UiConstants::FONT_MAIN)
                     .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                    .child(label.into()),
+                    .child(label_str),
             )
     }
 
@@ -1049,8 +1115,11 @@ impl crate::ui::components::dialogs::DialogsView {
         icon_el: impl IntoElement,
         label: impl Into<String>,
         on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
+        let label_str: String = label.into();
+        let row_id = SharedString::from(format!("ctx-mii-{}", label_str));
         div()
+            .id(row_id)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -1060,6 +1129,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+            .active(|s| s.bg(rgba(0xFFFFFF1Cu32)))
             .on_mouse_down(MouseButton::Left, on_click)
             .child(
                 div()
@@ -1074,7 +1144,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     .text_size(px(13.0))
                     .font_family(UiConstants::FONT_MAIN)
                     .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                    .child(label.into()),
+                    .child(label_str),
             )
     }
 
@@ -1083,8 +1153,11 @@ impl crate::ui::components::dialogs::DialogsView {
         label: impl Into<String>,
         trailing: MenuTrailing,
         on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
+        let label_str: String = label.into();
+        let row_id = SharedString::from(format!("ctx-mif-{}", label_str));
         let mut item = div()
+            .id(row_id)
             .flex()
             .items_center()
             .justify_between()
@@ -1094,6 +1167,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+            .active(|s| s.bg(rgba(0xFFFFFF1Cu32)))
             .on_mouse_down(MouseButton::Left, on_click);
 
         let left = div()
@@ -1113,7 +1187,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     .text_size(px(13.0))
                     .font_family(UiConstants::FONT_MAIN)
                     .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                    .child(label.into()),
+                    .child(label_str),
             );
 
         item = item.child(left);
@@ -1150,8 +1224,10 @@ impl crate::ui::components::dialogs::DialogsView {
         glyph: &str,
         label: &str,
         on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
+        let row_id = SharedString::from(format!("ctx-mi48-{}-{}", glyph, label));
         div()
+            .id(row_id)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -1161,6 +1237,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+            .active(|s| s.bg(rgba(0xFFFFFF1Cu32)))
             .on_mouse_down(MouseButton::Left, on_click)
             .child(
                 div()
@@ -1188,7 +1265,8 @@ impl crate::ui::components::dialogs::DialogsView {
         label: &str,
         trailing: MenuTrailing,
         on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
+    ) -> gpui::Stateful<Div> {
+        let row_id = SharedString::from(format!("ctx-row-{}-{}", glyph, label));
         let trailing_el: Option<Div> = match trailing {
             MenuTrailing::None => None,
             MenuTrailing::Hint(hint) => Some(
@@ -1206,6 +1284,7 @@ impl crate::ui::components::dialogs::DialogsView {
             ),
         };
         div()
+            .id(row_id)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -1215,6 +1294,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .rounded(px(4.0))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+            .active(|s| s.bg(rgba(0xFFFFFF1Cu32)))
             .on_mouse_down(MouseButton::Left, on_click)
             .child(
                 div()
@@ -2112,6 +2192,7 @@ impl crate::ui::components::dialogs::DialogsView {
         on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         div()
+            .id(SharedString::from(format!("ctx-mis-{}", label)))
             .flex()
             .items_center()
             .px(px(8.0))
@@ -2120,6 +2201,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .mx(px(4.0))
             .cursor_pointer()
             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+            .active(|s| s.bg(rgba(0xFFFFFF1Cu32)))
             .on_mouse_down(MouseButton::Left, move |ev, win, cx| {
                 cx.stop_propagation();
                 on_click(ev, win, cx);
@@ -2234,7 +2316,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 v_hover.update(cx, |this, cx| {
                     this.submenu_row_hovered = true;
                     this.submenu_grace_cancel();
-                    this.set_open_submenu(Some(kind), cx);
+                    this.set_open_submenu_intent(kind, cx);
                 });
             } else {
                 let v = v_hover.clone();
@@ -2250,8 +2332,8 @@ impl crate::ui::components::dialogs::DialogsView {
     }
 
     /// Flyout panel anchored to the right of its parent row (or left if flipped).
-    pub(crate) fn submenu_panel(
-        rows: Vec<Div>,
+    pub(crate) fn submenu_panel<E: IntoElement>(
+        rows: Vec<E>,
         kind: SubmenuKind,
         view: Entity<crate::app::AppWindow>,
         flip: bool,
@@ -3049,11 +3131,11 @@ impl crate::ui::components::dialogs::DialogsView {
         win_h: f32,
         mica_geo: Option<&crate::wallpaper_mica::MicaGeo>,
     ) -> gpui::Stateful<Div> {
-        let mut rows = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(children) = openwith_children {
             for e in children {
                 if e.separator {
-                    rows.push(Self::context_menu_separator());
+                    rows.push(Self::context_menu_separator().into_any_element());
                     continue;
                 }
                 let v = view.clone();
@@ -3073,46 +3155,52 @@ impl crate::ui::components::dialogs::DialogsView {
                         .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                         .child("\u{E7AC}")
                 };
-                rows.push(Self::context_menu_item_with_icon(
-                    icon_el,
-                    e.label.clone(),
-                    move |_, _, cx| {
-                        let paths = paths.clone();
-                        let dir = dir.clone();
-                        let label = label.clone();
-                        cx.background_executor().spawn(async move {
-                            let _ = crate::platform::windows::classic_menu::invoke_classic_verb(
-                                &paths, &dir, offset, &label,
-                            );
-                        }).detach();
-                        v.update(cx, |this, cx| this.close_dialog(cx));
-                    },
-                ));
+                rows.push(
+                    Self::context_menu_item_with_icon(
+                        icon_el,
+                        e.label.clone(),
+                        move |_, _, cx| {
+                            let paths = paths.clone();
+                            let dir = dir.clone();
+                            let label = label.clone();
+                            cx.background_executor().spawn(async move {
+                                let _ = crate::platform::windows::classic_menu::invoke_classic_verb(
+                                    &paths, &dir, offset, &label,
+                                );
+                            }).detach();
+                            v.update(cx, |this, cx| this.close_dialog(cx));
+                        },
+                    )
+                    .into_any_element(),
+                );
             }
         }
 
         if !rows.is_empty() {
-            rows.push(Self::context_menu_separator());
+            rows.push(Self::context_menu_separator().into_any_element());
         }
 
         let ow_path = selected_path.clone();
         let v_ow = view.clone();
-        rows.push(Self::context_menu_item(
-            "\u{E7AC}",
-            "Choose another app...",
-            move |_, _, cx| {
-                if let Some(ref p) = ow_path {
-                    let path_str = p.to_string_lossy().to_string();
-                    let _ = std::process::Command::new("rundll32")
-                        .args(["shell32.dll,OpenAs_RunDLL", &path_str])
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
-                }
-                v_ow.update(cx, |this, cx| this.close_dialog(cx));
-            },
-        ));
+        rows.push(
+            Self::context_menu_item(
+                "\u{E7AC}",
+                "Choose another app...",
+                move |_, _, cx| {
+                    if let Some(ref p) = ow_path {
+                        let path_str = p.to_string_lossy().to_string();
+                        let _ = std::process::Command::new("rundll32")
+                            .args(["shell32.dll,OpenAs_RunDLL", &path_str])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    }
+                    v_ow.update(cx, |this, cx| this.close_dialog(cx));
+                },
+            )
+            .into_any_element(),
+        );
 
         Self::submenu_panel(
             rows,
@@ -3222,11 +3310,11 @@ impl crate::ui::components::dialogs::DialogsView {
         win_h: f32,
         mica_geo: Option<&crate::wallpaper_mica::MicaGeo>,
     ) -> gpui::Stateful<Div> {
-        let mut rows = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(children) = sendto_children {
             for e in children {
                 if e.separator {
-                    rows.push(Self::context_menu_separator());
+                    rows.push(Self::context_menu_separator().into_any_element());
                     continue;
                 }
                 let v = view.clone();
@@ -3247,62 +3335,79 @@ impl crate::ui::components::dialogs::DialogsView {
                         .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
                         .child(glyph)
                 };
-                rows.push(Self::context_menu_item_with_icon(
-                    icon_el,
-                    e.label.clone(),
-                    move |_, _, cx| {
-                        let paths = paths.clone();
-                        let dir = dir.clone();
-                        let label = label.clone();
-                        cx.background_executor().spawn(async move {
-                            let _ = crate::platform::windows::classic_menu::invoke_classic_verb(
-                                &paths, &dir, offset, &label,
-                            );
-                        }).detach();
-                        v.update(cx, |this, cx| this.close_dialog(cx));
-                    },
-                ));
+                rows.push(
+                    Self::context_menu_item_with_icon(
+                        icon_el,
+                        e.label.clone(),
+                        move |_, _, cx| {
+                            let paths = paths.clone();
+                            let dir = dir.clone();
+                            let label = label.clone();
+                            cx.background_executor().spawn(async move {
+                                let _ = crate::platform::windows::classic_menu::invoke_classic_verb(
+                                    &paths, &dir, offset, &label,
+                                );
+                            }).detach();
+                            v.update(cx, |this, cx| this.close_dialog(cx));
+                        },
+                    )
+                    .into_any_element(),
+                );
             }
         }
 
         if rows.is_empty() {
             #[cfg(windows)]
             {
-                if let Ok(appdata) = std::env::var("APPDATA") {
-                    let sendto = std::path::Path::new(&appdata).join("Microsoft/Windows/SendTo");
-                    if let Ok(entries) = std::fs::read_dir(&sendto) {
-                        let mut names: Vec<(String, std::path::PathBuf)> = entries
-                            .filter_map(|e| e.ok())
-                            .map(|e| {
-                                let p = e.path();
-                                let stem = p
-                                    .file_stem()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_default();
-                                (stem, p)
-                            })
-                            .filter(|(s, _)| !s.is_empty())
-                            .collect();
-                        names.sort();
-                        for (stem, target) in names.into_iter().take(24) {
-                            let v = view.clone();
-                            let glyph = Self::guess_sendto_glyph(&stem);
-                            rows.push(Self::context_menu_item(
-                                glyph,
-                                stem,
-                                move |_, _, cx| {
-                                    let target = target.clone();
-                                    v.update(cx, |this, cx| this.send_to_target(target, cx));
-                                },
-                            ));
+                static SENDTO_CACHE: std::sync::OnceLock<Vec<(String, std::path::PathBuf)>> =
+                    std::sync::OnceLock::new();
+                let names = SENDTO_CACHE.get_or_init(|| {
+                    let mut out = Vec::new();
+                    if let Ok(appdata) = std::env::var("APPDATA") {
+                        let sendto = std::path::Path::new(&appdata).join("Microsoft/Windows/SendTo");
+                        if let Ok(entries) = std::fs::read_dir(&sendto) {
+                            out = entries
+                                .filter_map(|e| e.ok())
+                                .map(|e| {
+                                    let p = e.path();
+                                    let stem = p
+                                        .file_stem()
+                                        .map(|s| s.to_string_lossy().to_string())
+                                        .unwrap_or_default();
+                                    (stem, p)
+                                })
+                                .filter(|(s, _)| !s.is_empty())
+                                .collect();
+                            out.sort();
+                            out.truncate(24);
                         }
                     }
+                    out
+                });
+                for (stem, target) in names {
+                    let v = view.clone();
+                    let glyph = Self::guess_sendto_glyph(stem);
+                    let target = target.clone();
+                    rows.push(
+                        Self::context_menu_item(
+                            glyph,
+                            stem.clone(),
+                            move |_, _, cx| {
+                                let target = target.clone();
+                                v.update(cx, |this, cx| this.send_to_target(target, cx));
+                            },
+                        )
+                        .into_any_element(),
+                    );
                 }
             }
         }
 
         if rows.is_empty() {
-            rows.push(Self::context_menu_item("\u{E8A5}", "(No targets)", |_, _, _| {}));
+            rows.push(
+                Self::context_menu_item("\u{E8A5}", "(No targets)", |_, _, _| {})
+                    .into_any_element(),
+            );
         }
 
         Self::submenu_panel(
@@ -3332,7 +3437,7 @@ impl crate::ui::components::dialogs::DialogsView {
         win_h: f32,
         mica_geo: Option<&crate::wallpaper_mica::MicaGeo>,
     ) -> gpui::Stateful<Div> {
-        let mut rows = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         for tag in available_tags {
             let v = view.clone();
             let tag_name = tag.name.clone();
@@ -3349,39 +3454,45 @@ impl crate::ui::components::dialogs::DialogsView {
             } else {
                 MenuTrailing::None
             };
-            rows.push(Self::context_menu_item_full(
-                dot,
-                tag.name.clone(),
-                trailing,
-                move |_, _, cx| {
-                    let name = tag_name.clone();
-                    v.update(cx, |this, cx| {
-                        if is_tagged {
-                            this.remove_tag_from_selected(&name, cx);
-                        } else {
-                            this.add_tag_to_selected(name, cx);
-                        }
-                        this.close_dialog(cx);
-                    });
-                },
-            ));
+            rows.push(
+                Self::context_menu_item_full(
+                    dot,
+                    tag.name.clone(),
+                    trailing,
+                    move |_, _, cx| {
+                        let name = tag_name.clone();
+                        v.update(cx, |this, cx| {
+                            if is_tagged {
+                                this.remove_tag_from_selected(&name, cx);
+                            } else {
+                                this.add_tag_to_selected(name, cx);
+                            }
+                            this.close_dialog(cx);
+                        });
+                    },
+                )
+                .into_any_element(),
+            );
         }
 
         if !available_tags.is_empty() {
-            rows.push(Self::context_menu_separator());
+            rows.push(Self::context_menu_separator().into_any_element());
         }
 
         let v_clear = view.clone();
-        rows.push(Self::context_menu_item(
-            "\u{E74D}",
-            "Remove tags",
-            move |_, _, cx| {
-                v_clear.update(cx, |this, cx| {
-                    this.clear_tags_from_selected(cx);
-                    this.close_dialog(cx);
-                });
-            },
-        ));
+        rows.push(
+            Self::context_menu_item(
+                "\u{E74D}",
+                "Remove tags",
+                move |_, _, cx| {
+                    v_clear.update(cx, |this, cx| {
+                        this.clear_tags_from_selected(cx);
+                        this.close_dialog(cx);
+                    });
+                },
+            )
+            .into_any_element(),
+        );
 
         Self::submenu_panel(
             rows,

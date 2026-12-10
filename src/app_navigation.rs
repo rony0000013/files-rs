@@ -1334,29 +1334,47 @@ impl AppWindow {
     fn open_os_path(path: &std::path::Path) {
         #[cfg(windows)]
         {
-            use std::ffi::OsStr;
-            use std::os::windows::ffi::OsStrExt;
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+            let path_buf = dunce::simplified(path).to_path_buf();
+            std::thread::spawn(move || {
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                use windows::Win32::UI::Shell::ShellExecuteW;
+                use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-            let path_wide: Vec<u16> = OsStr::new(path)
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
+                let _com = crate::platform::windows::windows_interop::ComGuard::sta();
 
-            let res = unsafe {
-                ShellExecuteW(
-                    None,
-                    windows::core::PCWSTR::null(),
-                    windows::core::PCWSTR(path_wide.as_ptr()),
-                    windows::core::PCWSTR::null(),
-                    None,
-                    SW_SHOW,
-                )
-            };
-            if (res.0 as isize) <= 32 {
-                tracing::warn!("ShellExecuteW failed for {:?} (code {})", path, res.0 as isize);
-            }
+                let path_wide: Vec<u16> = OsStr::new(&path_buf)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let dir_wide: Option<Vec<u16>> = path_buf.parent().map(|p| {
+                    p.as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect()
+                });
+
+                let res = unsafe {
+                    ShellExecuteW(
+                        None,
+                        windows::core::PCWSTR::null(),
+                        windows::core::PCWSTR(path_wide.as_ptr()),
+                        windows::core::PCWSTR::null(),
+                        dir_wide
+                            .as_ref()
+                            .map(|d| windows::core::PCWSTR(d.as_ptr()))
+                            .unwrap_or(windows::core::PCWSTR::null()),
+                        SW_SHOW,
+                    )
+                };
+                if (res.0 as isize) <= 32 {
+                    tracing::warn!(
+                        "ShellExecuteW failed for {:?} (code {})",
+                        path_buf,
+                        res.0 as isize
+                    );
+                }
+            });
         }
         #[cfg(target_os = "macos")]
         {

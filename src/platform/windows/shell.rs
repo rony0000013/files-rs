@@ -401,21 +401,25 @@ pub fn stage_hdrop_clipboard_files(paths: &[FilesPath], is_move: bool) -> Result
     unsafe {
         let hmem = build_hdrop_hglobal(&path_bufs)?;
 
-        // Open clipboard with retry (up to 10 attempts with 10ms delay)
+        // Open clipboard with brief retry (up to 3 attempts with 2ms delay)
         let mut opened = false;
-        for _ in 0..10 {
+        for _ in 0..3 {
             if OpenClipboard(None).is_ok() {
                 opened = true;
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
 
         if !opened {
             let _ = GlobalFree(Some(hmem));
             anyhow::bail!("Failed to open clipboard");
         }
-        let _ = EmptyClipboard();
+        if let Err(e) = EmptyClipboard() {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            anyhow::bail!("EmptyClipboard failed: {}", e);
+        }
 
         // 1. Set CF_HDROP data — Windows takes ownership of hmem on success
         let hdrop = HANDLE(hmem.0);
@@ -449,7 +453,7 @@ pub fn stage_hdrop_clipboard_files(paths: &[FilesPath], is_move: bool) -> Result
         // 3. Set CF_UNICODETEXT with newline-separated paths so text editors, browsers, and terminals receive paths
         let text_paths = paths
             .iter()
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| dunce::simplified(p.as_path()).to_string_lossy().to_string())
             .collect::<Vec<_>>()
             .join("\r\n");
         let text_wide: Vec<u16> = text_paths.encode_utf16().chain(std::iter::once(0)).collect();
@@ -477,6 +481,20 @@ pub fn stage_hdrop_clipboard_files(paths: &[FilesPath], is_move: bool) -> Result
     Ok(())
 }
 
+/// Fast non-blocking check for whether the OS clipboard currently holds file drop data (`CF_HDROP`).
+#[cfg(windows)]
+pub fn has_hdrop_clipboard_files() -> bool {
+    const CF_HDROP: u32 = 15;
+    unsafe {
+        windows::Win32::System::DataExchange::IsClipboardFormatAvailable(CF_HDROP).is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn has_hdrop_clipboard_files() -> bool {
+    false
+}
+
 /// Read file paths from the OS clipboard (CF_HDROP) along with Preferred DropEffect (is_move).
 #[cfg(windows)]
 pub fn get_hdrop_clipboard_files() -> Option<(Vec<std::path::PathBuf>, bool)> {
@@ -492,12 +510,12 @@ pub fn get_hdrop_clipboard_files() -> Option<(Vec<std::path::PathBuf>, bool)> {
 
     unsafe {
         let mut opened = false;
-        for _ in 0..10 {
+        for _ in 0..3 {
             if OpenClipboard(None).is_ok() {
                 opened = true;
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         if !opened {
             return None;

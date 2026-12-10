@@ -1155,11 +1155,21 @@ impl crate::ui::components::dialogs::DialogsView {
                             true,
                         )),
                 )
-                .child(Self::properties_action_card("Disk Cleanup", "\u{E8A7}", move |_, _, _| {
-                    let _ = crate::platform::windows::shell_service::ShellService::cleanup_drive(
-                        &drive_path_cleanup,
-                    );
-                }))
+                .child({
+                    let v_clean = view.clone();
+                    Self::properties_action_card("Disk Cleanup", "\u{E8A7}", move |_, _, cx| {
+                        let drive = drive_path_cleanup.clone();
+                        v_clean.update(cx, |_this, cx| {
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = crate::platform::windows::shell_service::ShellService::cleanup_drive(
+                                        &drive,
+                                    );
+                                })
+                                .detach();
+                        });
+                    })
+                })
                 .child({
                     let v_fmt = view.clone();
                     Self::properties_action_card("Format Drive...", "\u{E8A7}", move |_, _, cx| {

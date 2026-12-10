@@ -33,8 +33,7 @@ fn show_classic_menu_impl(paths: &[PathBuf], dir: &Path, x: i32, y: i32) -> anyh
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::System::Com::{
-        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
-        COINIT_DISABLE_OLE1DDE,
+        CoTaskMemFree,
     };
     use windows::Win32::UI::Shell::{
         CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO, IContextMenu, ILClone, ILFindLastID,
@@ -46,9 +45,28 @@ fn show_classic_menu_impl(paths: &[PathBuf], dir: &Path, x: i32, y: i32) -> anyh
         TPM_LEFTALIGN, TPM_RETURNCMD,
     };
 
+    struct PidlGuard(*mut ITEMIDLIST);
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CoTaskMemFree(Some(self.0 as *const _ as _)) };
+            }
+        }
+    }
+    struct PidlVecGuard(Vec<*const ITEMIDLIST>);
+    impl Drop for PidlVecGuard {
+        fn drop(&mut self) {
+            for pidl in self.0.drain(..) {
+                if !pidl.is_null() {
+                    unsafe { CoTaskMemFree(Some(pidl as *const _ as _)) };
+                }
+            }
+        }
+    }
+
     unsafe {
         // IContextMenu must live on an STA thread.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let _com = crate::platform::windows::windows_interop::ComGuard::sta();
 
         let result = (|| -> anyhow::Result<()> {
             // Bind the containing folder: parse dir -> parent + relative PIDL
@@ -58,21 +76,22 @@ fn show_classic_menu_impl(paths: &[PathBuf], dir: &Path, x: i32, y: i32) -> anyh
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            let mut dir_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            let mut dir_pidl_raw: *mut ITEMIDLIST = std::ptr::null_mut();
             SHParseDisplayName(
                 PCWSTR(dir_w.as_ptr()),
                 None,
-                &mut dir_pidl,
+                &mut dir_pidl_raw,
                 0,
                 None,
             )
             .map_err(|e| anyhow::anyhow!("parse dir: {e}"))?;
-            if dir_pidl.is_null() {
+            if dir_pidl_raw.is_null() {
                 anyhow::bail!("parse dir returned null PIDL");
             }
+            let dir_pidl = PidlGuard(dir_pidl_raw);
 
             let mut last_rel: *mut ITEMIDLIST = std::ptr::null_mut();
-            let parent: IShellFolder = SHBindToParent(dir_pidl, Some(&mut last_rel))
+            let parent: IShellFolder = SHBindToParent(dir_pidl.0, Some(&mut last_rel))
                 .map_err(|e| anyhow::anyhow!("bind parent: {e}"))?;
             let folder: IShellFolder = parent
                 .BindToObject(last_rel, None)
@@ -80,7 +99,7 @@ fn show_classic_menu_impl(paths: &[PathBuf], dir: &Path, x: i32, y: i32) -> anyh
 
             // Collect child PIDLs (empty = background menu of the folder).
             // Selections always live in one dir; drop strays by path first.
-            let mut child_pidls: Vec<*const ITEMIDLIST> = Vec::new();
+            let mut child_pidls = PidlVecGuard(Vec::new());
             for p in paths {
                 if p.parent() != Some(dir) {
                     continue;
@@ -115,18 +134,18 @@ fn show_classic_menu_impl(paths: &[PathBuf], dir: &Path, x: i32, y: i32) -> anyh
                 };
                 CoTaskMemFree(Some(full as *const _ as _));
                 if !owned.is_null() {
-                    child_pidls.push(owned);
+                    child_pidls.0.push(owned);
                 }
             }
 
             let hwnd: HWND = GetForegroundWindow();
-            let cm: IContextMenu = if child_pidls.is_empty() {
+            let cm: IContextMenu = if child_pidls.0.is_empty() {
                 parent
                     .GetUIObjectOf(hwnd, &[last_rel], None)
                     .map_err(|e| anyhow::anyhow!("GetUIObjectOf dir: {e}"))?
             } else {
                 folder
-                    .GetUIObjectOf(hwnd, &child_pidls, None)
+                    .GetUIObjectOf(hwnd, &child_pidls.0, None)
                     .map_err(|e| anyhow::anyhow!("GetUIObjectOf: {e}"))?
             };
 
@@ -157,10 +176,8 @@ fn show_classic_menu_impl(paths: &[PathBuf], dir: &Path, x: i32, y: i32) -> anyh
                 None,
             );
             let _ = DestroyMenu(hmenu);
-            for pidl in child_pidls {
-                CoTaskMemFree(Some(pidl as *const _ as _));
-            }
-            CoTaskMemFree(Some(dir_pidl as *const _ as _));
+            drop(child_pidls);
+            drop(dir_pidl);
 
             if cmd.0 != 0 {
                 // IDs were allocated from 1, so the offset is cmd - 1.
@@ -178,7 +195,6 @@ fn show_classic_menu_impl(paths: &[PathBuf], dir: &Path, x: i32, y: i32) -> anyh
             Ok(())
         })();
 
-        CoUninitialize();
         if let Err(e) = result {
             tracing::warn!("Classic shell menu failed: {:#}", e);
         }
