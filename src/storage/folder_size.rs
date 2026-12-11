@@ -238,6 +238,24 @@ pub fn compute_and_store(dir: &Path) -> u64 {
     total
 }
 
+/// Bounded worker pool for folder-size walks.
+///
+/// Rayon's 16-thread global pool turns one recursive walk into ~16 simultaneous random-read
+/// streams, which pegs a spinning USB drive (96% active, 30+ ms response) and stalls every
+/// other tab on it. A single bounded pool keeps useful parallelism on SSDs and stays gentle
+/// on spinning media.
+fn bounded_size_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|i| format!("folder-size-{i}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
 /// Parallel recursive directory walk that:
 /// 1. Reuses clean cached subtree sizes whose `fast_dir_signature` has not changed (when `!force_full`).
 /// 2. Records the computed `(PathBuf, CacheEntry)` for every visited subdirectory so selecting any
@@ -266,34 +284,40 @@ fn walk_parallel_bottom_up(
         return 0;
     };
     let entries: Vec<std::fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
-    let total: u64 = entries
-        .par_iter()
-        .map(|e| {
-            let Ok(ft) = e.file_type() else {
-                return 0;
-            };
-            if ft.is_symlink() {
-                return 0;
-            }
-            if ft.is_dir() {
-                let sub_path = e.path();
-                // Skip symlinks/junctions (reparse points): avoids cycles and double-counting.
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if let Ok(sm) = e.metadata() {
-                        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                        if (sm.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                            return 0;
+    let walk_entries = || {
+        entries
+            .par_iter()
+            .map(|e| {
+                let Ok(ft) = e.file_type() else {
+                    return 0;
+                };
+                if ft.is_symlink() {
+                    return 0;
+                }
+                if ft.is_dir() {
+                    let sub_path = e.path();
+                    // Skip symlinks/junctions (reparse points): avoids cycles and double-counting.
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if let Ok(sm) = e.metadata() {
+                            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                            if (sm.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                                return 0;
+                            }
                         }
                     }
+                    walk_parallel_bottom_up(&sub_path, depth + 1, force_full, collected)
+                } else {
+                    e.metadata().map(|m| m.len()).unwrap_or(0)
                 }
-                walk_parallel_bottom_up(&sub_path, depth + 1, force_full, collected)
-            } else {
-                e.metadata().map(|m| m.len()).unwrap_or(0)
-            }
-        })
-        .sum();
+            })
+            .sum()
+    };
+    let total: u64 = match bounded_size_pool() {
+        Some(pool) => pool.install(walk_entries),
+        None => walk_entries(),
+    };
 
     // Cache intermediate directories (up to depth 16 to bound memory on huge trees while covering
     // all normal user navigation depths).

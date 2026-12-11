@@ -252,7 +252,13 @@ impl AppWindow {
                     .base_handle
                     .set_offset(point(px(0.0), px(0.0)));
             }
-            self.state.nav_cancel_guard_secondary.reset()
+            // Same-path reloads come from the file watcher; resetting the guard would cancel
+            // in-flight metadata/thumbnail batches and leave a slow-disk folder looking stuck.
+            if same_path_refresh {
+                self.state.nav_cancel_guard_secondary.token()
+            } else {
+                self.state.nav_cancel_guard_secondary.reset()
+            }
         } else {
             if !same_path_refresh {
                 if self.has_active_search_or_filter() {
@@ -275,7 +281,12 @@ impl AppWindow {
                     .base_handle
                     .set_offset(point(px(0.0), px(0.0)));
             }
-            self.state.nav_cancel_guard.reset()
+            // Same-path reloads come from the file watcher; keep the current generation.
+            if same_path_refresh {
+                self.state.nav_cancel_guard.token()
+            } else {
+                self.state.nav_cancel_guard.reset()
+            }
         };
 
         let path_str = path.to_string_lossy().into_owned();

@@ -54,6 +54,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # Preview rendering crates
 lopdf = "0.47"           # PDF metadata extraction
 pdfium-render = "0.9"    # PDF page rasterization (bundled pdfium.dll via build.rs)
+pdf-render = "2.0.2"     # Pure-Rust PDF rasterizer fallback (no native DLL)
 rodio = "0.23"             # Preview video audio output (pure-Rust decode chain via MF PCM)
 betteroffice-docx = { version = "0.5", features = ["raster"] } # WYSIWYG DOCX pages: layout + raster to PNG
 betteroffice-xlsx = "0.5" # WYSIWYG XLSX sheets: formatted grid + raster to PNG

@@ -4971,7 +4971,7 @@ impl AppWindow {
 
         let now = std::time::Instant::now();
         if let Some(last) = self.last_watcher_refresh
-            && now.duration_since(last) < std::time::Duration::from_millis(250)
+            && now.duration_since(last) < std::time::Duration::from_millis(750)
         {
             return;
         }
@@ -4987,15 +4987,20 @@ impl AppWindow {
                         | crate::ui::views::types::ViewTarget::Settings
                 )
             {
-                self.state.dir_snapshot_cache.pop(&p);
+                // Keep the stale snapshot on screen while the background reload runs.
+                // Popping it here forces a cold re-enumeration on every watcher event —
+                // on a spun-down USB HDD that is exactly the multi-second tab-switch stall.
                 self.navigate_pane(p, crate::core::navigation_manager::PaneFocus::Primary, cx);
             }
         }
         if refresh_secondary {
             let p = self.state.secondary_view.primary_path.clone();
             if !p.as_path().as_os_str().is_empty() {
-                self.state.dir_snapshot_cache.pop(&p);
-                self.navigate_pane(p, crate::core::navigation_manager::PaneFocus::Secondary, cx);
+                self.navigate_pane(
+                    p,
+                    crate::core::navigation_manager::PaneFocus::Secondary,
+                    cx,
+                );
             }
         }
     }

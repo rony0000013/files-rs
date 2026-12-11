@@ -3210,26 +3210,28 @@ impl DialogsView {
             rgba(UiConstants::ACCENT_RGBA)
         };
         let mut col = div().flex().flex_col().gap(px(6.0));
-        if !expanded {
-            col = col.child(
-                div()
-                    .relative()
-                    .h(px(4.5))
-                    .w_full()
-                    .rounded(px(2.5))
-                    .bg(rgba(0xFFFFFF24u32))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(0.0))
-                            .top(px(0.0))
-                            .h_full()
-                            .w(px((frac * 364.0).clamp(4.0, 364.0)))
-                            .rounded(px(2.5))
-                            .bg(bar_color),
-                    ),
-            );
-        } else {
+        // Always render the determinate bar. A single active job is auto-expanded, so the
+        // old `if !expanded` branch made the progress bar disappear exactly when users
+        // watch an operation. Relative width keeps the fill correct at any card width.
+        col = col.child(
+            div()
+                .relative()
+                .h(px(4.5))
+                .w_full()
+                .rounded(px(2.5))
+                .bg(rgba(0xFFFFFF24u32))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .h_full()
+                        .w(relative(frac.clamp(0.01, 1.0)))
+                        .rounded(px(2.5))
+                        .bg(bar_color),
+                ),
+        );
+        if expanded {
             col = col.child(Self::speed_graph(job));
             if !job.current_file.is_empty() {
                 col = col.child(

@@ -25,7 +25,7 @@ fn main() {
                 }
             }
         } else {
-            println!("cargo:warning=thirdparty/pdfium/pdfium.dll missing: PDF page rendering disabled");
+            println!("cargo:warning=thirdparty/pdfium/pdfium.dll missing: using pure-Rust pdf-render fallback");
         }
 
         embed_windows_app_icon();
