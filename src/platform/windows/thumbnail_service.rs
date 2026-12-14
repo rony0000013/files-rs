@@ -978,10 +978,10 @@ impl ThumbnailService {
         path: &FilesPath,
         size: ThumbnailSize,
     ) -> Option<std::path::PathBuf> {
-        let cache_dir = crate::app_state::icons_cache_dir();
+        let cache_dir = files_core::path_util::icons_cache_dir();
         let out_path = cache_dir.join(format!(
             "{}_poster_{}.png",
-            crate::app_state::disk_cache_key(path),
+            files_core::path_util::disk_cache_key(path),
             size.dimensions().0
         ));
         if out_path.exists() {

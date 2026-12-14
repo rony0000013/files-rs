@@ -2,7 +2,7 @@
 //! Provides tag persistence via SQLite with optional NTFS Alternate Data Streams.
 //! Uses File Reference Numbers (FRN) for robust tracking across renames/moves.
 
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};

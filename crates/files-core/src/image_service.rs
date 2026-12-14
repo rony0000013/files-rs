@@ -1,6 +1,6 @@
 //! Image processing service for lossless JPEG rotation.
 
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use anyhow::{anyhow, Result};
 use std::path::Path;
 

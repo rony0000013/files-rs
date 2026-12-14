@@ -17,44 +17,7 @@ use crate::platform::windows::media_player::MfPlayer;
 use crate::platform::windows::thumbnail_service::ThumbnailService;
 use crate::ui::components::clipboard_manager::ClipboardState;
 
-/// Directory for cached icon PNG files
-pub fn icons_cache_dir() -> std::path::PathBuf {
-    static ICON_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    ICON_DIR
-        .get_or_init(|| {
-            let dir = std::env::temp_dir().join("files-rs-icons");
-            let _ = std::fs::create_dir_all(&dir);
-            dir
-        })
-        .clone()
-}
-
-/// Disk cache filename for a path's extracted thumbnail/icon PNG.
-/// Keyed by a hash of the FULL path: sanitized bare filenames collide
-/// across folders (C:\a\doc.pdf vs D:\b\doc.pdf shared one PNG) and go
-/// stale silently. Old un-hashed files are simply orphaned, never read.
-pub fn disk_cache_key(path: &crate::core::path_util::FilesPath) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let s = path.to_string_lossy();
-    let stem: String = s
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or("item")
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '.' || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(48)
-        .collect();
-    let mut h = DefaultHasher::new();
-    s.hash(&mut h);
-    format!("{}_{:016x}", stem, h.finish())
-}
+pub use files_core::path_util::{disk_cache_key, icons_cache_dir};
 
 /// Disk cache filename for a path's extracted thumbnail/icon PNG incorporating
 /// file size + mtime so newer/modified files automatically invalidate stale caches.

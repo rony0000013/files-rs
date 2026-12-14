@@ -1,12 +1,12 @@
-pub mod date_formatter;
+pub use files_core::date_formatter;
 pub mod extended_metadata;
-pub mod git_service;
-pub mod icon_cache;
+pub use files_core::git_service;
+pub use files_core::icon_cache;
 pub mod metadata;
-pub mod name_index;
+pub use files_core::name_index;
 pub mod search;
-pub mod tag_service;
-pub mod thumbnail_cache;
+pub use files_core::domain_tag_service as tag_service;
+pub use files_core::thumbnail_cache;
 
 // Explicit re-exports
 pub use metadata::FileItem;

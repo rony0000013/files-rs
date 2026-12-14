@@ -1,7 +1,7 @@
 //! Conflict Resolution Service
 //! Handles file operation conflicts like name collisions and content mismatches.
 
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

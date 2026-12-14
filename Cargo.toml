@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/files-core"]
+resolver = "3"
+
 [package]
 name = "files-rs"
 version = "0.1.0"
@@ -13,6 +17,7 @@ telemetry = ["dep:sentry"]
 pdfium = ["dep:pdfium-render"]
 
 [dependencies]
+files-core = { path = "crates/files-core" }
 chrono = "0.4"
 tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
 serde = { version = "1.0", features = ["derive"] }

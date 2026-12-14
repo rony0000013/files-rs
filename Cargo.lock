@@ -1994,6 +1994,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0f5f895dac0865bc235f1364793899569a7db538137f1024dccea56bf41c78d"
 
 [[package]]
+name = "files-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 7.0.0",
+ "dunce",
+ "git2",
+ "image",
+ "lru",
+ "notify",
+ "nucleo",
+ "parking_lot",
+ "rayon",
+ "rexif",
+ "rusqlite",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "walkdir",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "files-rs"
 version = "0.1.0"
 dependencies = [
@@ -2005,6 +2032,7 @@ dependencies = [
  "chrono",
  "dirs 7.0.0",
  "dunce",
+ "files-core",
  "flate2",
  "fluent",
  "futures",

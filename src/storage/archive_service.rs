@@ -1202,7 +1202,7 @@ impl ArchiveService {
         items.sort_by(|a, b| {
             matches!(b.file_type, FileType::Directory)
                 .cmp(&matches!(a.file_type, FileType::Directory))
-                .then_with(|| crate::ui::views::helpers::natural_cmp(&a.name, &b.name))
+                .then_with(|| files_core::natural_sort::natural_cmp(&a.name, &b.name))
         });
         Ok(items)
     }

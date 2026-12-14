@@ -1,4 +1,4 @@
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

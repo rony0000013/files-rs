@@ -1,7 +1,7 @@
 //! Create Folder With Selection Service
 //! Creates a new folder and moves selected items into it
 
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use anyhow::{Context, Result};
 use std::path::Path;
 

@@ -1,4 +1,4 @@
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use anyhow::Result;
 use std::fs;
 

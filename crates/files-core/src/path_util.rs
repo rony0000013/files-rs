@@ -142,6 +142,45 @@ impl From<&str> for FilesPath {
     }
 }
 
+/// Directory for cached icon PNG files
+pub fn icons_cache_dir() -> PathBuf {
+    static ICON_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ICON_DIR
+        .get_or_init(|| {
+            let dir = std::env::temp_dir().join("files-rs-icons");
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        })
+        .clone()
+}
+
+/// Disk cache filename for a path's extracted thumbnail/icon PNG.
+/// Keyed by a hash of the FULL path: sanitized bare filenames collide
+/// across folders (C:\a\doc.pdf vs D:\b\doc.pdf shared one PNG) and go
+/// stale silently. Old un-hashed files are simply orphaned, never read.
+pub fn disk_cache_key(path: &FilesPath) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let s = path.to_string_lossy();
+    let stem: String = s
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("item")
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    format!("{}_{:016x}", stem, h.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

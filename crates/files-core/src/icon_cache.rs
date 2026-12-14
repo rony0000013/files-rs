@@ -2,7 +2,7 @@
 //! Provides shell icons with overlay indices for shortcut/sync/BitLocker status.
 //! Also detects NTFS file attributes (compressed/encrypted).
 
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

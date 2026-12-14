@@ -6,7 +6,7 @@
 //! - Collision-free disk cache keys (filename stem + 64-bit path hash)
 //! - Thread-safe with Arc<Mutex<>>
 
-use crate::core::path_util::FilesPath;
+use crate::path_util::FilesPath;
 use lru::LruCache;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

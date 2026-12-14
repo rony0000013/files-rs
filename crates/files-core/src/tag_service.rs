@@ -1,4 +1,4 @@
-use crate::core::database::Database;
+use crate::database::Database;
 use rusqlite::params;
 use std::collections::HashMap;
 use std::sync::Arc;

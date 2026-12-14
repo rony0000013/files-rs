@@ -228,10 +228,10 @@ pub fn extract_image_preview(path: &FilesPath, ext: &str) -> Result<ImagePreview
     let mut is_downscaled_preview = false;
 
     if needs_transcode_or_downscale {
-        let cache_dir = crate::app_state::icons_cache_dir();
+        let cache_dir = files_core::path_util::icons_cache_dir();
         let cached_png = cache_dir.join(format!(
             "{}_img_preview_1024.png",
-            crate::app_state::disk_cache_key(path)
+            files_core::path_util::disk_cache_key(path)
         ));
         if cached_png.exists() {
             display_path = cached_png;
@@ -296,10 +296,10 @@ pub fn extract_svg_preview(path: &FilesPath) -> Result<SvgPreviewInfo> {
     let vb_h = tree.size().height();
     let view_box = format!("{:.0} × {:.0}", vb_w, vb_h);
 
-    let cache_dir = crate::app_state::icons_cache_dir();
+    let cache_dir = files_core::path_util::icons_cache_dir();
     let cached_png = cache_dir.join(format!(
         "{}_svg_preview_512.png",
-        crate::app_state::disk_cache_key(path)
+        files_core::path_util::disk_cache_key(path)
     ));
 
     let rendered_png_path = if cached_png.exists() {
@@ -546,8 +546,8 @@ fn render_pdf_page_to_png(
     page_lines: &[String],
     embedded_img: Option<&image::DynamicImage>,
 ) -> (Option<PathBuf>, String) {
-    let cache_dir = crate::app_state::icons_cache_dir();
-    let cache_key = crate::app_state::disk_cache_key(path);
+    let cache_dir = files_core::path_util::icons_cache_dir();
+    let cache_key = files_core::path_util::disk_cache_key(path);
     let out_png = cache_dir.join(format!("{}_pdf_page_{}.png", cache_key, page_num));
     if out_png.exists() {
         return (Some(out_png), "Cached Page Raster".to_string());
@@ -840,10 +840,10 @@ pub fn extract_audio_metadata(path: &FilesPath, ext: &str) -> Result<MediaPrevie
                 // Extract embedded ID3 APIC album cover art if present!
                 if let Some(pic) = tag.pictures().next()
                     && !pic.data.is_empty() {
-                        let cache_dir = crate::app_state::icons_cache_dir();
+                        let cache_dir = files_core::path_util::icons_cache_dir();
                         let cover_path = cache_dir.join(format!(
                             "{}_album_art.png",
-                            crate::app_state::disk_cache_key(path)
+                            files_core::path_util::disk_cache_key(path)
                         ));
                         if cover_path.exists() {
                             info.poster_path = Some(cover_path);
@@ -1066,10 +1066,10 @@ fn parse_mp4_atoms(buf: &[u8], path: &FilesPath, info: &mut MediaPreviewInfo) {
                     || slice[j..].starts_with(b"\xFF\xD8\xFF")
                 {
                     if let Ok(img) = image::load_from_memory(&slice[j..]) {
-                        let cache_dir = crate::app_state::icons_cache_dir();
+                        let cache_dir = files_core::path_util::icons_cache_dir();
                         let out: PathBuf = cache_dir.join(format!(
                             "{}_mp4_covr.png",
-                            crate::app_state::disk_cache_key(path)
+                            files_core::path_util::disk_cache_key(path)
                         ));
                         if img.thumbnail(640, 360).save(&out).is_ok() {
                             info.poster_path = Some(out);
@@ -1195,8 +1195,8 @@ pub fn extract_video_frame_at_timestamp(
     duration_secs: f64,
     base_poster: Option<&Path>,
 ) -> Option<PathBuf> {
-    let cache_dir = crate::app_state::icons_cache_dir();
-    let cache_key = crate::app_state::disk_cache_key(path);
+    let cache_dir = files_core::path_util::icons_cache_dir();
+    let cache_key = files_core::path_util::disk_cache_key(path);
     let pct = if duration_secs > 0.1 {
         ((timestamp_secs / duration_secs).clamp(0.0, 1.0) * 20.0).round() as u32
     } else {
@@ -1269,8 +1269,8 @@ pub fn extract_office_visual_preview(
     let file = File::open(path.as_path())?;
     let mut archive = zip::ZipArchive::new(file)?;
     let ext_lower = ext.to_ascii_lowercase();
-    let cache_dir = crate::app_state::icons_cache_dir();
-    let cache_key = crate::app_state::disk_cache_key(path);
+    let cache_dir = files_core::path_util::icons_cache_dir();
+    let cache_key = files_core::path_util::disk_cache_key(path);
 
     // 1. Check for embedded package thumbnail (`docProps/thumbnail.jpeg`, `Thumbnails/thumbnail.png`)
     let mut package_thumb_path: Option<PathBuf> = None;
