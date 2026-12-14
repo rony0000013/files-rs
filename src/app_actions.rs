@@ -6945,6 +6945,147 @@ impl AppWindow {
         self.load_sidebar_tree_children(path, cx);
         cx.notify();
     }
+
+    /// Snapshot current tabs & dual-pane layout into a named workspace.
+    pub fn save_named_workspace(&mut self, name: String, cx: &mut Context<Self>) {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let nav = self.state.navigation.read(cx);
+        let tabs: Vec<crate::config::config::TabSession> = nav
+            .tabs
+            .tabs
+            .iter()
+            .map(|t| crate::config::config::TabSession {
+                path: t.path.to_string_lossy().into_owned(),
+                view_mode: t.view_mode,
+                zoom_level: t.zoom_level,
+                secondary_pane_path: t
+                    .secondary_pane_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+            })
+            .collect();
+        let active_tab_index = nav.tabs.active_tab_index;
+        let pane_layout = match nav.pane_layout {
+            crate::core::navigation_manager::PaneLayout::Horizontal
+            | crate::core::navigation_manager::PaneLayout::DualHorizontal => {
+                "horizontal".to_string()
+            }
+            crate::core::navigation_manager::PaneLayout::Vertical
+            | crate::core::navigation_manager::PaneLayout::DualVertical => "vertical".to_string(),
+            crate::core::navigation_manager::PaneLayout::Single => "single".to_string(),
+        };
+        let active_pane = match nav.active_pane {
+            crate::core::navigation_manager::PaneFocus::Secondary => "secondary".to_string(),
+            crate::core::navigation_manager::PaneFocus::Primary => "primary".to_string(),
+        };
+        let ws = crate::config::config::NamedWorkspace {
+            name: trimmed.clone(),
+            tabs,
+            active_tab_index,
+            pane_layout,
+            active_pane,
+        };
+        let settings_entity = self.state.settings.clone();
+        settings_entity.update(cx, |s, _| {
+            s.config
+                .session
+                .saved_workspaces
+                .retain(|w| !w.name.eq_ignore_ascii_case(&trimmed));
+            s.config.session.saved_workspaces.push(ws);
+        });
+        let _ = settings_entity.read(cx).config().save();
+        self.push_toast(
+            format!("Saved workspace '{}'", trimmed),
+            crate::ui::components::status_center::ToastSeverity::Success,
+            cx,
+        );
+    }
+
+    /// Restore a previously saved named workspace by name.
+    pub fn restore_named_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
+        let ws = self
+            .state
+            .settings
+            .read(cx)
+            .config
+            .session
+            .saved_workspaces
+            .iter()
+            .find(|w| w.name.eq_ignore_ascii_case(name))
+            .cloned();
+        let Some(ws) = ws else {
+            return;
+        };
+        if ws.tabs.is_empty() {
+            return;
+        }
+        let new_tabs: Vec<crate::core::navigation_manager::TabState> = ws
+            .tabs
+            .iter()
+            .map(|t| {
+                let path = FilesPath::new(&t.path);
+                let mut ts = crate::core::navigation_manager::TabState::new_with_zoom(
+                    path,
+                    t.view_mode,
+                    t.zoom_level,
+                );
+                ts.secondary_pane_path = t
+                    .secondary_pane_path
+                    .as_ref()
+                    .map(FilesPath::new);
+                ts
+            })
+            .collect();
+        let active_index = ws.active_tab_index.min(new_tabs.len() - 1);
+        let pane_layout = match ws.pane_layout.as_str() {
+            "horizontal" => crate::core::navigation_manager::PaneLayout::DualHorizontal,
+            "vertical" => crate::core::navigation_manager::PaneLayout::DualVertical,
+            _ => crate::core::navigation_manager::PaneLayout::Single,
+        };
+        let active_pane = match ws.active_pane.as_str() {
+            "secondary" => crate::core::navigation_manager::PaneFocus::Secondary,
+            _ => crate::core::navigation_manager::PaneFocus::Primary,
+        };
+
+        self.state.navigation.update(cx, |nav, _| {
+            nav.tabs.tabs = new_tabs;
+            nav.tabs.active_tab_index = active_index;
+            nav.tabs.closed_tabs.clear();
+            nav.pane_layout = pane_layout;
+            nav.active_pane = active_pane;
+        });
+        self.state.main_view.pane_type = match pane_layout {
+            crate::core::navigation_manager::PaneLayout::Single => {
+                crate::ui::views::main_view::PaneType::Single
+            }
+            _ => crate::ui::views::main_view::PaneType::Dual,
+        };
+        self.sync_active_tab_to_views(cx);
+        if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+            self.sync_secondary_pane_on_split(cx);
+        }
+        self.push_toast(
+            format!("Restored workspace '{}'", ws.name),
+            crate::ui::components::status_center::ToastSeverity::Info,
+            cx,
+        );
+    }
+
+    /// Delete a saved named workspace by name.
+    pub fn delete_named_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
+        let settings_entity = self.state.settings.clone();
+        settings_entity.update(cx, |s, _| {
+            s.config
+                .session
+                .saved_workspaces
+                .retain(|w| !w.name.eq_ignore_ascii_case(name));
+        });
+        let _ = settings_entity.read(cx).config().save();
+        cx.notify();
+    }
 }
 
 

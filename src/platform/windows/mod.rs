@@ -29,6 +29,7 @@ pub mod start_menu_pin_service;
 pub mod taskbar_service;
 pub mod thumbnail_service;
 pub mod toast_service;
+pub mod usn_journal;
 pub mod wallpaper_service;
 pub mod windows_interop;
 pub mod wmi_service;

@@ -937,6 +937,9 @@ pub struct SessionConfig {
     /// Recently accessed folder paths (Home > Recent).
     #[serde(default)]
     pub recent_paths: Vec<String>,
+    /// Named saved workspaces (tabs + dual-pane layout snapshots).
+    #[serde(default)]
+    pub saved_workspaces: Vec<NamedWorkspace>,
 }
 
 impl Default for SessionConfig {
@@ -952,6 +955,7 @@ impl Default for SessionConfig {
             open_tab_in_existing_instance: true,
             always_switch_to_new_tab: true,
             recent_paths: Vec::new(),
+            saved_workspaces: Vec::new(),
         }
     }
 }
@@ -973,6 +977,16 @@ pub struct TabSession {
     pub zoom_level: f32,
     #[serde(default)]
     pub secondary_pane_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NamedWorkspace {
+    pub name: String,
+    pub tabs: Vec<TabSession>,
+    pub active_tab_index: usize,
+    pub pane_layout: String,
+    pub active_pane: String,
 }
 
 impl Default for AppConfig {
@@ -1384,5 +1398,35 @@ mod folder_preferences_tests {
         assert_eq!(parsed.sidebar.unpinned_explorer_locations, vec![r"c:\users\demo\music"]);
         assert_eq!(parsed.experimental.render_backend, "dgpu");
         assert!(parsed.preferences.open_properties_in_separate_window);
+    }
+
+    #[test]
+    fn test_named_workspace_roundtrip_and_backward_compat() {
+        let legacy_json = r#"{"open_tabs":[],"active_tab_index":0}"#;
+        let legacy: SessionConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.saved_workspaces.is_empty());
+
+        let mut cfg = AppConfig::default();
+        cfg.session.saved_workspaces.push(NamedWorkspace {
+            name: "Dev".to_string(),
+            tabs: vec![TabSession {
+                path: r"X:\files-rs".to_string(),
+                view_mode: ViewMode::Details,
+                zoom_level: 1.0,
+                secondary_pane_path: Some(r"C:\Users".to_string()),
+            }],
+            active_tab_index: 0,
+            pane_layout: "horizontal".to_string(),
+            active_pane: "primary".to_string(),
+        });
+        let json = serde_json::to_string(&cfg).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.session.saved_workspaces.len(), 1);
+        assert_eq!(parsed.session.saved_workspaces[0].name, "Dev");
+        assert_eq!(parsed.session.saved_workspaces[0].tabs.len(), 1);
+        assert_eq!(
+            parsed.session.saved_workspaces[0].tabs[0].secondary_pane_path.as_deref(),
+            Some(r"C:\Users")
+        );
     }
 }
