@@ -872,6 +872,12 @@ pub struct ExperimentalConfig {
     /// Preferred GPU / render backend: "auto", "cpu", "igpu", "dgpu"
     #[serde(default = "default_render_backend")]
     pub render_backend: String,
+    /// Verify copied files with CRC32 read-back check
+    #[serde(default)]
+    pub verify_copied_files: bool,
+    /// Optional copy speed limit in MB/s (0 = unlimited)
+    #[serde(default)]
+    pub copy_speed_limit_mbps: u32,
 }
 
 impl Default for ExperimentalConfig {
@@ -888,6 +894,8 @@ impl Default for ExperimentalConfig {
             thumbnail_cache_size_limit: default_cache_limit(),
             show_flatten_options: false,
             render_backend: default_render_backend(),
+            verify_copied_files: false,
+            copy_speed_limit_mbps: 0,
         }
     }
 }

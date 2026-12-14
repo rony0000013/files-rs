@@ -3056,7 +3056,18 @@ impl AppWindow {
         self.stop_all_file_watchers();
         if WindowTabRegistry::open_window_count() == 0 {
             self.state.session_service.end_session();
-            cx.quit();
+            let keep_resident = self
+                .state
+                .settings
+                .read(cx)
+                .config
+                .experimental
+                .leave_app_running_in_background;
+            if keep_resident {
+                window.remove_window();
+            } else {
+                cx.quit();
+            }
         } else {
             window.remove_window();
         }

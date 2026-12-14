@@ -4,6 +4,7 @@ pub mod cloud_filter_service;
 pub mod default_file_manager_service;
 pub mod desktop_ini_service;
 pub mod drive_service;
+pub mod fast_list;
 pub mod format_drive_service;
 pub mod gpu_preference_service;
 pub mod install_service;

@@ -4,10 +4,11 @@
 
 use crate::core::progress::ProgressEngine;
 use anyhow::Context;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Process-wide tokio runtime for transfer I/O.
 ///
@@ -115,10 +116,37 @@ pub async fn run_delete_job_rt(
     run_delete_job_recorded_rt(engine, job, paths, use_trash).await.0
 }
 
-/// Chunk size for streaming copies (256 KiB keeps UI updates smooth).
+/// Chunk size for small/medium streaming copies (256 KiB).
 const CHUNK: usize = 256 * 1024;
+/// Chunk size for large files >= 4 MiB (1 MiB).
+const LARGE_CHUNK: usize = 1024 * 1024;
 /// Minimum interval between progress broadcasts (ms) — avoids render storms.
 const REPORT_MS: u128 = 150;
+
+static VERIFY_COPIED_FILES: AtomicBool = AtomicBool::new(false);
+static SPEED_LIMIT_BYTES_PER_SEC: AtomicU64 = AtomicU64::new(0);
+
+/// Configure global copy verification and optional bandwidth cap (`0` = unlimited).
+pub fn set_transfer_options(verify: bool, speed_limit_mbps: u32) {
+    VERIFY_COPIED_FILES.store(verify, Ordering::Relaxed);
+    SPEED_LIMIT_BYTES_PER_SEC.store((speed_limit_mbps as u64) * 1024 * 1024, Ordering::Relaxed);
+}
+
+fn bounded_copy_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(8)
+            .clamp(4, 12);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("files-copy-{i}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
 
 pub enum TransferOutcome {
     Done,
@@ -202,29 +230,12 @@ struct Reporter<'a> {
     done_bytes: u64,
     total_items: u64,
     done_items: u64,
+    #[allow(dead_code)]
     last_report: Instant,
     file: String,
 }
 
 impl<'a> Reporter<'a> {
-    async fn tick(&mut self, bytes: u64) {
-        self.done_bytes += bytes;
-        let now = Instant::now();
-        if now.duration_since(self.last_report).as_millis() >= REPORT_MS {
-            self.last_report = now;
-            self.engine
-                .report_with_items(
-                    self.job,
-                    self.done_bytes,
-                    self.total_bytes,
-                    self.done_items,
-                    self.total_items,
-                    &self.file,
-                )
-                .await;
-        }
-    }
-
     async fn file_done(&mut self) {
         self.done_items = (self.done_items + 1).min(self.total_items.max(1));
         self.last_report = Instant::now();
@@ -297,47 +308,101 @@ fn is_cross_device_error(e: &std::io::Error) -> bool {
     false
 }
 
-/// Stream-copy one file with progress, pause/resume, cancellation, and cleanup on failure.
-async fn copy_file(
+fn wait_if_paused_sync(pflag: &AtomicBool, cflag: &AtomicBool) -> bool {
+    while pflag.load(Ordering::SeqCst) {
+        if cflag.load(Ordering::SeqCst) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cflag.load(Ordering::SeqCst)
+}
+
+/// Stream-copy one file synchronously with optional CRC32 verification and speed cap.
+fn copy_file_sync(
     src: &Path,
     dst: &Path,
-    engine: &ProgressEngine,
-    job: uuid::Uuid,
-    rep: &mut Reporter<'_>,
-    buf: &mut [u8],
+    pflag: &AtomicBool,
+    cflag: &AtomicBool,
+    done_bytes: &AtomicU64,
+    verify: bool,
+    speed_limit_bps: u64,
 ) -> anyhow::Result<()> {
     if let Some(parent) = dst.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
+        std::fs::create_dir_all(parent)
             .with_context(|| format!("create dir {}", parent.display()))?;
     }
-    let mut rd = tokio::fs::File::open(src)
-        .await
-        .with_context(|| format!("open {}", src.display()))?;
-    let mut wr = tokio::fs::File::create(dst)
-        .await
-        .with_context(|| format!("create {}", dst.display()))?;
-    let res: anyhow::Result<()> = async {
+    let src_len = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    let chunk_size = if src_len >= 4 * 1024 * 1024 {
+        LARGE_CHUNK
+    } else {
+        CHUNK
+    };
+    let mut rd = std::fs::File::open(src).with_context(|| format!("open {}", src.display()))?;
+    let mut wr =
+        std::fs::File::create(dst).with_context(|| format!("create {}", dst.display()))?;
+    let mut buf = vec![0u8; chunk_size];
+    let mut src_crc = if verify { Some(flate2::Crc::new()) } else { None };
+    let start = Instant::now();
+    let mut file_written: u64 = 0;
+
+    let res: anyhow::Result<()> = (|| {
         loop {
-            if wait_if_paused(engine, job).await {
+            if wait_if_paused_sync(pflag, cflag) {
                 anyhow::bail!("cancelled");
             }
-            let n = rd.read(buf).await?;
+            let n = rd.read(&mut buf)?;
             if n == 0 {
                 break;
             }
-            wr.write_all(&buf[..n]).await?;
-            rep.tick(n as u64).await;
+            if let Some(ref mut crc) = src_crc {
+                crc.update(&buf[..n]);
+            }
+            wr.write_all(&buf[..n])?;
+            file_written += n as u64;
+            done_bytes.fetch_add(n as u64, Ordering::Relaxed);
+
+            if speed_limit_bps > 0 {
+                let expected = Duration::from_secs_f64(file_written as f64 / speed_limit_bps as f64);
+                let elapsed = start.elapsed();
+                if expected > elapsed {
+                    std::thread::sleep(expected - elapsed);
+                }
+            }
         }
-        wr.flush().await?;
+        wr.flush()?;
         Ok(())
-    }
-    .await;
+    })();
+
     drop(wr);
     if res.is_err() {
-        let _ = tokio::fs::remove_file(dst).await;
+        let _ = std::fs::remove_file(dst);
+        return res;
     }
-    res
+
+    if let Some(crc) = src_crc {
+        let expected_sum = crc.sum();
+        let mut verify_rd = std::fs::File::open(dst)
+            .with_context(|| format!("verify open {}", dst.display()))?;
+        let mut verify_crc = flate2::Crc::new();
+        loop {
+            if wait_if_paused_sync(pflag, cflag) {
+                let _ = std::fs::remove_file(dst);
+                anyhow::bail!("cancelled");
+            }
+            let n = verify_rd.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            verify_crc.update(&buf[..n]);
+        }
+        if verify_crc.sum() != expected_sum {
+            let _ = std::fs::remove_file(dst);
+            anyhow::bail!("CRC32 verification mismatch for {}", dst.display());
+        }
+    }
+
+    Ok(())
 }
 
 fn replicate_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -356,21 +421,31 @@ fn replicate_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Iterative deep copy (explicit stack — no recursion, no boxing).
-async fn copy_tree_stack(
+/// Adaptive directory/file copy: parallel Rayon pool on SSDs (`>= 4` files), sequential on HDDs.
+async fn copy_tree_adaptive(
     roots: Vec<(PathBuf, PathBuf)>,
     engine: &ProgressEngine,
     job: uuid::Uuid,
     rep: &mut Reporter<'_>,
     errors: &mut Vec<String>,
 ) {
+    let is_hdd = roots.iter().any(|(s, d)| {
+        crate::platform::windows::drive_service::is_rotational_drive(s)
+            || crate::platform::windows::drive_service::is_rotational_drive(d)
+    });
+    let verify = VERIFY_COPIED_FILES.load(Ordering::Relaxed);
+    let speed_limit_bps = SPEED_LIMIT_BYTES_PER_SEC.load(Ordering::Relaxed);
+
+    let mut dirs_to_create: Vec<PathBuf> = Vec::new();
+    let mut file_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut symlink_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut stack = roots;
-    let mut buf = vec![0u8; CHUNK];
+
     while let Some((src, dst)) = stack.pop() {
         if wait_if_paused(engine, job).await {
             return;
         }
-        let md = match tokio::fs::symlink_metadata(&src).await {
+        let md = match std::fs::symlink_metadata(&src) {
             Ok(md) => md,
             Err(e) => {
                 errors.push(format!("stat {}: {}", src.display(), e));
@@ -378,16 +453,7 @@ async fn copy_tree_stack(
             }
         };
         if md.file_type().is_symlink() {
-            let dst = unique_dest(dst);
-            if let Some(parent) = dst.parent()
-                && let Err(e) = tokio::fs::create_dir_all(parent).await {
-                    errors.push(format!("create dir {}: {}", parent.display(), e));
-                    continue;
-                }
-            if let Err(e) = replicate_symlink(&src, &dst) {
-                errors.push(format!("symlink {}: {}", src.display(), e));
-            }
-            rep.file_done().await;
+            symlink_pairs.push((src, unique_dest(dst)));
             continue;
         }
         if md.is_dir() {
@@ -398,30 +464,128 @@ async fn copy_tree_stack(
                 ));
                 continue;
             }
-            if let Err(e) = tokio::fs::create_dir_all(&dst).await {
-                errors.push(format!("create dir {}: {}", dst.display(), e));
-                continue;
-            }
-            let Ok(mut rd) = tokio::fs::read_dir(&src).await else {
+            dirs_to_create.push(dst.clone());
+            let Ok(rd) = std::fs::read_dir(&src) else {
                 errors.push(format!("cannot list {}", src.display()));
                 continue;
             };
-            while let Ok(Some(e)) = rd.next_entry().await {
+            for e in rd.flatten() {
                 stack.push((e.path(), dst.join(e.file_name())));
             }
         } else if md.is_file() {
-            rep.file = src
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let dst = unique_dest(dst);
-            match copy_file(&src, &dst, engine, job, rep, &mut buf).await {
-                Ok(_) => {}
-                Err(e) if e.to_string() == "cancelled" => return,
-                Err(e) => errors.push(format!("{}: {:#}", src.display(), e)),
-            }
-            rep.file_done().await;
+            file_pairs.push((src, unique_dest(dst)));
         }
+    }
+
+    for dir in &dirs_to_create {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            errors.push(format!("create dir {}: {}", dir.display(), e));
+        }
+    }
+
+    for (src, dst) in symlink_pairs {
+        if let Some(parent) = dst.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            errors.push(format!("create dir {}: {}", parent.display(), e));
+            continue;
+        }
+        if let Err(e) = replicate_symlink(&src, &dst) {
+            errors.push(format!("symlink {}: {}", src.display(), e));
+        }
+        rep.file_done().await;
+    }
+
+    if file_pairs.is_empty() {
+        return;
+    }
+
+    let done_bytes = Arc::new(AtomicU64::new(rep.done_bytes));
+    let done_items = Arc::new(AtomicU64::new(rep.done_items));
+    let current_file = Arc::new(Mutex::new(rep.file.clone()));
+    let finished = Arc::new(AtomicBool::new(false));
+    let worker_errors = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let cflag = engine.cancel_flag(job);
+    let pflag = engine.pause_flag(job);
+
+    let done_bytes_w = done_bytes.clone();
+    let done_items_w = done_items.clone();
+    let current_file_w = current_file.clone();
+    let finished_w = finished.clone();
+    let worker_errors_w = worker_errors.clone();
+
+    let use_parallel = !is_hdd && speed_limit_bps == 0 && file_pairs.len() >= 4;
+
+    // Build a lightweight ProgressEngine handle via raw pointer/clone? No: pass Arc?
+    // Reporter borrows `&ProgressEngine`, so we check pause/cancel atomics directly in worker!
+    let cflag_w = cflag.clone();
+    let pflag_w = pflag.clone();
+
+    let handle = tokio::task::spawn_blocking(move || {
+        let run_one = |(src, dst): &(PathBuf, PathBuf)| {
+            while pflag_w.load(Ordering::SeqCst) {
+                if cflag_w.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if cflag_w.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Ok(mut f) = current_file_w.lock() {
+                *f = src
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+            }
+            let copy_res = copy_file_sync(
+                src,
+                dst,
+                &pflag_w,
+                &cflag_w,
+                &done_bytes_w,
+                verify,
+                speed_limit_bps,
+            );
+
+            if let Err(e) = copy_res
+                && e.to_string() != "cancelled"
+                && let Ok(mut errs) = worker_errors_w.lock()
+            {
+                errs.push(format!("{}: {:#}", src.display(), e));
+            }
+            done_items_w.fetch_add(1, Ordering::Relaxed);
+        };
+
+        if use_parallel {
+            use rayon::prelude::*;
+            let run_all = || file_pairs.par_iter().for_each(run_one);
+            match bounded_copy_pool() {
+                Some(pool) => pool.install(run_all),
+                None => run_all(),
+            }
+        } else {
+            file_pairs.iter().for_each(run_one);
+        }
+        finished_w.store(true, Ordering::SeqCst);
+    });
+
+    while !finished.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(REPORT_MS as u64)).await;
+        let db = done_bytes.load(Ordering::Relaxed);
+        let di = done_items.load(Ordering::Relaxed).min(rep.total_items.max(1));
+        let f = current_file.lock().map(|g| g.clone()).unwrap_or_default();
+        engine
+            .report_with_items(job, db, rep.total_bytes, di, rep.total_items, &f)
+            .await;
+    }
+    let _ = handle.await;
+
+    rep.done_bytes = done_bytes.load(Ordering::Relaxed);
+    rep.done_items = done_items.load(Ordering::Relaxed).min(rep.total_items.max(1));
+    if let Ok(mut errs) = worker_errors.lock() {
+        errors.append(&mut *errs);
     }
 }
 
@@ -460,29 +624,31 @@ pub async fn run_copy_job_recorded(
     };
     let mut errors = Vec::new();
     let mut copied = Vec::new();
+    let mut reserved_dsts: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut roots: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(sources.len());
     for src in &sources {
-        if wait_if_paused(engine, job).await {
-            return (TransferOutcome::Cancelled, copied);
-        }
         let name = src
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "item".to_string());
-        let dst = unique_dest(dest_dir.join(&name));
-        let err_before = errors.len();
-        copy_tree_stack(
-            vec![(src.clone(), dst.clone())],
-            engine,
-            job,
-            &mut rep,
-            &mut errors,
-        )
-        .await;
-        if cancelled(engine, job) {
-            return (TransferOutcome::Cancelled, copied);
+        let mut dst = unique_dest(dest_dir.join(&name));
+        while reserved_dsts.contains(&dst) {
+            let next = dst
+                .file_name()
+                .map(|n| format!("copy_{}", n.to_string_lossy()))
+                .unwrap_or_else(|| "copy_item".to_string());
+            dst = unique_dest(dest_dir.join(next));
         }
-        if errors.len() == err_before && dst.symlink_metadata().is_ok() {
-            copied.push((src.clone(), dst));
+        reserved_dsts.insert(dst.clone());
+        roots.push((src.clone(), dst));
+    }
+    copy_tree_adaptive(roots.clone(), engine, job, &mut rep, &mut errors).await;
+    if cancelled(engine, job) {
+        return (TransferOutcome::Cancelled, copied);
+    }
+    for (src, dst) in roots {
+        if dst.symlink_metadata().is_ok() {
+            copied.push((src, dst));
         }
     }
     if errors.is_empty() {
@@ -581,7 +747,7 @@ pub async fn run_move_job_recorded(
             Err(e) if is_cross_device_error(&e) => {
                 let dst = unique_dest(dest_dir.join(&name));
                 let err_before = errors.len();
-                copy_tree_stack(
+                copy_tree_adaptive(
                     vec![(src.clone(), dst.clone())],
                     engine,
                     job,
@@ -673,21 +839,46 @@ pub async fn run_delete_job_recorded(
     let mut done = 0u64;
     let mut errors = Vec::new();
     let mut trashed = Vec::new();
-    for p in &paths {
-        if wait_if_paused(engine, job).await {
-            return (TransferOutcome::Cancelled, trashed);
+
+    if use_trash {
+        for chunk in paths.chunks(256) {
+            if wait_if_paused(engine, job).await {
+                return (TransferOutcome::Cancelled, trashed);
+            }
+            let first_name = chunk
+                .first()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            engine
+                .report_with_items(job, done, total, done, total, &first_name)
+                .await;
+            let chunk_vec = chunk.to_vec();
+            let (mut ok_paths, mut err_msgs) = tokio::task::spawn_blocking(move || {
+                crate::platform::windows::recycle_bin_service::fast_recycle_batch(&chunk_vec)
+            })
+            .await
+            .unwrap_or_else(|e| (Vec::new(), vec![format!("recycle task failed: {e}")]));
+            trashed.append(&mut ok_paths);
+            errors.append(&mut err_msgs);
+            done = (done + chunk.len() as u64).min(total);
+            engine
+                .report_with_items(job, done, total, done, total, &first_name)
+                .await;
         }
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        engine
-            .report_with_items(job, done, total, done, total, &name)
-            .await;
-        let r = if use_trash {
-            trash::delete(p).map_err(|e| anyhow::anyhow!("{e}"))
-        } else {
-            match std::fs::symlink_metadata(p) {
+    } else {
+        for p in &paths {
+            if wait_if_paused(engine, job).await {
+                return (TransferOutcome::Cancelled, trashed);
+            }
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            engine
+                .report_with_items(job, done, total, done, total, &name)
+                .await;
+            let r = match std::fs::symlink_metadata(p) {
                 Ok(md) if md.file_type().is_symlink() => {
                     #[cfg(windows)]
                     {
@@ -705,17 +896,15 @@ pub async fn run_delete_job_recorded(
                 Ok(md) if md.is_dir() => std::fs::remove_dir_all(p).map_err(anyhow::Error::from),
                 Ok(_) => std::fs::remove_file(p).map_err(anyhow::Error::from),
                 Err(e) => Err(anyhow::Error::from(e)),
+            };
+            if let Err(e) = r {
+                errors.push(format!("{}: {:#}", p.display(), e));
             }
-        };
-        match r {
-            Ok(()) if use_trash => trashed.push(p.clone()),
-            Ok(()) => {}
-            Err(e) => errors.push(format!("{}: {:#}", p.display(), e)),
+            done += 1;
+            engine
+                .report_with_items(job, done, total, done, total, &name)
+                .await;
         }
-        done += 1;
-        engine
-            .report_with_items(job, done, total, done, total, &name)
-            .await;
     }
     let outcome = if errors.is_empty() {
         TransferOutcome::Done
@@ -774,5 +963,38 @@ mod tests {
             run_delete_job_recorded(&engine, job, vec![missing], false).await
         });
         assert!(matches!(outcome, TransferOutcome::Failed(_)));
+    }
+
+    #[test]
+    fn test_copy_job_parallel_ssd_and_crc_verification() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let mut sources = Vec::new();
+        for i in 0..16 {
+            let p = src_dir.path().join(format!("file_{i:02}.txt"));
+            std::fs::write(&p, format!("payload-{i}-data")).unwrap();
+            sources.push(p);
+        }
+
+        set_transfer_options(true, 0);
+        let engine = std::sync::Arc::new(ProgressEngine::new());
+        let rt = io_handle();
+        let (outcome, copied) = rt.block_on(async {
+            let job = engine
+                .start_job("Copy".to_string(), crate::core::progress::OpKind::Copy)
+                .await;
+            run_copy_job_recorded(&engine, job, sources, dst_dir.path().to_path_buf()).await
+        });
+        set_transfer_options(false, 0);
+
+        assert!(matches!(outcome, TransferOutcome::Done));
+        assert_eq!(copied.len(), 16);
+        for i in 0..16 {
+            let dst_p = dst_dir.path().join(format!("file_{i:02}.txt"));
+            assert_eq!(
+                std::fs::read_to_string(dst_p).unwrap(),
+                format!("payload-{i}-data")
+            );
+        }
     }
 }

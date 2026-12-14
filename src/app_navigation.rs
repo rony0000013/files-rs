@@ -643,7 +643,78 @@ impl AppWindow {
                             let mut items = Vec::new();
                             let mut needs_phase2: Vec<(usize, FilesPath)> = Vec::new();
                             let mut read_err = None;
-                            match std::fs::read_dir(p.as_path()) {
+                            let mut used_fast_list = false;
+                            #[cfg(windows)]
+                            {
+                                match crate::platform::windows::fast_list::fast_list_directory(
+                                    p.as_path(),
+                                    &token_p1,
+                                ) {
+                                    Ok(fast_entries) => {
+                                        used_fast_list = true;
+                                        items.reserve(fast_entries.len());
+                                        for fe in fast_entries {
+                                            if token_p1.is_cancelled() {
+                                                break;
+                                            }
+                                            let idx = items.len();
+                                            let path = FilesPath::new(p.as_path().join(&fe.name));
+                                            let is_hidden = fe.name.starts_with('.')
+                                                || (fe.attributes
+                                                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0)
+                                                    != 0;
+                                            let is_system = (fe.attributes
+                                                & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
+                                                != 0;
+                                            let size = if matches!(fe.file_type, FileType::Directory) {
+                                                crate::storage::folder_size::peek_cached_size(
+                                                    path.as_path(),
+                                                )
+                                                .unwrap_or(0)
+                                            } else {
+                                                fe.size
+                                            };
+                                            if matches!(fe.file_type, FileType::Symlink) {
+                                                needs_phase2.push((idx, path.clone()));
+                                            }
+                                            let cloud_status = crate::platform::windows::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
+                                                fe.attributes,
+                                                path.as_path(),
+                                                is_cloud_root_p1,
+                                            );
+                                            items.push(crate::domain::metadata::FileItem {
+                                                name: fe.name,
+                                                path,
+                                                file_type: fe.file_type,
+                                                size,
+                                                is_hidden,
+                                                is_system,
+                                                modified: fe.modified,
+                                                created: fe.created,
+                                                tags: Vec::new(),
+                                                cloud_status,
+                                            });
+                                        }
+                                    }
+                                    Err(e)
+                                        if matches!(
+                                            e.kind(),
+                                            std::io::ErrorKind::NotFound
+                                                | std::io::ErrorKind::PermissionDenied
+                                        ) =>
+                                    {
+                                        used_fast_list = true;
+                                        read_err = Some(format!(
+                                            "Could not read {}: {}",
+                                            p.as_path().display(),
+                                            e
+                                        ));
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            if !used_fast_list {
+                                match std::fs::read_dir(p.as_path()) {
                                 Ok(rd) => {
                                     for entry in rd.filter_map(|e| e.ok()) {
                                         if token_p1.is_cancelled() {
@@ -744,6 +815,7 @@ impl AppWindow {
                                         e
                                     ));
                                 }
+                            }
                             }
                             let ini = crate::storage::desktop_ini::DesktopIni::load(p.as_path());
                             let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();

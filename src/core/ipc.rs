@@ -74,3 +74,157 @@ impl Drop for SingleInstance {
         }
     }
 }
+
+#[cfg(windows)]
+const PIPE_NAME: &str = r"\\.\pipe\FilesRust_IPC_v1";
+
+/// Parse an IPC command line (`OPEN:<path>` or `OPEN:`).
+pub fn parse_ipc_command(raw: &str) -> Option<Option<std::path::PathBuf>> {
+    let line = raw.lines().next()?.trim();
+    let rest = line.strip_prefix("OPEN:")?;
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(std::path::PathBuf::from(trimmed)))
+    }
+}
+
+/// Try to forward a launch request to an already-running background instance via Named Pipe.
+/// Returns `true` if the message was delivered and this process can exit immediately.
+pub fn try_forward_to_running_instance(open_path: Option<&std::path::Path>) -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Foundation::GENERIC_WRITE;
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_NONE, OPEN_EXISTING, WriteFile,
+        };
+
+        let pipe_wide: Vec<u16> = OsStr::new(PIPE_NAME)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(pipe_wide.as_ptr()),
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                Default::default(),
+                None,
+            )
+        };
+        let Ok(handle) = handle else {
+            return false;
+        };
+        let payload = match open_path {
+            Some(p) => format!("OPEN:{}\n", p.to_string_lossy()),
+            None => "OPEN:\n".to_string(),
+        };
+        let mut written = 0u32;
+        let ok = unsafe { WriteFile(handle, Some(payload.as_bytes()), Some(&mut written), None) };
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        ok.is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = open_path;
+        false
+    }
+}
+
+/// Start a background Named Pipe server listening for forwarded launch requests.
+pub fn start_ipc_server() -> std::sync::mpsc::Receiver<Option<std::path::PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    #[cfg(windows)]
+    {
+        let _ = std::thread::Builder::new()
+            .name("files-ipc-server".to_string())
+            .spawn(move || {
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+                use windows::Win32::Storage::FileSystem::{PIPE_ACCESS_INBOUND, ReadFile};
+                use windows::Win32::System::Pipes::{
+                    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+                    PIPE_TYPE_BYTE, PIPE_WAIT,
+                };
+
+                let pipe_wide: Vec<u16> = OsStr::new(PIPE_NAME)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+
+                loop {
+                    let pipe = unsafe {
+                        CreateNamedPipeW(
+                            PCWSTR(pipe_wide.as_ptr()),
+                            PIPE_ACCESS_INBOUND,
+                            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                            4,
+                            4096,
+                            4096,
+                            0,
+                            None,
+                        )
+                    };
+                    if pipe == INVALID_HANDLE_VALUE {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        continue;
+                    }
+                    let connected = unsafe { ConnectNamedPipe(pipe, None) }.is_ok()
+                        || unsafe { windows::Win32::Foundation::GetLastError() }
+                            == windows::Win32::Foundation::ERROR_PIPE_CONNECTED;
+                    if connected {
+                        let mut buf = [0u8; 4096];
+                        let mut read = 0u32;
+                        if unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut read), None) }.is_ok()
+                            && read > 0
+                        {
+                            let msg = String::from_utf8_lossy(&buf[..read as usize]);
+                            if let Some(path_opt) = parse_ipc_command(&msg)
+                                && tx.send(path_opt).is_err()
+                            {
+                                unsafe {
+                                    let _ = DisconnectNamedPipe(pipe);
+                                    let _ = CloseHandle(pipe);
+                                }
+                                break;
+                            }
+                        }
+                        unsafe {
+                            let _ = DisconnectNamedPipe(pipe);
+                        }
+                    }
+                    unsafe {
+                        let _ = CloseHandle(pipe);
+                    }
+                }
+            });
+    }
+    #[cfg(not(windows))]
+    {
+        drop(tx);
+    }
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_ipc_command() {
+        assert_eq!(
+            parse_ipc_command("OPEN:C:\\Users\n"),
+            Some(Some(std::path::PathBuf::from("C:\\Users")))
+        );
+        assert_eq!(parse_ipc_command("OPEN:\n"), Some(None));
+        assert_eq!(parse_ipc_command("UNKNOWN:foo"), None);
+    }
+}

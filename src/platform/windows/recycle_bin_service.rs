@@ -687,6 +687,205 @@ impl Default for RecycleBinWatcher {
     }
 }
 
+/// Build a Windows Vista+ `$I` v2 metadata header for `$Recycle.Bin`.
+pub fn build_dollar_i_v2_bytes(original_path: &Path, size: u64, filetime: u64) -> Vec<u8> {
+    let orig_str = original_path.to_string_lossy();
+    let utf16_units: Vec<u16> = orig_str.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = Vec::with_capacity(28 + utf16_units.len() * 2);
+    buf.extend_from_slice(&2u64.to_le_bytes());
+    buf.extend_from_slice(&size.to_le_bytes());
+    buf.extend_from_slice(&filetime.to_le_bytes());
+    buf.extend_from_slice(&(utf16_units.len() as u32).to_le_bytes());
+    for u in utf16_units {
+        buf.extend_from_slice(&u.to_le_bytes());
+    }
+    buf
+}
+
+#[cfg(windows)]
+fn current_user_sid_string() -> Option<String> {
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::PWSTR;
+
+    static SID_CACHE: OnceLock<Option<String>> = OnceLock::new();
+    SID_CACHE
+        .get_or_init(|| unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return None;
+            }
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+            if needed == 0 {
+                let _ = CloseHandle(token);
+                return None;
+            }
+            let mut buf = vec![0u8; needed as usize];
+            let ok = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+                needed,
+                &mut needed,
+            );
+            let _ = CloseHandle(token);
+            if ok.is_err() {
+                return None;
+            }
+            let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut sid_pwstr = PWSTR::null();
+            if ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr).is_err() {
+                return None;
+            }
+            let sid_str = sid_pwstr.to_string().ok();
+            let _ = LocalFree(Some(HLOCAL(sid_pwstr.0 as *mut core::ffi::c_void)));
+            sid_str
+        })
+        .clone()
+}
+
+#[cfg(windows)]
+fn current_windows_filetime() -> u64 {
+    const EPOCH_DIFF_TICKS: u64 = 116_444_736_000_000_000;
+    let unix_100ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_nanos() / 100) as u64)
+        .unwrap_or(0);
+    EPOCH_DIFF_TICKS + unix_100ns
+}
+
+#[cfg(windows)]
+fn random_6char_tag(seed: u64) -> String {
+    const ALPHANUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+    let mut out = String::with_capacity(6);
+    for _ in 0..6 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let idx = ((x >> 33) as usize) % ALPHANUM.len();
+        out.push(ALPHANUM[idx] as char);
+    }
+    out
+}
+
+/// Fast bulk recycle: attempts same-volume `$Recycle.Bin\<SID>` atomic move + `$I` v2 metadata
+/// write, falling back to batched `trash::delete_all` for anything that cannot be moved directly.
+/// Returns `(trashed_paths, error_messages)`.
+pub fn fast_recycle_batch(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TAG_SEQ: AtomicU64 = AtomicU64::new(1);
+
+        let mut trashed = Vec::new();
+        let mut errors = Vec::new();
+        let mut fallback = Vec::new();
+        let sid = current_user_sid_string();
+        let now_ft = current_windows_filetime();
+
+        for p in paths {
+            let Ok(md) = std::fs::symlink_metadata(p) else {
+                fallback.push(p.clone());
+                continue;
+            };
+            let abs = if p.is_absolute() {
+                dunce::simplified(p).to_path_buf()
+            } else {
+                dunce::canonicalize(p).unwrap_or_else(|_| p.clone())
+            };
+            let s = abs.to_string_lossy();
+            let bytes = s.as_bytes();
+            let can_local_drive = bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes[2] == b'\\' || bytes[2] == b'/');
+
+            let Some(ref sid_str) = sid else {
+                fallback.push(p.clone());
+                continue;
+            };
+            if !can_local_drive {
+                fallback.push(p.clone());
+                continue;
+            }
+            let drive = (bytes[0] as char).to_ascii_uppercase();
+            let sid_dir = PathBuf::from(format!("{drive}:\\$Recycle.Bin\\{sid_str}"));
+            if !sid_dir.is_dir() {
+                fallback.push(p.clone());
+                continue;
+            }
+
+            let ext_suffix = if md.is_dir() {
+                String::new()
+            } else {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .filter(|e| !e.is_empty())
+                    .map(|e| format!(".{e}"))
+                    .unwrap_or_default()
+            };
+
+            let mut placed = false;
+            for _ in 0..8 {
+                let seq = TAG_SEQ.fetch_add(1, Ordering::Relaxed);
+                let tag = random_6char_tag(now_ft ^ seq);
+                let r_path = sid_dir.join(format!("$R{tag}{ext_suffix}"));
+                let i_path = sid_dir.join(format!("$I{tag}{ext_suffix}"));
+                if r_path.exists() || i_path.exists() {
+                    continue;
+                }
+                if std::fs::rename(p, &r_path).is_ok() {
+                    let size = if md.is_dir() { 0 } else { md.len() };
+                    let i_bytes = build_dollar_i_v2_bytes(&abs, size, now_ft);
+                    if std::fs::write(&i_path, i_bytes).is_ok() {
+                        trashed.push(p.clone());
+                        placed = true;
+                    } else {
+                        let _ = std::fs::rename(&r_path, p);
+                    }
+                }
+                break;
+            }
+            if !placed {
+                fallback.push(p.clone());
+            }
+        }
+
+        if !fallback.is_empty() {
+            if trash::delete_all(&fallback).is_ok() {
+                trashed.extend(fallback);
+            } else {
+                for p in fallback {
+                    match trash::delete(&p) {
+                        Ok(()) => trashed.push(p),
+                        Err(e) => errors.push(format!("{}: {e}", p.display())),
+                    }
+                }
+            }
+        }
+        (trashed, errors)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut trashed = Vec::new();
+        let mut errors = Vec::new();
+        if trash::delete_all(paths).is_ok() {
+            trashed.extend(paths.iter().cloned());
+        } else {
+            for p in paths {
+                match trash::delete(p) {
+                    Ok(()) => trashed.push(p.clone()),
+                    Err(e) => errors.push(format!("{}: {e}", p.display())),
+                }
+            }
+        }
+        (trashed, errors)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,5 +995,26 @@ mod tests {
         assert_eq!(item.name, "file.txt");
         assert_eq!(item.size, 1024);
         assert!(!item.is_dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_build_dollar_i_v2_bytes_roundtrips_with_parser() {
+        let dir = tempfile::tempdir().unwrap();
+        let i_name = "$ITEST01.txt";
+        let r_name = "$RTEST01.txt";
+        let i_path = dir.path().join(i_name);
+        let r_path = dir.path().join(r_name);
+        std::fs::write(&r_path, b"data").unwrap();
+
+        let orig = Path::new("C:\\Users\\Test\\sample.txt");
+        let bytes = build_dollar_i_v2_bytes(orig, 1234, 133_500_000_000_000_000);
+        std::fs::write(&i_path, bytes).unwrap();
+
+        let parsed = RecycleBinService::parse_dollar_i_file(&i_path, dir.path(), i_name)
+            .expect("generated $I v2 entry should parse");
+        assert_eq!(parsed.original_path, "C:\\Users\\Test\\sample.txt");
+        assert_eq!(parsed.size, 1234);
+        assert!(!parsed.is_dir);
     }
 }

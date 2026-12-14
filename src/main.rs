@@ -49,19 +49,35 @@ fn main() {
             .clone()
             .filter(|p| p.is_dir())
             .or_else(dirs::download_dir)
-            .unwrap_or(default_root)
+            .unwrap_or_else(|| default_root.clone())
     } else if let Some(ref pos) = positional_path
         && pos.is_dir()
     {
         pos.clone()
     } else {
-        default_root
+        default_root.clone()
     };
+
+    let config_early = AppConfig::load();
+    files_rs::core::transfer::set_transfer_options(
+        config_early.experimental.verify_copied_files,
+        config_early.experimental.copy_speed_limit_mbps,
+    );
+    let keep_in_bg = config_early.experimental.leave_app_running_in_background;
+    if !is_picker_mode
+        && keep_in_bg
+        && std::env::var_os("FILES_RS_MULTI_INSTANCE").is_none()
+        && files_rs::core::ipc::try_forward_to_running_instance(positional_path.as_deref())
+    {
+        tracing::info!("Forwarded launch to running background instance");
+        return;
+    }
 
     let picker_config_app = picker_config;
     let picker_result_app = picker_result.clone();
+    let default_root_for_ipc = default_root.clone();
     gpui_platform::application().run(move |cx| {
-        let config = AppConfig::load();
+        let config = config_early;
         files_rs::ui::constants::ThemePalette::apply_from_appearance(&config.appearance);
         files_rs::ui::views::helpers::set_date_format_mode(&config.preferences.date_format);
         files_rs::ui::components::status_bar::set_size_unit_mode(&config.preferences.size_unit_format);
@@ -93,8 +109,8 @@ fn main() {
         let mut state = AppState::new(
             FilesPath::new(&root),
             file_items,
-            settings,
-            loc,
+            settings.clone(),
+            loc.clone(),
             nav,
             progress.clone(),
             db.clone(),
@@ -138,6 +154,7 @@ fn main() {
             ..Default::default()
         };
 
+        let progress_main = progress.clone();
         let open_task = cx.open_window(opts, move |window, cx| {
             #[cfg(windows)]
             {
@@ -160,7 +177,7 @@ fn main() {
                     std::thread::spawn(files_rs::wallpaper_mica::watch_source);
                 }
             }
-            let rx = progress.subscribe();
+            let rx = progress_main.subscribe();
             cx.new(|cx| AppWindow::new(state, rx, window, cx))
         });
         cx.spawn(async move |_| {
@@ -173,6 +190,85 @@ fn main() {
             "Startup: window opened in {:.1}ms",
             startup_t0.elapsed().as_secs_f64() * 1000.0
         );
+
+        if !is_picker_mode && keep_in_bg {
+            let ipc_rx = files_rs::core::ipc::start_ipc_server();
+            let settings_ipc = settings.clone();
+            let loc_ipc = loc.clone();
+            let progress_ipc = progress.clone();
+            let db_ipc = db.clone();
+            let default_root_ipc = default_root_for_ipc.clone();
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    while let Ok(req_path) = ipc_rx.try_recv() {
+                        let target_root = req_path
+                            .filter(|p| p.is_dir())
+                            .unwrap_or_else(|| default_root_ipc.clone());
+                        cx.update(|cx| {
+                            let cfg = settings_ipc.read(cx);
+                            let view_mode = cfg.config.view.last_view_mode;
+                            let mica_en = cfg.config.appearance.mica_enabled;
+                            let mica_a = cfg.config.appearance.mica_alt;
+                            let transp = cfg.config.appearance.transparent_window;
+                            let mat = cfg.config.appearance.backdrop_material.clone();
+                            let win_bg = if transp {
+                                WindowBackgroundAppearance::Transparent
+                            } else if mica_en && mica_a {
+                                WindowBackgroundAppearance::MicaAltBackdrop
+                            } else if mica_en {
+                                WindowBackgroundAppearance::MicaBackdrop
+                            } else if mat.eq_ignore_ascii_case("acrylic") {
+                                WindowBackgroundAppearance::Blurred
+                            } else {
+                                WindowBackgroundAppearance::Opaque
+                            };
+                            let nav = cx.new(|_| {
+                                files_rs::core::navigation_manager::NavigationState::new(
+                                    FilesPath::new(&target_root),
+                                    view_mode,
+                                )
+                            });
+                            let slot = cx.reserve_entity();
+                            let fi = cx.insert_entity(slot, |_| FileItems::default());
+                            let st = AppState::new(
+                                FilesPath::new(&target_root),
+                                fi,
+                                settings_ipc.clone(),
+                                loc_ipc.clone(),
+                                nav,
+                                progress_ipc.clone(),
+                                db_ipc.clone(),
+                                cx,
+                            );
+                            let prog = progress_ipc.clone();
+                            let opts = WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                                    None,
+                                    size(px(1280.0), px(800.0)),
+                                    cx,
+                                ))),
+                                window_min_size: Some(size(px(500.0), px(340.0))),
+                                titlebar: None,
+                                window_background: win_bg,
+                                ..Default::default()
+                            };
+                            let task = cx.open_window(opts, move |window, cx| {
+                                let rx = prog.subscribe();
+                                cx.new(|cx| AppWindow::new(st, rx, window, cx))
+                            });
+                            cx.spawn(async move |_| {
+                                let _ = task.await;
+                            })
+                            .detach();
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
     });
 
     if is_picker_mode {
