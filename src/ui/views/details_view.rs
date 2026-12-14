@@ -1005,11 +1005,15 @@ impl MainView {
                 .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
                     cx.stop_propagation();
                     let c = col_variant.clone();
+                    let shift = ev.modifiers.shift;
                     v_btn.update(cx, |this, cx| {
                         this.focus_pane(pane_focus, cx);
-                        this.sort_by(c, cx);
+                        if shift {
+                            this.set_secondary_sort(c, cx);
+                        } else {
+                            this.sort_by(c, cx);
+                        }
                     });
-                    let _ = ev;
                 })
                 .child(
                     div()

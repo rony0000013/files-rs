@@ -13,6 +13,7 @@ pub mod file_actions;
 pub mod file_diff;
 pub mod file_lock_service;
 pub mod flatten;
+pub mod format_converter;
 pub mod image_service;
 pub mod ipc;
 pub mod launcher_service;

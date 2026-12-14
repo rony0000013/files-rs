@@ -347,10 +347,16 @@ impl AppWindow {
                 .detach();
         }
 
-        // Load persistent folder-size index on a background thread without triggering any drive walk
+        // Load persistent folder-size index and cached global name index on a background thread
         if is_primary_launch_window {
             std::thread::spawn(|| {
                 crate::storage::folder_size::ensure_persistent_cache_loaded();
+                let idx_path = crate::domain::name_index::default_index_cache_path();
+                if idx_path.is_file()
+                    && let Ok(mut idx) = crate::domain::name_index::global_name_index().write()
+                {
+                    let _ = idx.load_from_disk(&idx_path);
+                }
             });
         }
 

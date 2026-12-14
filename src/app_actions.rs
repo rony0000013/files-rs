@@ -2708,6 +2708,14 @@ impl AppWindow {
                     s.config.experimental.leave_app_running_in_background =
                         !s.config.experimental.leave_app_running_in_background
                 }
+                "verify_copied_files" => {
+                    s.config.experimental.verify_copied_files =
+                        !s.config.experimental.verify_copied_files;
+                    crate::core::transfer::set_transfer_options(
+                        s.config.experimental.verify_copied_files,
+                        s.config.experimental.copy_speed_limit_mbps,
+                    );
+                }
                 "show_system_tray_icon" => {
                     s.config.experimental.show_system_tray_icon =
                         !s.config.experimental.show_system_tray_icon
@@ -5743,6 +5751,54 @@ impl AppWindow {
             );
             let _ = s.config.save();
         });
+    }
+
+    pub fn set_secondary_sort(&mut self, col: crate::config::config::SortBy, cx: &mut Context<Self>) {
+        let pane_focus = self.state.active_pane_focus();
+        let view = self.state.pane_view_mut(pane_focus);
+        view.sort.set_secondary_sort(col);
+        view.bump_items_revision();
+        self.sync_pane_selection_model(pane_focus, cx);
+        cx.notify();
+    }
+
+    pub fn copy_image_text_ocr(&mut self, path: FilesPath, cx: &mut Context<Self>) {
+        let p = path.as_path().to_path_buf();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            crate::platform::windows::ocr_service::recognize_image_text(&p)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(text) if !text.is_empty() => {
+                        let count = text.chars().count();
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        this.push_toast(
+                            format!("Copied {count} characters via OCR"),
+                            crate::ui::components::status_center::ToastSeverity::Success,
+                            cx,
+                        );
+                    }
+                    Ok(_) => {
+                        this.push_toast(
+                            "No text detected in image".to_string(),
+                            crate::ui::components::status_center::ToastSeverity::Info,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format!("OCR failed: {e}"),
+                            crate::ui::components::status_center::ToastSeverity::Warning,
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
     }
 
     pub fn set_sort_column(&mut self, col: crate::config::config::SortBy, cx: &mut Context<Self>) {

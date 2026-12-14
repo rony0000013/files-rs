@@ -4712,6 +4712,16 @@ impl crate::ui::components::dialogs::DialogsView {
                 ),
             ))
             .child(Self::settings_card(
+                Some("\u{E73E}"),
+                "Verify copied files (CRC32)",
+                Some("Re-read destination files after copying to verify byte integrity"),
+                Self::settings_toggle_switch(
+                    config.experimental.verify_copied_files,
+                    "verify_copied_files",
+                    view.clone(),
+                ),
+            ))
+            .child(Self::settings_card(
                 Some("\u{E75B}"),
                 "Show system tray icon",
                 Some("Display a quick-access icon in the notification area"),
