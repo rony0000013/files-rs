@@ -13,6 +13,7 @@ pub mod media_player;
 pub mod mtp_device_service;
 pub mod office_preview_host;
 pub mod network_credentials_service;
+pub mod ocr_service;
 pub mod open_in_ide_service;
 pub mod quick_access_service;
 pub mod recent_items_service;

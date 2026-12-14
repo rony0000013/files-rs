@@ -172,14 +172,12 @@ impl MainViewState {
     /// only when the underlying items, sort state, or filter parameters have changed.
     /// Guarantees O(1) zero-sort execution during 120-144 FPS scroll and hover frames.
     pub fn visible_items_rc(&self) -> std::rc::Rc<Vec<usize>> {
-        let sort_discriminant = match self.sort.column {
-            SortBy::Name => 0,
-            SortBy::DateModified => 1,
-            SortBy::DateCreated => 2,
-            SortBy::Type => 3,
-            SortBy::Size => 4,
-            SortBy::Tag => 5,
-        };
+        let sort_discriminant = Self::sort_by_discriminant(&self.sort.column);
+        let secondary_sort_discriminant = self
+            .sort
+            .secondary_column
+            .as_ref()
+            .map(Self::sort_by_discriminant);
         let group_discriminant = match self.group_by {
             GroupColumn::None => 0,
             GroupColumn::Name => 1,
@@ -199,6 +197,8 @@ impl MainViewState {
             last_size: self.items.last().map(|i| i.size).unwrap_or(0),
             sort_col_discriminant: sort_discriminant,
             sort_ascending: self.sort.ascending,
+            secondary_sort_col_discriminant: secondary_sort_discriminant,
+            secondary_sort_ascending: self.sort.secondary_ascending,
             folders_first: self.sort.folders_first,
             files_first: self.sort.files_first,
             group_col_discriminant: group_discriminant,
@@ -301,14 +301,70 @@ impl MainViewState {
                 };
             }
         }
-        let ord = match self.sort.column {
+        let primary = self.compare_column_raw(&self.sort.column, ia, ib);
+        let primary_dir = match primary {
+            Ok(ord) => {
+                if self.sort.ascending {
+                    ord
+                } else {
+                    ord.reverse()
+                }
+            }
+            Err(forced_ord) => return forced_ord,
+        };
+        if primary_dir != std::cmp::Ordering::Equal {
+            return primary_dir;
+        }
+        if let Some(ref sec_col) = self.sort.secondary_column {
+            let sec = match self.compare_column_raw(sec_col, ia, ib) {
+                Ok(ord) => {
+                    if self.sort.secondary_ascending {
+                        ord
+                    } else {
+                        ord.reverse()
+                    }
+                }
+                Err(forced_ord) => forced_ord,
+            };
+            if sec != std::cmp::Ordering::Equal {
+                return sec;
+            }
+        }
+        let name_tie = natural_cmp(&ia.name, &ib.name);
+        if self.sort.ascending {
+            name_tie
+        } else {
+            name_tie.reverse()
+        }
+    }
+
+    fn sort_by_discriminant(col: &SortBy) -> usize {
+        match col {
+            SortBy::Name => 0,
+            SortBy::DateModified => 1,
+            SortBy::DateCreated => 2,
+            SortBy::Type => 3,
+            SortBy::Size => 4,
+            SortBy::Tag => 5,
+        }
+    }
+
+    /// Compare two items by a single column. Returns `Err(ord)` when tag presence forces an order
+    /// independent of ascending/descending direction.
+    fn compare_column_raw(
+        &self,
+        col: &SortBy,
+        ia: &FileItem,
+        ib: &FileItem,
+    ) -> Result<std::cmp::Ordering, std::cmp::Ordering> {
+        let ord = match col {
             SortBy::Name => natural_cmp(&ia.name, &ib.name),
-            SortBy::Size => ia.size.cmp(&ib.size).then_with(|| natural_cmp(&ia.name, &ib.name)),
+            SortBy::Size => ia.size.cmp(&ib.size),
             SortBy::Type => {
                 let dir_a = matches!(ia.file_type, FileType::Directory);
                 let dir_b = matches!(ib.file_type, FileType::Directory);
                 if dir_a && dir_b {
-                    natural_cmp(&ia.name, &ib.name)
+                    std::cmp::Ordering::Equal
                 } else if dir_a != dir_b {
                     if self.sort.files_first {
                         if dir_a {
@@ -340,15 +396,15 @@ impl MainViewState {
                     .map(|s| s.as_str());
                 match (first_tag_a, first_tag_b) {
                     (Some(a), Some(b)) => natural_cmp(a, b),
-                    (Some(_), None) => return std::cmp::Ordering::Less,
-                    (None, Some(_)) => return std::cmp::Ordering::Greater,
-                    (None, None) => natural_cmp(&ia.name, &ib.name),
+                    (Some(_), None) => return Err(std::cmp::Ordering::Less),
+                    (None, Some(_)) => return Err(std::cmp::Ordering::Greater),
+                    (None, None) => std::cmp::Ordering::Equal,
                 }
             }
             SortBy::DateModified => {
                 let a_time = ia.modified.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                 let b_time = ib.modified.unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                a_time.cmp(&b_time).then_with(|| natural_cmp(&ia.name, &ib.name))
+                a_time.cmp(&b_time)
             }
             SortBy::DateCreated => {
                 let a_time = ia
@@ -359,14 +415,10 @@ impl MainViewState {
                     .created
                     .or(ib.modified)
                     .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                a_time.cmp(&b_time).then_with(|| natural_cmp(&ia.name, &ib.name))
+                a_time.cmp(&b_time)
             }
         };
-        if self.sort.ascending {
-            ord
-        } else {
-            ord.reverse()
-        }
+        Ok(ord)
     }
 
     /// Clear cached tree expansions/children on directory navigation.
@@ -2666,6 +2718,33 @@ mod tests {
         // Descending: "work" > "personal"
         assert_eq!(state.items[visible[0]].name, "alpha.txt");
         assert_eq!(state.items[visible[1]].name, "beta.txt");
+    }
+
+    #[test]
+    fn test_secondary_sort_tie_breaking() {
+        let mut state = MainViewState::new(FilesPath::new("/test"), ViewMode::Details);
+        let mk = |name: &str, size: u64| FileItem {
+            name: name.to_string(),
+            path: FilesPath::new(format!("/test/{name}")),
+            file_type: FileType::File,
+            size,
+            is_hidden: false,
+            is_system: false,
+            modified: None,
+            created: None,
+            tags: Vec::new(),
+            cloud_status: Default::default(),
+        };
+        state.items = vec![mk("alpha.txt", 100), mk("zeta.txt", 100), mk("big.txt", 500)];
+        state.sort.column = SortBy::Size;
+        state.sort.ascending = true;
+        state.sort.set_secondary_sort(SortBy::Name);
+        state.sort.set_secondary_sort(SortBy::Name); // flip secondary to descending
+
+        let visible = state.visible_items();
+        assert_eq!(state.items[visible[0]].name, "zeta.txt");
+        assert_eq!(state.items[visible[1]].name, "alpha.txt");
+        assert_eq!(state.items[visible[2]].name, "big.txt");
     }
 
     // ─────────────────────────────────────────────────────────────

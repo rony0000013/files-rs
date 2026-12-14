@@ -30,6 +30,10 @@ pub enum ViewTarget {
 // Sort state
 // ─────────────────────────────────────────────────────────────────────────────
 
+fn default_true_sort() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SortState {
     pub column: SortBy,
@@ -37,6 +41,10 @@ pub struct SortState {
     pub folders_first: bool,
     #[serde(default)]
     pub files_first: bool,
+    #[serde(default)]
+    pub secondary_column: Option<SortBy>,
+    #[serde(default = "default_true_sort")]
+    pub secondary_ascending: bool,
 }
 
 impl Default for SortState {
@@ -46,6 +54,26 @@ impl Default for SortState {
             ascending: true,
             folders_first: true,
             files_first: false,
+            secondary_column: None,
+            secondary_ascending: true,
+        }
+    }
+}
+
+impl SortState {
+    /// Set or toggle a secondary sort column (`Shift+Click` on a column header).
+    pub fn set_secondary_sort(&mut self, col: SortBy) {
+        if std::mem::discriminant(&self.column) == std::mem::discriminant(&col) {
+            self.secondary_column = None;
+            return;
+        }
+        if let Some(ref cur) = self.secondary_column
+            && std::mem::discriminant(cur) == std::mem::discriminant(&col)
+        {
+            self.secondary_ascending = !self.secondary_ascending;
+        } else {
+            self.secondary_column = Some(col);
+            self.secondary_ascending = true;
         }
     }
 }
@@ -1242,6 +1270,8 @@ pub struct VisibleCacheKey {
     pub last_size: u64,
     pub sort_col_discriminant: usize,
     pub sort_ascending: bool,
+    pub secondary_sort_col_discriminant: Option<usize>,
+    pub secondary_sort_ascending: bool,
     pub folders_first: bool,
     pub files_first: bool,
     pub group_col_discriminant: usize,
