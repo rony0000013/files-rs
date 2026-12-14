@@ -3,6 +3,28 @@ use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{OnceLock, RwLock};
+
+static QUICK_ACCESS_CACHE: OnceLock<RwLock<Option<Vec<FilesPath>>>> = OnceLock::new();
+
+fn quick_access_cache() -> &'static RwLock<Option<Vec<FilesPath>>> {
+    QUICK_ACCESS_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+/// Non-blocking read of the cached Quick Access pinned folders (never calls COM).
+pub fn peek_cached_quick_access_pinned_dirs() -> Option<Vec<FilesPath>> {
+    quick_access_cache()
+        .try_read()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+/// Update the process-wide Quick Access pinned folders cache from a background thread.
+pub fn update_quick_access_cache(pins: Vec<FilesPath>) {
+    if let Ok(mut g) = quick_access_cache().write() {
+        *g = Some(pins);
+    }
+}
 
 /// Enumerate pinned folders from Windows Explorer's Quick Access shell namespace
 /// (`shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}`) filtering by `System.Home.IsPinned == true`.

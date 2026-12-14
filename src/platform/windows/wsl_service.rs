@@ -145,7 +145,7 @@ pub fn stop_wsl_distro(_name: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
-pub fn enumerate_wsl_distros() -> Vec<WslDistroInfo> {
+pub fn enumerate_wsl_distros_with_running() -> (Vec<WslDistroInfo>, std::collections::HashSet<String>) {
     let running = query_running_wsl_distros();
     let mut distros = Vec::new();
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -172,7 +172,17 @@ pub fn enumerate_wsl_distros() -> Vec<WslDistroInfo> {
             }
         }
     }
-    distros
+    (distros, running)
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_wsl_distros_with_running() -> (Vec<WslDistroInfo>, std::collections::HashSet<String>) {
+    (Vec::new(), std::collections::HashSet::new())
+}
+
+#[cfg(windows)]
+pub fn enumerate_wsl_distros() -> Vec<WslDistroInfo> {
+    enumerate_wsl_distros_with_running().0
 }
 
 #[cfg(not(windows))]

@@ -1528,11 +1528,15 @@ impl AppWindow {
             ..gpui::WindowOptions::default()
         };
 
-        if let Err(e) = cx.open_window(options, move |window, cx| {
+        let open_task = cx.open_window(options, move |window, cx| {
             let rx = progress_engine.subscribe();
             cx.new(|cx| AppWindow::new(app_state, rx, window, cx))
-        }) {
-            tracing::error!("Failed to open new window: {:?}", e);
-        }
+        });
+        cx.spawn(async move |_, _| {
+            if let Err(e) = open_task.await {
+                tracing::error!("Failed to open new window: {:?}", e);
+            }
+        })
+        .detach();
     }
 }

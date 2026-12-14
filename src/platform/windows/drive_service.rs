@@ -271,6 +271,104 @@ pub fn enumerate_drives() -> Vec<DriveInfo> {
     Vec::new()
 }
 
+/// Returns `true` if `path` resides on a rotational (mechanical HDD), removable, or network drive
+/// so background folder-size indexing can avoid thrashing spinning disks.
+#[cfg(windows)]
+pub fn is_rotational_drive(path: &std::path::Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, GetDriveTypeW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{
+        PropertyStandardQuery, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
+        IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY,
+    };
+    use windows::core::PCWSTR;
+
+    static CACHE: OnceLock<Mutex<HashMap<char, bool>>> = OnceLock::new();
+
+    let s = path.to_string_lossy();
+    let bytes = s.as_bytes();
+    if bytes.len() < 2 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+        return false;
+    }
+    let drive_letter = (bytes[0] as char).to_ascii_uppercase();
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(&cached) = guard.get(&drive_letter)
+    {
+        return cached;
+    }
+
+    let is_rotational = (|| -> bool {
+        let root_str = format!("{}:\\", drive_letter);
+        let root_wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
+        let dtype = unsafe { GetDriveTypeW(PCWSTR(root_wide.as_ptr())) };
+        // Treat removable (USB) and network drives as high-latency / rotational for auto-indexing.
+        if dtype == 2 || dtype == 4 {
+            return true;
+        }
+
+        let vol_path = format!("\\\\.\\{}:", drive_letter);
+        let vol_wide: Vec<u16> = vol_path.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(vol_wide.as_ptr()),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                Default::default(),
+                None,
+            )
+        };
+        let Ok(handle) = handle else {
+            return false;
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: StorageDeviceSeekPenaltyProperty,
+            QueryType: PropertyStandardQuery,
+            AdditionalParameters: [0],
+        };
+        let mut desc = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+        let mut bytes_returned: u32 = 0;
+        let ok = unsafe {
+            DeviceIoControl(
+                handle,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                Some(&query as *const _ as *const core::ffi::c_void),
+                std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+                Some(&mut desc as *mut _ as *mut core::ffi::c_void),
+                std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+                Some(&mut bytes_returned),
+                None,
+            )
+        };
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        ok.is_ok() && desc.IncursSeekPenalty
+    })();
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(drive_letter, is_rotational);
+    }
+    is_rotational
+}
+
+#[cfg(not(windows))]
+pub fn is_rotational_drive(_path: &std::path::Path) -> bool {
+    false
+}
+
 fn humanize_bytes(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = KB * 1024;
@@ -503,5 +601,11 @@ mod tests {
             DriveInfo::cached_display_label(std::path::Path::new(&format!("{d1}\\"))),
             Some(format!("Data ({d1})"))
         );
+    }
+
+    #[test]
+    fn test_is_rotational_drive_smoke() {
+        let _ = is_rotational_drive(std::path::Path::new("C:\\"));
+        assert!(!is_rotational_drive(std::path::Path::new("relative\\path")));
     }
 }

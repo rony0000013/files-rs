@@ -12,6 +12,7 @@ use gpui::*;
 use std::sync::{Arc, Mutex};
 
 fn main() {
+    let startup_t0 = std::time::Instant::now();
     let _logger = files_rs::core::logger::Logger::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (positional_path, picker_config) = PickerConfig::from_args(&args);
@@ -137,7 +138,7 @@ fn main() {
             ..Default::default()
         };
 
-        cx.open_window(opts, move |window, cx| {
+        let open_task = cx.open_window(opts, move |window, cx| {
             #[cfg(windows)]
             {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -161,8 +162,17 @@ fn main() {
             }
             let rx = progress.subscribe();
             cx.new(|cx| AppWindow::new(state, rx, window, cx))
+        });
+        cx.spawn(async move |_| {
+            if let Err(e) = open_task.await {
+                panic!("Failed to open window: {:?}", e);
+            }
         })
-        .expect("Failed to open window");
+        .detach();
+        tracing::info!(
+            "Startup: window opened in {:.1}ms",
+            startup_t0.elapsed().as_secs_f64() * 1000.0
+        );
     });
 
     if is_picker_mode {

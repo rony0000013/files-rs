@@ -347,22 +347,11 @@ impl AppWindow {
                 .detach();
         }
 
-        // Load persistent folder-size index on a background thread and optionally index all fixed drives once
+        // Load persistent folder-size index on a background thread without triggering any drive walk
         if is_primary_launch_window {
-            let should_index_drives = window_view
-                .state
-                .settings
-                .read(cx)
-                .config
-                .view
-                .index_all_drives_folder_sizes;
-            if should_index_drives {
-                window_view.trigger_index_all_drives(false, cx);
-            } else {
-                std::thread::spawn(|| {
-                    crate::storage::folder_size::ensure_persistent_cache_loaded();
-                });
-            }
+            std::thread::spawn(|| {
+                crate::storage::folder_size::ensure_persistent_cache_loaded();
+            });
         }
 
         let expanded_on_start: Vec<FilesPath> = window_view
@@ -405,8 +394,9 @@ impl AppWindow {
             .detach();
         }
 
-        // Populate drive list asynchronously so startup never blocks or wakes sleeping HDDs on the UI thread.
-        window_view.refresh_drives_async(cx);
+        // Hydrate drives, cloud drives, WSL distros, and Quick Access pins asynchronously
+        // so startup never blocks or spawns subprocesses on the UI thread.
+        window_view.hydrate_sidebar_and_drives_async(is_primary_launch_window, cx);
 
         window_view
     }
@@ -2661,14 +2651,15 @@ impl AppWindow {
                     window_background: WindowBackgroundAppearance::Opaque,
                     ..Default::default()
                 };
-                let _ = cx.open_window(opts, move |_win, cx| {
+                cx.open_window(opts, move |_win, cx| {
                     cx.new(|cx| {
                         crate::ui::components::dialogs_panels::PropertiesWindow::new(
                             parent_view,
                             cx,
                         )
                     })
-                });
+                })
+                .detach();
             });
         } else {
             self.state.active_dialog = Some(DialogType::CustomProperties {
@@ -8933,11 +8924,16 @@ impl AppWindow {
             ..Default::default()
         };
 
-        cx.open_window(options, move |window, cx| {
+        let open_task = cx.open_window(options, move |window, cx| {
             let rx = progress_engine.subscribe();
             cx.new(|cx| AppWindow::new(app_state, rx, window, cx))
+        });
+        cx.spawn(async move |_, _| {
+            if let Err(e) = open_task.await {
+                tracing::error!("Failed to open window: {:?}", e);
+            }
         })
-        .expect("Failed to open window");
+        .detach();
     }
     // ─────────────────────────────────────────────────────────────────────────
     // Hover-to-preview tooltip (delayed appearance for files)

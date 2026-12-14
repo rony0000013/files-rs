@@ -9,11 +9,13 @@ use crate::ui::constants::UiConstants;
 
 use crate::config::config::AppConfig;
 #[cfg(windows)]
-use crate::platform::windows::cloud_drive_service::{enumerate_cloud_drives, CloudProvider};
+use crate::platform::windows::cloud_drive_service::{
+    enumerate_cloud_drives, CloudDriveInfo, CloudProvider,
+};
 #[cfg(windows)]
 use crate::platform::windows::drive_service::{enumerate_drives, DriveInfo, DriveType};
 #[cfg(windows)]
-use crate::platform::windows::wsl_service::enumerate_wsl_distros;
+use crate::platform::windows::wsl_service::{enumerate_wsl_distros, WslDistroInfo};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cross-platform helpers
@@ -315,14 +317,101 @@ impl SidebarState {
     pub fn new() -> Self {
         let config = AppConfig::load();
         let mut state = Self::default();
-        state.reload(&config);
+        state.reload_full(&config);
         state
     }
 
-    pub fn reload(&mut self, config: &AppConfig) {
+    /// Fast startup constructor: builds sidebar purely from `config` and known user folders
+    /// with zero synchronous drive enumeration, cloud/WSL subprocesses, or Shell COM calls.
+    pub fn new_fast(config: &AppConfig) -> Self {
+        let mut state = Self::default();
+        state.sections = build_fast_sections_with_config(config);
+        state.apply_config_layout_and_orders(config);
+        state
+    }
+
+    fn reload_full(&mut self, config: &AppConfig) {
         self.sections = build_all_sections_with_config(config);
         self.drive_meta_by_root = build_drives_meta();
         self.wsl_running = crate::platform::windows::wsl_service::query_running_wsl_distros();
+        self.apply_config_layout_and_orders(config);
+    }
+
+    /// Reload config-driven sidebar state (e.g. after pin/unpin/reorder) without blocking the UI
+    /// thread on drive enumeration, `wsl.exe`, or Shell COM calls. Preserves hydrated sections.
+    pub fn reload(&mut self, config: &AppConfig) {
+        if self.sections.is_empty() {
+            self.sections = build_fast_sections_with_config(config);
+        } else {
+            let qa_pins: Vec<FilesPath> = {
+                #[cfg(windows)]
+                {
+                    crate::platform::windows::quick_access_service::peek_cached_quick_access_pinned_dirs()
+                        .unwrap_or_default()
+                }
+                #[cfg(not(windows))]
+                {
+                    Vec::new()
+                }
+            };
+            let new_fav = build_favorites_section_fast(config, &qa_pins);
+            if let Some(sec) = self.sections.iter_mut().find(|s| s.id == SectionId::Favorites) {
+                let collapsed = sec.collapsed;
+                *sec = new_fav;
+                sec.collapsed = collapsed;
+            } else {
+                self.sections.insert(0, new_fav);
+            }
+        }
+        self.apply_config_layout_and_orders(config);
+    }
+
+    #[cfg(windows)]
+    pub fn apply_async_hydration(
+        &mut self,
+        config: &AppConfig,
+        drives: &[DriveInfo],
+        cloud_drives: &[CloudDriveInfo],
+        wsl_distros: &[WslDistroInfo],
+        wsl_running: std::collections::HashSet<String>,
+        quick_access_pins: &[FilesPath],
+    ) {
+        self.refresh_drives_and_cloud(drives, cloud_drives);
+        self.wsl_running = wsl_running;
+        if let Some(sec) = self.sections.iter_mut().find(|s| s.id == SectionId::Wsl) {
+            sec.items = wsl_distros
+                .iter()
+                .map(|d| SidebarItem {
+                    id: SidebarItemId::WslDistro(d.name.clone()),
+                    label: d.display_name.clone(),
+                    icon: "\u{E756}".to_string(),
+                    badge: None,
+                })
+                .collect();
+        }
+        let new_fav = build_favorites_section_fast(config, quick_access_pins);
+        if let Some(sec) = self.sections.iter_mut().find(|s| s.id == SectionId::Favorites) {
+            let collapsed = sec.collapsed;
+            *sec = new_fav;
+            sec.collapsed = collapsed;
+        }
+        self.apply_section_item_orders(&config.sidebar.section_item_order);
+    }
+
+    #[cfg(not(windows))]
+    pub fn apply_async_hydration(
+        &mut self,
+        config: &AppConfig,
+        _drives: &[()],
+        _cloud_drives: &[()],
+        _wsl_distros: &[()],
+        _wsl_running: std::collections::HashSet<String>,
+        _quick_access_pins: &[FilesPath],
+    ) {
+        self.apply_section_item_orders(&config.sidebar.section_item_order);
+    }
+
+    fn apply_config_layout_and_orders(&mut self, config: &AppConfig) {
 
         let restored_width = config
             .sidebar
@@ -1000,7 +1089,10 @@ fn normalize_pinned_dedup_key(path: &std::path::Path) -> String {
     }
 }
 
-fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData {
+fn build_favorites_section_fast(
+    config: &AppConfig,
+    quick_access_pins: &[FilesPath],
+) -> SidebarSectionData {
     let mut items: Vec<SidebarItem> = Vec::new();
     let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
     let unpinned_keys: std::collections::HashSet<String> = config
@@ -1059,19 +1151,17 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
     // 3. Quick Access pinned folders & Recycle Bin (Windows)
     #[cfg(windows)]
     {
-        if let Ok(quick_access_pins) = read_quick_access_pins() {
-            for pin in quick_access_pins {
-                let label = pin
-                    .as_path()
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| {
-                        let s = pin.to_string_lossy().to_string();
-                        s.trim_end_matches(['\\', '/']).to_string()
-                    });
-                push_pinned(pin, label, true);
-            }
+        for pin in quick_access_pins {
+            let label = pin
+                .as_path()
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    let s = pin.to_string_lossy().to_string();
+                    s.trim_end_matches(['\\', '/']).to_string()
+                });
+            push_pinned(pin.clone(), label, true);
         }
 
         items.push(SidebarItem {
@@ -1082,12 +1172,23 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
         });
     }
 
+    #[cfg(not(windows))]
+    let _ = quick_access_pins;
+
     SidebarSectionData {
         id: SectionId::Favorites,
         title: "Pinned".to_string(),
         items,
         collapsed: false,
     }
+}
+
+fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData {
+    #[cfg(windows)]
+    let pins = read_quick_access_pins().unwrap_or_default();
+    #[cfg(not(windows))]
+    let pins: Vec<FilesPath> = Vec::new();
+    build_favorites_section_fast(config, &pins)
 }
 
 /// Read Quick Access pinned folders from Windows Explorer via COM Shell API
@@ -1401,6 +1502,50 @@ fn cloud_icon(provider: CloudProvider) -> &'static str {
 #[cfg(not(windows))]
 fn cloud_icon(_provider: ()) -> &'static str {
     "chrome://vector_icons/fluent/cloud.svg"
+}
+
+fn build_fast_sections_with_config(config: &AppConfig) -> Vec<SidebarSectionData> {
+    vec![
+        build_favorites_section_fast(config, &[]),
+        SidebarSectionData {
+            id: SectionId::ThisPc,
+            title: "Drives".to_string(),
+            items: vec![],
+            collapsed: false,
+        },
+        SidebarSectionData {
+            id: SectionId::CloudDrives,
+            title: "Cloud Drives".to_string(),
+            items: vec![],
+            collapsed: true,
+        },
+        build_network_section(),
+        SidebarSectionData {
+            id: SectionId::Wsl,
+            title: "WSL".to_string(),
+            items: vec![],
+            collapsed: true,
+        },
+        SidebarSectionData {
+            id: SectionId::Tags,
+            title: "Tags".to_string(),
+            items: vec![
+                SidebarItem {
+                    id: SidebarItemId::Tag("Red".to_string()),
+                    label: "Red".to_string(),
+                    icon: "\u{E8EC}".to_string(),
+                    badge: None,
+                },
+                SidebarItem {
+                    id: SidebarItemId::Tag("Blue".to_string()),
+                    label: "Blue".to_string(),
+                    icon: "\u{E8EC}".to_string(), // Tag glyph
+                    badge: None,
+                },
+            ],
+            collapsed: true,
+        },
+    ]
 }
 
 fn build_all_sections_with_config(config: &AppConfig) -> Vec<SidebarSectionData> {
@@ -2195,5 +2340,16 @@ mod tests {
         {
             assert!(format_drive_root_label(std::path::Path::new("/")).is_none());
         }
+    }
+
+    #[test]
+    fn test_sidebar_state_new_fast_builds_valid_sections() {
+        let cfg = AppConfig::default();
+        let state = SidebarState::new_fast(&cfg);
+        assert!(!state.sections.is_empty());
+        assert!(state.sections.iter().any(|s| s.id == SectionId::Favorites));
+        assert!(state.sections.iter().any(|s| s.id == SectionId::ThisPc));
+        assert!(state.sections.iter().any(|s| s.id == SectionId::Wsl));
+        assert!(state.drive_meta_by_root.is_empty());
     }
 }

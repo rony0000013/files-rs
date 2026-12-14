@@ -2937,33 +2937,64 @@ impl AppWindow {
     /// Trigger a background pass that indexes folder sizes across all local fixed drives once
     /// and stores them in the persistent mtime-hashed cache.
     pub fn trigger_index_all_drives(&mut self, force_full: bool, cx: &mut Context<Self>) {
-        use crate::platform::windows::drive_service::DriveType;
-        let mut roots: Vec<std::path::PathBuf> = self
-            .state
-            .main_view
-            .cached_drives
-            .iter()
-            .filter(|d| d.is_ready && matches!(d.drive_type, DriveType::Fixed))
-            .map(|d| d.root.as_path().to_path_buf())
-            .collect();
-        if roots.is_empty() {
-            for d in crate::platform::windows::drive_service::enumerate_drives() {
-                if d.is_ready && matches!(d.drive_type, DriveType::Fixed) {
-                    roots.push(d.root.as_path().to_path_buf());
+        #[cfg(windows)]
+        let cached_roots: Vec<std::path::PathBuf> = {
+            use crate::platform::windows::drive_service::DriveType;
+            self.state
+                .main_view
+                .cached_drives
+                .iter()
+                .filter(|d| d.is_ready && matches!(d.drive_type, DriveType::Fixed))
+                .map(|d| d.root.as_path().to_path_buf())
+                .collect()
+        };
+        #[cfg(not(windows))]
+        let cached_roots: Vec<std::path::PathBuf> = Vec::new();
+
+        let progress_engine = self.state.progress_engine.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+
+        let bg = cx.background_executor().spawn(async move {
+            #[allow(unused_mut)]
+            let mut roots = cached_roots;
+            #[cfg(windows)]
+            if roots.is_empty() {
+                use crate::platform::windows::drive_service::DriveType;
+                for d in crate::platform::windows::drive_service::enumerate_drives() {
+                    if d.is_ready && matches!(d.drive_type, DriveType::Fixed) {
+                        roots.push(d.root.as_path().to_path_buf());
+                    }
                 }
             }
-        }
-        let progress_engine = self.state.progress_engine.clone();
-        let total = roots.len().max(1) as u64;
-        self.state.status_center.push_notification(
-            "Indexing folder sizes".to_string(),
-            format!("Scanning {} drive(s) in the background…", roots.len()),
-            crate::ui::components::status_center::ToastSeverity::Info,
-            None,
-        );
-        self.sync_status_center_dialog();
+            if force_full {
+                roots
+            } else {
+                crate::storage::folder_size::uncached_non_rotational_roots(&roots)
+            }
+        });
+
         cx.foreground_executor()
             .spawn(async move {
+                let roots_to_scan = bg.await;
+                if roots_to_scan.is_empty() {
+                    return;
+                }
+                let total = roots_to_scan.len().max(1) as u64;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.state.status_center.push_notification(
+                        "Indexing folder sizes".to_string(),
+                        format!(
+                            "Scanning {} drive(s) in the background…",
+                            roots_to_scan.len()
+                        ),
+                        crate::ui::components::status_center::ToastSeverity::Info,
+                        None,
+                    );
+                    this.sync_status_center_dialog();
+                    cx.notify();
+                });
+
                 use crate::core::progress::OpKind;
                 let job_id = progress_engine
                     .start_job_with_meta(
@@ -2974,13 +3005,12 @@ impl AppWindow {
                     )
                     .await;
                 crate::storage::folder_size::index_all_drives_background_with_progress(
-                    roots,
+                    roots_to_scan,
                     force_full,
                     Some((progress_engine, job_id)),
                 );
             })
             .detach();
-        cx.notify();
     }
 
     /// Clear the persistent & in-memory folder size cache.
@@ -6229,9 +6259,10 @@ impl AppWindow {
                 window_background: WindowBackgroundAppearance::Opaque,
                 ..Default::default()
             };
-            let _ = cx.open_window(opts, move |_win, cx| {
+            cx.open_window(opts, move |_win, cx| {
                 cx.new(|cx| crate::ui::components::dialogs_panels::PeekWindow::new(parent_view, cx))
-            });
+            })
+            .detach();
         });
         cx.notify();
     }
@@ -6592,6 +6623,67 @@ impl AppWindow {
         }
         #[cfg(not(windows))]
         let _ = cx;
+    }
+
+    pub fn hydrate_sidebar_and_drives_async(
+        &mut self,
+        is_primary_launch_window: bool,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(windows)]
+        {
+            let mut async_cx = cx.to_async();
+            let weak = cx.weak_entity();
+            let bg = cx.background_executor().spawn(async move {
+                let drives = crate::platform::windows::drive_service::enumerate_drives();
+                let cloud =
+                    crate::platform::windows::cloud_drive_service::enumerate_cloud_drives();
+                let (wsl_distros, wsl_running) =
+                    crate::platform::windows::wsl_service::enumerate_wsl_distros_with_running();
+                let qa_pins = crate::platform::windows::quick_access_service::enumerate_quick_access_pinned_dirs();
+                crate::platform::windows::quick_access_service::update_quick_access_cache(
+                    qa_pins.clone(),
+                );
+                (drives, cloud, wsl_distros, wsl_running, qa_pins)
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    let (drives, cloud, wsl_distros, wsl_running, qa_pins) = bg.await;
+                    let should_index_drives = weak
+                        .update(&mut async_cx, |this, cx| {
+                            this.state.main_view.cached_drives = drives.clone();
+                            this.state.secondary_view.cached_drives = drives.clone();
+                            let cfg = this.state.settings.read(cx).config.clone();
+                            this.state.sidebar.apply_async_hydration(
+                                &cfg,
+                                &drives,
+                                &cloud,
+                                &wsl_distros,
+                                wsl_running,
+                                &qa_pins,
+                            );
+                            this.load_sidebar_shell_icons(cx);
+                            cx.notify();
+                            is_primary_launch_window && cfg.view.index_all_drives_folder_sizes
+                        })
+                        .unwrap_or(false);
+
+                    if should_index_drives {
+                        async_cx
+                            .background_executor()
+                            .timer(std::time::Duration::from_secs(5))
+                            .await;
+                        let _ = weak.update(&mut async_cx, |this, cx| {
+                            this.trigger_index_all_drives(false, cx);
+                        });
+                    }
+                })
+                .detach();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (is_primary_launch_window, cx);
+        }
     }
 
     pub fn start_wsl_distro(&mut self, name: String, navigate_after: bool, cx: &mut Context<Self>) {

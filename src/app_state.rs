@@ -295,7 +295,7 @@ impl AppState {
             secondary_view,
             secondary_file_items: file_items,
             nav_bar: NavigationBarState::new(root),
-            sidebar: SidebarState::new(),
+            sidebar: SidebarState::new_fast(config.config()),
             sidebar_visible: config.config().sidebar.sidebar_visible,
             status_bar: StatusBarState::new(),
             status_center: crate::ui::components::status_center::StatusCenterState::new(),

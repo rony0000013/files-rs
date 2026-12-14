@@ -227,9 +227,25 @@ fn newest_full() -> Option<(PathBuf, i32, i32)> {
     best.map(|(p, vw, vh, _)| (p, vw, vh))
 }
 
-/// Publish last run's blur instantly (called on window open). Drops
-/// pre-tracker caches (wrong framing for the slide scheme).
+/// Publish last run's blur instantly (called on window open).
+/// Old pre-tracker caches are cleaned up in `ensure_async()` off the startup path.
 pub fn prime() {
+    if let Some((p, vw, vh)) = newest_full() {
+        set_full(p, vw, vh);
+    }
+}
+
+/// Screen dims baked into a `mica2_{vw}x{vh}_{tag}.jpg` filename.
+fn dims_of(p: &Path) -> Option<(i32, i32)> {
+    let name = p.file_name()?.to_str()?;
+    let dims = name.trim_start_matches("mica2_").trim_end_matches(".jpg");
+    let (ws, rest) = dims.split_once('x')?;
+    let (hs, _) = rest.split_once('_')?;
+    Some((ws.parse().ok()?, hs.parse().ok()?))
+}
+
+/// One-shot full blur for instant first paint when no cache exists yet.
+pub fn ensure_async() {
     if let Some(dir) = cache_dir() {
         let entries = std::fs::read_dir(&dir).ok().map(|rd| {
             rd.flatten()
@@ -249,22 +265,6 @@ pub fn prime() {
             let _ = std::fs::remove_file(old);
         }
     }
-    if let Some((p, vw, vh)) = newest_full() {
-        set_full(p, vw, vh);
-    }
-}
-
-/// Screen dims baked into a `mica2_{vw}x{vh}_{tag}.jpg` filename.
-fn dims_of(p: &Path) -> Option<(i32, i32)> {
-    let name = p.file_name()?.to_str()?;
-    let dims = name.trim_start_matches("mica2_").trim_end_matches(".jpg");
-    let (ws, rest) = dims.split_once('x')?;
-    let (hs, _) = rest.split_once('_')?;
-    Some((ws.parse().ok()?, hs.parse().ok()?))
-}
-
-/// One-shot full blur for instant first paint when no cache exists yet.
-pub fn ensure_async() {
     if current().is_some() {
         return;
     }

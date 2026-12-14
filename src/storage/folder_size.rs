@@ -205,8 +205,9 @@ pub fn compute_and_store(dir: &Path) -> u64 {
         }
     };
 
+    let sequential = crate::platform::windows::drive_service::is_rotational_drive(dir);
     let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(256));
-    let total = walk_parallel_bottom_up(dir, 0, false, &collected);
+    let total = walk_parallel_bottom_up(dir, 0, false, sequential, &collected);
 
     // Batch-insert all discovered subfolder sizes + root size in a single write lock.
     if let Ok(mut guard) = size_cache().write() {
@@ -226,8 +227,12 @@ pub fn compute_and_store(dir: &Path) -> u64 {
         const MAX_SIZE_CACHE_ENTRIES: usize = 200_000;
         if guard.len() > MAX_SIZE_CACHE_ENTRIES {
             let excess = guard.len() - MAX_SIZE_CACHE_ENTRIES;
-            let keys_to_remove: Vec<PathBuf> = guard.keys().take(excess).cloned().collect();
-            for k in keys_to_remove {
+            let mut by_depth: Vec<(usize, PathBuf)> = guard
+                .keys()
+                .map(|k| (path_depth(k), k.clone()))
+                .collect();
+            by_depth.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+            for (_, k) in by_depth.into_iter().take(excess) {
                 guard.remove(&k);
             }
         }
@@ -256,7 +261,19 @@ fn bounded_size_pool() -> Option<&'static rayon::ThreadPool> {
     .as_ref()
 }
 
-/// Parallel recursive directory walk that:
+#[inline]
+fn path_depth(p: &Path) -> usize {
+    p.components().count()
+}
+
+fn truncate_snapshot_by_depth(entries: &mut Vec<(PathBuf, u64, u64)>, max_entries: usize) {
+    if entries.len() > max_entries && max_entries > 0 {
+        entries.select_nth_unstable_by_key(max_entries, |(p, _, _)| path_depth(p));
+        entries.truncate(max_entries);
+    }
+}
+
+/// Parallel (or sequential on rotational HDDs) recursive directory walk that:
 /// 1. Reuses clean cached subtree sizes whose `fast_dir_signature` has not changed (when `!force_full`).
 /// 2. Records the computed `(PathBuf, CacheEntry)` for every visited subdirectory so selecting any
 ///    subfolder later is an instant O(1) memory hit.
@@ -264,6 +281,7 @@ fn walk_parallel_bottom_up(
     dir: &Path,
     depth: u32,
     force_full: bool,
+    sequential: bool,
     collected: &Mutex<Vec<(PathBuf, CacheEntry)>>,
 ) -> u64 {
     use rayon::prelude::*;
@@ -284,39 +302,39 @@ fn walk_parallel_bottom_up(
         return 0;
     };
     let entries: Vec<std::fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
-    let walk_entries = || {
-        entries
-            .par_iter()
-            .map(|e| {
-                let Ok(ft) = e.file_type() else {
-                    return 0;
-                };
-                if ft.is_symlink() {
-                    return 0;
-                }
-                if ft.is_dir() {
-                    let sub_path = e.path();
-                    // Skip symlinks/junctions (reparse points): avoids cycles and double-counting.
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::fs::MetadataExt;
-                        if let Ok(sm) = e.metadata() {
-                            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                            if (sm.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                                return 0;
-                            }
-                        }
+    let eval_entry = |e: &std::fs::DirEntry| -> u64 {
+        let Ok(ft) = e.file_type() else {
+            return 0;
+        };
+        if ft.is_symlink() {
+            return 0;
+        }
+        if ft.is_dir() {
+            let sub_path = e.path();
+            // Skip symlinks/junctions (reparse points): avoids cycles and double-counting.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if let Ok(sm) = e.metadata() {
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                    if (sm.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                        return 0;
                     }
-                    walk_parallel_bottom_up(&sub_path, depth + 1, force_full, collected)
-                } else {
-                    e.metadata().map(|m| m.len()).unwrap_or(0)
                 }
-            })
-            .sum()
+            }
+            walk_parallel_bottom_up(&sub_path, depth + 1, force_full, sequential, collected)
+        } else {
+            e.metadata().map(|m| m.len()).unwrap_or(0)
+        }
     };
-    let total: u64 = match bounded_size_pool() {
-        Some(pool) => pool.install(walk_entries),
-        None => walk_entries(),
+    let total: u64 = if sequential {
+        entries.iter().map(eval_entry).sum()
+    } else {
+        let walk_entries = || entries.par_iter().map(eval_entry).sum();
+        match bounded_size_pool() {
+            Some(pool) => pool.install(walk_entries),
+            None => walk_entries(),
+        }
     };
 
     // Cache intermediate directories (up to depth 16 to bound memory on huge trees while covering
@@ -394,22 +412,23 @@ pub fn ensure_persistent_cache_loaded() {
         }
 }
 
-/// Persist the current hashed folder-size index to disk atomically.
+/// Persist the current hashed folder-size index to disk atomically, keeping shallowest paths
+/// (drive roots and top-level directories) when truncating to 150,000 entries.
 pub fn save_persistent_cache() {
-    let snapshot: Vec<(PathBuf, u64, u64)> = {
+    let mut snapshot: Vec<(PathBuf, u64, u64)> = {
         let Ok(guard) = size_cache().read() else {
             return;
         };
         guard
             .iter()
             .filter(|(_, e)| !e.dirty)
-            .take(150_000)
             .map(|(p, e)| (p.clone(), e.sig, e.size))
             .collect()
     };
     if snapshot.is_empty() {
         return;
     }
+    truncate_snapshot_by_depth(&mut snapshot, 150_000);
     let path = persistent_cache_file_path();
     let tmp_path = path.with_extension("tsv.tmp");
     let mut out = String::with_capacity(snapshot.len() * 48);
@@ -441,9 +460,34 @@ fn maybe_persist_cache_throttled() {
     }
 }
 
+/// Returns the subset of `roots` that exist, are non-rotational (SSD/NVMe), and are not
+/// already cleanly cached in `size_cache()`.
+pub fn uncached_non_rotational_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    ensure_persistent_cache_loaded();
+    let guard = size_cache().read().ok();
+    roots
+        .iter()
+        .filter(|root| {
+            if !root.exists() {
+                return false;
+            }
+            if crate::platform::windows::drive_service::is_rotational_drive(root) {
+                return false;
+            }
+            let norm_root = normalize_key(root);
+            let is_cached = guard
+                .as_ref()
+                .and_then(|g| g.get(&norm_root))
+                .is_some_and(|e| !e.dirty);
+            !is_cached
+        })
+        .cloned()
+        .collect()
+}
+
 /// Scan all provided drive roots in a background thread, populating the persistent hashed cache
 /// bottom-up. When `force_full` is `false`, any folder whose `mtime` signature matches the
-/// persisted cache is reused without re-walking its subtree.
+/// persisted cache is reused without re-walking its subtree, and rotational HDDs are skipped.
 pub fn index_all_drives_background(drive_roots: Vec<PathBuf>, force_full: bool) {
     index_all_drives_background_with_progress(drive_roots, force_full, None);
 }
@@ -481,7 +525,6 @@ pub fn index_all_drives_background_with_progress(
         }
 
         ensure_persistent_cache_loaded();
-        let mut did_work = false;
         let mut cancelled = false;
         let mut done_drives = 0u64;
 
@@ -493,6 +536,11 @@ pub fn index_all_drives_background_with_progress(
                 break;
             }
             if !root.exists() {
+                done_drives += 1;
+                continue;
+            }
+            let sequential = crate::platform::windows::drive_service::is_rotational_drive(&root);
+            if !force_full && sequential {
                 done_drives += 1;
                 continue;
             }
@@ -516,9 +564,8 @@ pub fn index_all_drives_background_with_progress(
                 done_drives += 1;
                 continue;
             }
-            did_work = true;
             let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(2048));
-            let total = walk_parallel_bottom_up(&root, 0, force_full, &collected);
+            let total = walk_parallel_bottom_up(&root, 0, force_full, sequential, &collected);
             let root_sig = fast_dir_signature(&root).unwrap_or(0);
             if let Ok(mut guard) = size_cache().write() {
                 if let Ok(batch) = collected.into_inner() {
@@ -536,6 +583,7 @@ pub fn index_all_drives_background_with_progress(
                 );
                 CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
             }
+            save_persistent_cache();
             done_drives += 1;
             if let Some((ref engine, job_id)) = progress {
                 rt.block_on(engine.report_with_items(
@@ -547,9 +595,6 @@ pub fn index_all_drives_background_with_progress(
                     &root_label,
                 ));
             }
-        }
-        if did_work {
-            save_persistent_cache();
         }
         if let Some((ref engine, job_id)) = progress {
             if cancelled {
@@ -602,5 +647,22 @@ mod tests {
         let path = FilesPath::from(temp_dir.path().to_str().unwrap());
         let size = FolderSizeService::calculate_size(&path).await.unwrap();
         assert_eq!(size, 10);
+    }
+
+    #[test]
+    fn test_truncate_snapshot_by_depth_preserves_roots() {
+        let mut entries = vec![
+            (PathBuf::from(r"C:\a\b\c\d\deep1"), 1, 100),
+            (PathBuf::from(r"C:\"), 2, 5000),
+            (PathBuf::from(r"D:\a\b\c\deep2"), 3, 200),
+            (PathBuf::from(r"D:\"), 4, 9000),
+            (PathBuf::from(r"C:\Users"), 5, 3000),
+        ];
+        truncate_snapshot_by_depth(&mut entries, 3);
+        assert_eq!(entries.len(), 3);
+        let kept: HashSet<PathBuf> = entries.into_iter().map(|(p, _, _)| p).collect();
+        assert!(kept.contains(&PathBuf::from(r"C:\")));
+        assert!(kept.contains(&PathBuf::from(r"D:\")));
+        assert!(kept.contains(&PathBuf::from(r"C:\Users")));
     }
 }

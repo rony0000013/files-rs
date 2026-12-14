@@ -93,29 +93,37 @@ pub fn apply_render_backend(backend: &str) -> Result<()> {
         }
     }
 
-    let exe_path = std::env::current_exe()?;
-    let exe_str = exe_path.to_string_lossy().to_string();
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let (key, _) = hkcu.create_subkey("Software\\Microsoft\\DirectX\\UserGpuPreferences")?;
+    let backend_owned = backend.to_string();
+    std::thread::spawn(move || {
+        let Ok(exe_path) = std::env::current_exe() else {
+            return;
+        };
+        let exe_str = exe_path.to_string_lossy().to_string();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok((key, _)) = hkcu.create_subkey("Software\\Microsoft\\DirectX\\UserGpuPreferences")
+        else {
+            return;
+        };
 
-    let pref_value = match backend.to_ascii_lowercase().as_str() {
-        "igpu" => "GpuPreference=1;".to_string(),
-        "dgpu" => "GpuPreference=2;".to_string(),
-        "cpu" => {
-            let adapters = enumerate_gpu_adapters();
-            if let Some(sw) = adapters
-                .iter()
-                .find(|a| a.kind == AdapterKind::SoftwareCpu)
-            {
-                format!("SpecificAdapter={};GpuPreference=1;", sw.luid_str)
-            } else {
-                "GpuPreference=1;".to_string()
+        let pref_value = match backend_owned.to_ascii_lowercase().as_str() {
+            "igpu" => "GpuPreference=1;".to_string(),
+            "dgpu" => "GpuPreference=2;".to_string(),
+            "cpu" => {
+                let adapters = enumerate_gpu_adapters();
+                if let Some(sw) = adapters
+                    .iter()
+                    .find(|a| a.kind == AdapterKind::SoftwareCpu)
+                {
+                    format!("SpecificAdapter={};GpuPreference=1;", sw.luid_str)
+                } else {
+                    "GpuPreference=1;".to_string()
+                }
             }
-        }
-        _ => "GpuPreference=0;".to_string(),
-    };
+            _ => "GpuPreference=0;".to_string(),
+        };
 
-    key.set_value(&exe_str, &pref_value)?;
+        let _ = key.set_value(&exe_str, &pref_value);
+    });
     Ok(())
 }
 
