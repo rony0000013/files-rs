@@ -24,7 +24,7 @@ fn main() {
                     );
                 }
             }
-        } else {
+        } else if env::var("CARGO_FEATURE_PDFIUM").is_ok() {
             println!("cargo:warning=thirdparty/pdfium/pdfium.dll missing: using pure-Rust pdf-render fallback");
         }
 

@@ -761,12 +761,12 @@ fn dos_datetime_to_system_time(dt: Option<zip::DateTime>) -> Option<SystemTime> 
     }
 }
 
-fn filetime_to_system_time(ft: sevenz_rust::nt_time::FileTime) -> Option<SystemTime> {
-    let unix_secs = ft.to_unix_time();
-    if unix_secs >= 0 {
-        UNIX_EPOCH.checked_add(Duration::from_secs(unix_secs as u64))
-    } else {
+fn filetime_to_system_time(ft: sevenz_rust2::NtTime) -> Option<SystemTime> {
+    let raw: u64 = ft.into();
+    if raw == 0 {
         None
+    } else {
+        Some(SystemTime::from(ft))
     }
 }
 
@@ -1005,9 +1005,9 @@ impl ArchiveService {
     ) -> Result<ArchiveInventory> {
         let pwd = password
             .filter(|s| !s.is_empty())
-            .map(sevenz_rust::Password::from)
-            .unwrap_or_else(sevenz_rust::Password::empty);
-        let reader = sevenz_rust::SevenZReader::open(archive_path, pwd)
+            .map(sevenz_rust2::Password::from)
+            .unwrap_or_else(sevenz_rust2::Password::empty);
+        let reader = sevenz_rust2::ArchiveReader::open(archive_path, pwd)
             .map_err(|e| anyhow!("7z open failed (wrong password or corrupt archive): {}", e))?;
         let files = &reader.archive().files;
         if files.len() > policy.max_entries {
@@ -1305,9 +1305,9 @@ impl ArchiveService {
             ArchiveFormat::SevenZ => {
                 let pwd = password
                     .filter(|s| !s.is_empty())
-                    .map(sevenz_rust::Password::from)
-                    .unwrap_or_else(sevenz_rust::Password::empty);
-                let mut reader = sevenz_rust::SevenZReader::open(archive_path, pwd)
+                    .map(sevenz_rust2::Password::from)
+                    .unwrap_or_else(sevenz_rust2::Password::empty);
+                let mut reader = sevenz_rust2::ArchiveReader::open(archive_path, pwd)
                     .map_err(|e| anyhow!("7z error: {}", e))?;
                 let mut found = false;
                 let mut copy_err: Option<anyhow::Error> = None;
@@ -1677,9 +1677,9 @@ impl ArchiveService {
             .password
             .as_deref()
             .filter(|s| !s.is_empty())
-            .map(sevenz_rust::Password::from)
-            .unwrap_or_else(sevenz_rust::Password::empty);
-        let mut reader = sevenz_rust::SevenZReader::open(&opts.archive_path, pwd)
+            .map(sevenz_rust2::Password::from)
+            .unwrap_or_else(sevenz_rust2::Password::empty);
+        let mut reader = sevenz_rust2::ArchiveReader::open(&opts.archive_path, pwd)
             .map_err(|e| anyhow!("7z error: {}", e))?;
         let entries_total = reader.archive().files.len();
         if entries_total > opts.policy.max_entries {
@@ -1866,7 +1866,7 @@ impl ArchiveService {
         for item in source_items {
             let item_path = item.as_path();
             if item_path.is_dir() {
-                let walk = jwalk::WalkDir::new(item_path)
+                let walk = walkdir::WalkDir::new(item_path)
                     .into_iter()
                     .filter_map(|e| e.ok());
                 for entry in walk {
@@ -1886,7 +1886,7 @@ impl ArchiveService {
                         zip.add_directory(zip_name, options)?;
                     } else {
                         zip.start_file(zip_name, options)?;
-                        let mut f = std::fs::File::open(&entry_path)?;
+                        let mut f = std::fs::File::open(entry_path)?;
                         std::io::copy(&mut f, &mut zip)?;
                     }
                 }

@@ -430,8 +430,8 @@ async fn copy_tree_adaptive(
     errors: &mut Vec<String>,
 ) {
     let is_hdd = roots.iter().any(|(s, d)| {
-        crate::platform::windows::drive_service::is_rotational_drive(s)
-            || crate::platform::windows::drive_service::is_rotational_drive(d)
+        crate::platform::drives::is_rotational_drive(s)
+            || crate::platform::drives::is_rotational_drive(d)
     });
     let verify = VERIFY_COPIED_FILES.load(Ordering::Relaxed);
     let speed_limit_bps = SPEED_LIMIT_BYTES_PER_SEC.load(Ordering::Relaxed);
@@ -855,7 +855,7 @@ pub async fn run_delete_job_recorded(
                 .await;
             let chunk_vec = chunk.to_vec();
             let (mut ok_paths, mut err_msgs) = tokio::task::spawn_blocking(move || {
-                crate::platform::windows::recycle_bin_service::fast_recycle_batch(&chunk_vec)
+                crate::platform::recycle_bin::fast_recycle_batch(&chunk_vec)
             })
             .await
             .unwrap_or_else(|e| (Vec::new(), vec![format!("recycle task failed: {e}")]));

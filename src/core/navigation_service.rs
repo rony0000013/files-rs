@@ -15,10 +15,7 @@ impl NavigationService {
     }
 
     pub fn get_home_path() -> Result<FilesPath> {
-        let user_dirs = directories::UserDirs::new()
-            .ok_or_else(|| anyhow!("Could not find user directories"))?;
-
-        let home = user_dirs.home_dir().to_path_buf();
+        let home = dirs::home_dir().ok_or_else(|| anyhow!("Could not find home directory"))?;
 
         Ok(FilesPath::new(home))
     }

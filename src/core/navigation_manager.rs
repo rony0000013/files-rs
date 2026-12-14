@@ -303,8 +303,8 @@ impl TabManagerState {
     /// Add a new tab that displays the Settings page.
     pub fn add_settings_tab(&mut self) {
         use crate::ui::views::types::ViewTarget;
-        let home = directories::UserDirs::new()
-            .map(|d| FilesPath::new(d.home_dir()))
+        let home = dirs::home_dir()
+            .map(FilesPath::new)
             .unwrap_or_else(|| FilesPath::from(if cfg!(windows) { "C:\\" } else { "/" }));
         let mut tab = TabState::new(home, ViewMode::Details);
         tab.target = ViewTarget::Settings;
@@ -338,8 +338,8 @@ impl TabManagerState {
         }
         // Reset the remaining tab to home
         if let Some(tab) = self.tabs.first_mut() {
-            let home = directories::UserDirs::new()
-                .map(|d| FilesPath::new(d.home_dir()))
+            let home = dirs::home_dir()
+                .map(FilesPath::new)
                 .unwrap_or_else(|| FilesPath::from(if cfg!(windows) { "C:\\" } else { "/" }));
             tab.target = TabState::target_for_path(&home);
             tab.path = home;

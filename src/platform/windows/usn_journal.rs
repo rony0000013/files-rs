@@ -83,9 +83,7 @@ pub fn index_drive_background(root: PathBuf, include_rotational: bool) {
             if !root.exists() {
                 return;
             }
-            if !include_rotational
-                && crate::platform::windows::drive_service::is_rotational_drive(&root)
-            {
+            if !include_rotational && crate::platform::drives::is_rotational_drive(&root) {
                 return;
             }
             let guard = crate::core::perf::cancellable_load::CancelGuard::new();
@@ -139,15 +137,14 @@ pub fn index_drive_background(root: PathBuf, include_rotational: bool) {
                 }
             }
             local_idx.mark_ready();
-            if let Ok(mut global) = crate::domain::name_index::global_name_index().write() {
-                if global.entry_count() == 0 {
-                    *global = local_idx;
-                } else {
-                    global.merge_from(&local_idx);
-                }
-                let cache_path = crate::domain::name_index::default_index_cache_path();
-                let _ = global.save_to_disk(&cache_path);
+            let mut global = crate::domain::name_index::global_name_index().write();
+            if global.entry_count() == 0 {
+                *global = local_idx;
+            } else {
+                global.merge_from(&local_idx);
             }
+            let cache_path = crate::domain::name_index::default_index_cache_path();
+            let _ = global.save_to_disk(&cache_path);
         })
         .ok();
 }

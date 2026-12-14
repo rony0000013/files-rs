@@ -955,7 +955,7 @@ impl CustomPropertiesState {
 
     /// Get human-readable file size (short, e.g. `"1.0 MiB"`)
     pub fn formatted_size(&self) -> String {
-        bytesize::ByteSize(self.size).to_string()
+        crate::ui::views::helpers::format_size(self.size)
     }
 
     /// Get Files-community / Windows Properties long size string: e.g. `"1.07 MiB (1,124,699 bytes)"`
@@ -1151,7 +1151,7 @@ pub fn format_size_with_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{} B ({} bytes)", bytes, format_with_commas(bytes))
     } else {
-        let human = bytesize::ByteSize(bytes).to_string();
+        let human = crate::ui::views::helpers::format_size(bytes);
         format!("{} ({} bytes)", human, format_with_commas(bytes))
     }
 }
@@ -2983,14 +2983,14 @@ mod tests {
     fn test_custom_properties_state_formatted_size() {
         let mut state = CustomPropertiesState::default();
         state.size = 1024;
-        assert_eq!(state.formatted_size(), "1.0 KiB");
-        assert_eq!(state.formatted_size_with_bytes(), "1.0 KiB (1,024 bytes)");
+        assert_eq!(state.formatted_size(), "1.0 KB");
+        assert_eq!(state.formatted_size_with_bytes(), "1.0 KB (1,024 bytes)");
 
         state.size = 1024 * 1024;
-        assert_eq!(state.formatted_size(), "1.0 MiB");
+        assert_eq!(state.formatted_size(), "1.0 MB");
 
         state.size = 1024 * 1024 * 1024;
-        assert_eq!(state.formatted_size(), "1.0 GiB");
+        assert_eq!(state.formatted_size(), "1.0 GB");
     }
 
     #[test]

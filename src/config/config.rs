@@ -1018,9 +1018,8 @@ impl Default for AppConfig {
 impl AppConfig {
     /// Returns the path to the config file in the user's config directory.
     pub fn config_path() -> PathBuf {
-        if let Some(proj_dirs) = directories::ProjectDirs::from("com", "files-rs", "Files-Rust") {
-            let config_dir = proj_dirs.config_dir();
-            config_dir.join("settings.json")
+        if let Some(cfg_dir) = dirs::config_dir() {
+            cfg_dir.join("files-rs").join("Files-Rust").join("config").join("settings.json")
         } else {
             PathBuf::from("settings.json")
         }

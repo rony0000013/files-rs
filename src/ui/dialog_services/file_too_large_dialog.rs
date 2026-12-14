@@ -65,12 +65,12 @@ impl FileTooLargeState {
 
     /// Get file size formatted
     pub fn formatted_file_size(&self) -> String {
-        bytesize::ByteSize(self.file_size).to_string()
+        crate::ui::views::helpers::format_size(self.file_size)
     }
 
     /// Get size limit formatted
     pub fn formatted_limit(&self) -> String {
-        bytesize::ByteSize(self.size_limit).to_string()
+        crate::ui::views::helpers::format_size(self.size_limit)
     }
 
     /// Check if the action is to open anyway
@@ -134,16 +134,16 @@ mod tests {
     fn test_file_too_large_state_formatted_file_size() {
         let mut state = FileTooLargeState::default();
         state.file_size = 1024 * 1024;
-        assert_eq!(state.formatted_file_size(), "1.0 MiB");
+        assert_eq!(state.formatted_file_size(), "1.0 MB");
         state.file_size = 1024 * 1024 * 1024;
-        assert_eq!(state.formatted_file_size(), "1.0 GiB");
+        assert_eq!(state.formatted_file_size(), "1.0 GB");
     }
 
     #[test]
     fn test_file_too_large_state_formatted_limit() {
         let mut state = FileTooLargeState::default();
         state.size_limit = 10 * 1024 * 1024;
-        assert_eq!(state.formatted_limit(), "10.0 MiB");
+        assert_eq!(state.formatted_limit(), "10.0 MB");
     }
 
     #[test]

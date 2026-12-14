@@ -1,9 +1,10 @@
 use crate::core::path_util::FilesPath;
 use anyhow::Result;
-use std::collections::{HashMap, HashSet};
+use parking_lot::{Mutex, RwLock};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct FolderSizeService;
@@ -52,14 +53,14 @@ static DRIVE_INDEXING_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PERSISTENT_CACHE_LOADED: AtomicBool = AtomicBool::new(false);
 static LAST_PERSIST_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
 
-fn size_cache() -> &'static RwLock<HashMap<PathBuf, CacheEntry>> {
-    static CACHE: OnceLock<RwLock<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(HashMap::with_capacity(16_384)))
+fn size_cache() -> &'static RwLock<FxHashMap<PathBuf, CacheEntry>> {
+    static CACHE: OnceLock<RwLock<FxHashMap<PathBuf, CacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(FxHashMap::with_capacity_and_hasher(16_384, Default::default())))
 }
 
-fn in_flight_dirs() -> &'static Mutex<HashSet<PathBuf>> {
-    static IN_FLIGHT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+fn in_flight_dirs() -> &'static Mutex<FxHashSet<PathBuf>> {
+    static IN_FLIGHT: OnceLock<Mutex<FxHashSet<PathBuf>>> = OnceLock::new();
+    IN_FLIGHT.get_or_init(|| Mutex::new(FxHashSet::default()))
 }
 
 /// Normalize a path key so trailing-slash or case differences on Windows don't miss cache.
@@ -97,7 +98,7 @@ fn fast_dir_signature(dir: &Path) -> Option<u64> {
 #[inline]
 pub fn peek_cached_size(dir: &Path) -> Option<u64> {
     let key = normalize_key(dir);
-    let guard = size_cache().try_read().ok()?;
+    let guard = size_cache().try_read()?;
     guard.get(&key).filter(|e| !e.dirty).map(|e| e.size)
 }
 
@@ -105,11 +106,12 @@ pub fn peek_cached_size(dir: &Path) -> Option<u64> {
 /// directory enumeration. If an entry exists and is not marked dirty, returns its cached size.
 pub fn cached_size(dir: &Path) -> Option<u64> {
     let key = normalize_key(dir);
-    if let Ok(guard) = size_cache().try_read()
+    if let Some(guard) = size_cache().try_read()
         && let Some(entry) = guard.get(&key)
-            && !entry.dirty {
-                return Some(entry.size);
-            }
+        && !entry.dirty
+    {
+        return Some(entry.size);
+    }
     None
 }
 
@@ -127,7 +129,8 @@ pub fn is_drive_indexing() -> bool {
 
 /// Clear all in-memory and persisted folder size cache entries.
 pub fn clear_cache() {
-    if let Ok(mut guard) = size_cache().write() {
+    {
+        let mut guard = size_cache().write();
         guard.clear();
         CACHED_FOLDER_COUNT.store(0, Ordering::Relaxed);
     }
@@ -138,9 +141,7 @@ pub fn clear_cache() {
 /// Mark `changed_path` and every ancestor directory up to the drive root as dirty so that
 /// only the modified branch is recomputed on next access or background refresh.
 pub fn invalidate_path_and_ancestors(changed_path: &Path) {
-    let Ok(mut guard) = size_cache().write() else {
-        return;
-    };
+    let mut guard = size_cache().write();
     let mut cur = Some(changed_path);
     while let Some(p) = cur {
         let key = normalize_key(p);
@@ -175,25 +176,25 @@ pub fn compute_and_store(dir: &Path) -> u64 {
     let key = normalize_key(dir);
     // Fast path: if already cached, clean, and signature matches non-zero, return immediately.
     let current_sig = fast_dir_signature(dir).unwrap_or(0);
-    if let Ok(guard) = size_cache().read()
-        && let Some(entry) = guard.get(&key)
-            && !entry.dirty && current_sig != 0 && entry.sig == current_sig {
-                return entry.size;
-            }
+    {
+        let guard = size_cache().read();
+        if let Some(entry) = guard.get(&key)
+            && !entry.dirty
+            && current_sig != 0
+            && entry.sig == current_sig
+        {
+            return entry.size;
+        }
+    }
     // Deduplicate concurrent walks of the exact same directory.
     struct InFlightGuard(PathBuf);
     impl Drop for InFlightGuard {
         fn drop(&mut self) {
-            if let Ok(mut inflight) = in_flight_dirs().lock() {
-                inflight.remove(&self.0);
-            }
+            in_flight_dirs().lock().remove(&self.0);
         }
     }
     let _in_flight_guard = {
-        let mut acquired = false;
-        if let Ok(mut inflight) = in_flight_dirs().lock() {
-            acquired = inflight.insert(key.clone());
-        }
+        let acquired = in_flight_dirs().lock().insert(key.clone());
         if !acquired {
             std::thread::sleep(std::time::Duration::from_millis(25));
             if let Some(sz) = peek_cached_size(dir) {
@@ -205,16 +206,15 @@ pub fn compute_and_store(dir: &Path) -> u64 {
         }
     };
 
-    let sequential = crate::platform::windows::drive_service::is_rotational_drive(dir);
+    let sequential = crate::platform::drives::is_rotational_drive(dir);
     let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(256));
     let total = walk_parallel_bottom_up(dir, 0, false, sequential, &collected);
 
     // Batch-insert all discovered subfolder sizes + root size in a single write lock.
-    if let Ok(mut guard) = size_cache().write() {
-        if let Ok(batch) = collected.into_inner() {
-            for (p, entry) in batch {
-                guard.insert(p, entry);
-            }
+    {
+        let mut guard = size_cache().write();
+        for (p, entry) in collected.into_inner() {
+            guard.insert(p, entry);
         }
         guard.insert(
             key.clone(),
@@ -291,12 +291,16 @@ fn walk_parallel_bottom_up(
 
     let norm_dir = normalize_key(dir);
     let dir_sig = fast_dir_signature(dir).unwrap_or(0);
-    if !force_full && depth > 0
-        && let Ok(guard) = size_cache().try_read()
-            && let Some(existing) = guard.get(&norm_dir)
-                && !existing.dirty && dir_sig != 0 && existing.sig == dir_sig {
-                    return existing.size;
-                }
+    if !force_full
+        && depth > 0
+        && let Some(guard) = size_cache().try_read()
+        && let Some(existing) = guard.get(&norm_dir)
+        && !existing.dirty
+        && dir_sig != 0
+        && existing.sig == dir_sig
+    {
+        return existing.size;
+    }
 
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
@@ -339,28 +343,27 @@ fn walk_parallel_bottom_up(
 
     // Cache intermediate directories (up to depth 16 to bound memory on huge trees while covering
     // all normal user navigation depths).
-    if depth <= 16
-        && let Ok(mut batch) = collected.lock() {
-            batch.push((
-                norm_dir,
-                CacheEntry {
-                    sig: dir_sig,
-                    size: total,
-                    dirty: false,
-                },
-            ));
-            // Flush in chunks if the batch grows large during a full-drive walk
-            if batch.len() >= 2048 {
-                let drained: Vec<(PathBuf, CacheEntry)> = batch.drain(..).collect();
-                drop(batch);
-                if let Ok(mut guard) = size_cache().write() {
-                    for (p, entry) in drained {
-                        guard.insert(p, entry);
-                    }
-                    CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
-                }
+    if depth <= 16 {
+        let mut batch = collected.lock();
+        batch.push((
+            norm_dir,
+            CacheEntry {
+                sig: dir_sig,
+                size: total,
+                dirty: false,
+            },
+        ));
+        // Flush in chunks if the batch grows large during a full-drive walk
+        if batch.len() >= 2048 {
+            let drained: Vec<(PathBuf, CacheEntry)> = batch.drain(..).collect();
+            drop(batch);
+            let mut guard = size_cache().write();
+            for (p, entry) in drained {
+                guard.insert(p, entry);
             }
+            CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
         }
+    }
 
     total
 }
@@ -384,7 +387,7 @@ pub fn ensure_persistent_cache_loaded() {
     let Ok(contents) = std::fs::read_to_string(&path) else {
         return;
     };
-    let mut loaded = HashMap::with_capacity(16_384);
+    let mut loaded = FxHashMap::with_capacity_and_hasher(16_384, Default::default());
     for line in contents.lines() {
         let mut parts = line.splitn(3, '\t');
         let (Some(sig_s), Some(size_s), Some(path_s)) =
@@ -403,22 +406,20 @@ pub fn ensure_persistent_cache_loaded() {
             );
         }
     }
-    if !loaded.is_empty()
-        && let Ok(mut guard) = size_cache().write() {
-            for (k, v) in loaded {
-                guard.entry(k).or_insert(v);
-            }
-            CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
+    if !loaded.is_empty() {
+        let mut guard = size_cache().write();
+        for (k, v) in loaded {
+            guard.entry(k).or_insert(v);
         }
+        CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
+    }
 }
 
 /// Persist the current hashed folder-size index to disk atomically, keeping shallowest paths
 /// (drive roots and top-level directories) when truncating to 150,000 entries.
 pub fn save_persistent_cache() {
     let mut snapshot: Vec<(PathBuf, u64, u64)> = {
-        let Ok(guard) = size_cache().read() else {
-            return;
-        };
+        let guard = size_cache().read();
         guard
             .iter()
             .filter(|(_, e)| !e.dirty)
@@ -464,21 +465,18 @@ fn maybe_persist_cache_throttled() {
 /// already cleanly cached in `size_cache()`.
 pub fn uncached_non_rotational_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     ensure_persistent_cache_loaded();
-    let guard = size_cache().read().ok();
+    let guard = size_cache().read();
     roots
         .iter()
         .filter(|root| {
             if !root.exists() {
                 return false;
             }
-            if crate::platform::windows::drive_service::is_rotational_drive(root) {
+            if crate::platform::drives::is_rotational_drive(root) {
                 return false;
             }
             let norm_root = normalize_key(root);
-            let is_cached = guard
-                .as_ref()
-                .and_then(|g| g.get(&norm_root))
-                .is_some_and(|e| !e.dirty);
+            let is_cached = guard.get(&norm_root).is_some_and(|e| !e.dirty);
             !is_cached
         })
         .cloned()
@@ -539,7 +537,7 @@ pub fn index_all_drives_background_with_progress(
                 done_drives += 1;
                 continue;
             }
-            let sequential = crate::platform::windows::drive_service::is_rotational_drive(&root);
+            let sequential = crate::platform::drives::is_rotational_drive(&root);
             if !force_full && sequential {
                 done_drives += 1;
                 continue;
@@ -558,8 +556,7 @@ pub fn index_all_drives_background_with_progress(
             let norm_root = normalize_key(&root);
             if !force_full
                 && cached_folder_count() > 0
-                && let Ok(guard) = size_cache().read()
-                && guard.get(&norm_root).is_some_and(|e| !e.dirty)
+                && size_cache().read().get(&norm_root).is_some_and(|e| !e.dirty)
             {
                 done_drives += 1;
                 continue;
@@ -567,11 +564,10 @@ pub fn index_all_drives_background_with_progress(
             let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(2048));
             let total = walk_parallel_bottom_up(&root, 0, force_full, sequential, &collected);
             let root_sig = fast_dir_signature(&root).unwrap_or(0);
-            if let Ok(mut guard) = size_cache().write() {
-                if let Ok(batch) = collected.into_inner() {
-                    for (p, entry) in batch {
-                        guard.insert(p, entry);
-                    }
+            {
+                let mut guard = size_cache().write();
+                for (p, entry) in collected.into_inner() {
+                    guard.insert(p, entry);
                 }
                 guard.insert(
                     norm_root,
@@ -660,7 +656,7 @@ mod tests {
         ];
         truncate_snapshot_by_depth(&mut entries, 3);
         assert_eq!(entries.len(), 3);
-        let kept: HashSet<PathBuf> = entries.into_iter().map(|(p, _, _)| p).collect();
+        let kept: FxHashSet<PathBuf> = entries.into_iter().map(|(p, _, _)| p).collect();
         assert!(kept.contains(&PathBuf::from(r"C:\")));
         assert!(kept.contains(&PathBuf::from(r"D:\")));
         assert!(kept.contains(&PathBuf::from(r"C:\Users")));

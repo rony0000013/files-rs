@@ -5767,7 +5767,7 @@ impl AppWindow {
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
         let bg = cx.background_executor().spawn(async move {
-            crate::platform::windows::ocr_service::recognize_image_text(&p)
+            crate::platform::ocr::recognize_image_text(&p)
         });
         cx.foreground_executor()
             .spawn(async move {

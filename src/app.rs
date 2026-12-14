@@ -352,9 +352,8 @@ impl AppWindow {
             std::thread::spawn(|| {
                 crate::storage::folder_size::ensure_persistent_cache_loaded();
                 let idx_path = crate::domain::name_index::default_index_cache_path();
-                if idx_path.is_file()
-                    && let Ok(mut idx) = crate::domain::name_index::global_name_index().write()
-                {
+                if idx_path.is_file() {
+                    let mut idx = crate::domain::name_index::global_name_index().write();
                     let _ = idx.load_from_disk(&idx_path);
                 }
             });
@@ -7840,9 +7839,8 @@ impl AppWindow {
         let mut results: Vec<SearchResult> = Vec::new();
         let max_results = 600usize;
 
-        let walker = jwalk::WalkDir::new(root)
+        let walker = walkdir::WalkDir::new(root)
             .max_depth(8)
-            .skip_hidden(!options.include_hidden)
             .follow_links(false);
 
         for entry_res in walker {
@@ -7852,11 +7850,14 @@ impl AppWindow {
             let Ok(entry) = entry_res else {
                 continue;
             };
-            if entry.depth == 0 {
+            if entry.depth() == 0 {
                 continue;
             }
-            let path_buf = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
+            if !options.include_hidden && name.starts_with('.') {
+                continue;
+            }
+            let path_buf = entry.path().to_path_buf();
             let is_dir = entry.file_type().is_dir();
             let md = entry.metadata().ok();
             let size = if is_dir {

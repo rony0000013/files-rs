@@ -33,21 +33,21 @@ impl BenchResult {
     }
 }
 
-/// Time how long it takes to enumerate a directory using jwalk.
+/// Time how long it takes to enumerate a directory using walkdir (depth 1).
 pub fn bench_jwalk(path: &Path) -> Result<BenchResult, String> {
     if !path.exists() {
         return Err(format!("Path does not exist: {}", path.display()));
     }
     let start = Instant::now();
     let mut count = 0;
-    for entry in jwalk::WalkDir::new(path).min_depth(1).max_depth(1) {
+    for entry in walkdir::WalkDir::new(path).min_depth(1).max_depth(1) {
         match entry {
             Ok(_) => count += 1,
             Err(e) => return Err(e.to_string()),
         }
     }
     let duration = start.elapsed();
-    Ok(BenchResult::new("jwalk", path, count, duration))
+    Ok(BenchResult::new("walkdir", path, count, duration))
 }
 
 /// Time how long it takes to enumerate a directory using std::fs::read_dir.
@@ -107,7 +107,7 @@ mod tests {
     fn test_bench_empty_dir() {
         let tmp = TempDir::new().unwrap();
         let result = bench_jwalk(tmp.path()).unwrap();
-        assert_eq!(result.method, "jwalk");
+        assert_eq!(result.method, "walkdir");
         let _ = result.file_count;
         assert!(result.duration.as_secs_f64() >= 0.0);
     }

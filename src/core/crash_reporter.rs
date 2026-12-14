@@ -16,82 +16,96 @@ pub fn is_sentry_active() -> bool {
     SENTRY_ACTIVE.load(Ordering::Relaxed)
 }
 
-/// Crash reporter that wraps the Sentry SDK.
+/// Crash reporter that wraps the Sentry SDK (when compiled with `--features telemetry`).
 pub struct CrashReporter {
-    /// The Sentry client init guard. When dropped, Sentry flushes events.
+    #[cfg(feature = "telemetry")]
     _guard: Option<sentry::ClientInitGuard>,
+    #[cfg(not(feature = "telemetry"))]
+    _active: bool,
 }
 
 impl CrashReporter {
     /// Initialize the crash reporter.
     ///
-    /// Reads `SENTRY_DSN` from the environment. If present, initializes the
-    /// Sentry SDK. If absent, returns a no-op instance.
+    /// Reads `SENTRY_DSN` from the environment. If present (and `telemetry` feature enabled),
+    /// initializes the Sentry SDK. If absent, returns a no-op instance.
     pub fn init() -> Self {
-        match std::env::var("SENTRY_DSN") {
-            Ok(dsn) if !dsn.is_empty() => {
-                let dsn_str = dsn.trim().to_string();
+        #[cfg(feature = "telemetry")]
+        {
+            match std::env::var("SENTRY_DSN") {
+                Ok(dsn) if !dsn.is_empty() => {
+                    let dsn_str = dsn.trim().to_string();
 
-                tracing::info!("SENTRY_DSN found — initializing Sentry crash reporter");
+                    tracing::info!("SENTRY_DSN found — initializing Sentry crash reporter");
 
-                let mut options = sentry::ClientOptions::new();
-                options.release = Some(format!("files-rs@{}", env!("CARGO_PKG_VERSION")).into());
-                options.environment = Some(
-                    std::env::var("SENTRY_ENVIRONMENT")
-                        .unwrap_or_else(|_| "production".to_string())
-                        .into(),
-                );
-                options.auto_session_tracking = true;
-                let guard = sentry::init((dsn_str, options));
+                    let mut options = sentry::ClientOptions::new();
+                    options.release = Some(format!("files-rs@{}", env!("CARGO_PKG_VERSION")).into());
+                    options.environment = Some(
+                        std::env::var("SENTRY_ENVIRONMENT")
+                            .unwrap_or_else(|_| "production".to_string())
+                            .into(),
+                    );
+                    options.auto_session_tracking = true;
+                    let guard = sentry::init((dsn_str, options));
 
-                // Configure sentry-tracing integration (breadcrumbs from tracing events)
-                // In sentry 0.34, this is automatic via the `tracing` feature
+                    SENTRY_ACTIVE.store(true, Ordering::Relaxed);
 
-                SENTRY_ACTIVE.store(true, Ordering::Relaxed);
+                    tracing::debug!("Sentry crash reporter initialized successfully");
 
-                tracing::debug!("Sentry crash reporter initialized successfully");
-
-                Self {
-                    _guard: Some(guard),
+                    Self {
+                        _guard: Some(guard),
+                    }
+                }
+                _ => {
+                    tracing::debug!("SENTRY_DSN not set — crash reporter disabled");
+                    Self { _guard: None }
                 }
             }
-            _ => {
-                tracing::debug!("SENTRY_DSN not set — crash reporter disabled");
-                Self { _guard: None }
-            }
+        }
+        #[cfg(not(feature = "telemetry"))]
+        {
+            Self { _active: false }
         }
     }
 
     /// Check whether Sentry is currently active.
     pub fn is_active(&self) -> bool {
-        self._guard.is_some()
+        #[cfg(feature = "telemetry")]
+        {
+            self._guard.is_some()
+        }
+        #[cfg(not(feature = "telemetry"))]
+        {
+            self._active
+        }
     }
 
     /// Send a custom error message to Sentry.
     pub fn capture_message(&self, message: &str) -> bool {
+        #[cfg(feature = "telemetry")]
         if self._guard.is_some() {
             sentry::capture_message(message, sentry::Level::Error);
-            true
-        } else {
-            false
+            return true;
         }
+        let _ = message;
+        false
     }
 
     /// Send an error event to Sentry.
     pub fn capture_error(&self, error: &dyn std::error::Error) -> bool {
+        #[cfg(feature = "telemetry")]
         if self._guard.is_some() {
             sentry::capture_error(error);
-            true
-        } else {
-            false
+            return true;
         }
+        let _ = error;
+        false
     }
 
     /// Manually flush pending events.
     pub fn flush(&self) {
+        #[cfg(feature = "telemetry")]
         if self._guard.is_some() {
-            // Dropping the guard flushes automatically.
-            // Manual flush is not directly exposed in sentry 0.34 as a free function.
             tracing::debug!("Sentry flush requested — events will flush on shutdown");
         }
     }

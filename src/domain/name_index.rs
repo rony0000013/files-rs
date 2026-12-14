@@ -1,10 +1,11 @@
 //! Compact string-interned global filename index for sub-second drive-wide search.
 
 use nucleo::{Config, Matcher, Utf32Str};
-use std::collections::HashMap;
+use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::OnceLock;
 
 const INDEX_MAGIC: &[u8; 8] = b"FRNI0001";
 
@@ -20,7 +21,7 @@ pub struct IndexedEntry {
 #[derive(Default)]
 pub struct GlobalNameIndex {
     interned_names: Vec<String>,
-    name_to_id: HashMap<String, u32>,
+    name_to_id: FxHashMap<String, u32>,
     entries: Vec<IndexedEntry>,
     ready: bool,
 }
@@ -139,7 +140,7 @@ impl GlobalNameIndex {
         let needle_chars: Vec<char> = q_lower.chars().collect();
         let needle = Utf32Str::Unicode(&needle_chars);
 
-        let mut matched_names: HashMap<u32, u32> = HashMap::new();
+        let mut matched_names: FxHashMap<u32, u32> = FxHashMap::default();
         for (id, name) in self.interned_names.iter().enumerate() {
             let lower = name.to_ascii_lowercase();
             if lower == q_lower {
@@ -233,7 +234,10 @@ impl GlobalNameIndex {
         r.read_exact(&mut u32_buf)?;
         let name_count = u32::from_le_bytes(u32_buf) as usize;
         let mut interned_names = Vec::with_capacity(name_count.min(1_000_000));
-        let mut name_to_id = HashMap::with_capacity(name_count.min(1_000_000));
+        let mut name_to_id = FxHashMap::with_capacity_and_hasher(
+            name_count.min(1_000_000),
+            Default::default(),
+        );
         for id in 0..name_count {
             r.read_exact(&mut u32_buf)?;
             let len = u32::from_le_bytes(u32_buf) as usize;
@@ -297,10 +301,7 @@ pub fn global_name_index() -> &'static RwLock<GlobalNameIndex> {
 }
 
 pub fn search_global(query: &str, scope_root: Option<&Path>, limit: usize) -> Vec<PathBuf> {
-    global_name_index()
-        .read()
-        .map(|idx| idx.search(query, scope_root, limit))
-        .unwrap_or_default()
+    global_name_index().read().search(query, scope_root, limit)
 }
 
 #[cfg(test)]

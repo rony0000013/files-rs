@@ -1,4 +1,3 @@
-use directories::UserDirs;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -50,11 +49,6 @@ impl FilesPath {
             windows::Win32::System::Com::CoTaskMemFree(Some(path_ptr.as_ptr() as *const _));
             Ok(Self::new(PathBuf::from(path_str?)))
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn user_dirs() -> Option<UserDirs> {
-        UserDirs::new()
     }
 
     pub fn ancestors(&self) -> Vec<Self> {
@@ -121,12 +115,11 @@ impl FilesPath {
         }
         #[cfg(not(windows))]
         {
-            let user_dirs = UserDirs::new();
             let resolved = match folder_name {
-                "Documents" => user_dirs.and_then(|u| u.document_dir().map(PathBuf::from)),
-                "Pictures" => user_dirs.and_then(|u| u.picture_dir().map(PathBuf::from)),
-                "Music" => user_dirs.and_then(|u| u.audio_dir().map(PathBuf::from)),
-                "Videos" => user_dirs.and_then(|u| u.video_dir().map(PathBuf::from)),
+                "Documents" => dirs::document_dir(),
+                "Pictures" => dirs::picture_dir(),
+                "Music" => dirs::audio_dir(),
+                "Videos" => dirs::video_dir(),
                 "MyComputerFolder" => Some(PathBuf::from("/")),
                 _ => None,
             };

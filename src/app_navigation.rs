@@ -646,7 +646,7 @@ impl AppWindow {
                             let mut used_fast_list = false;
                             #[cfg(windows)]
                             {
-                                match crate::platform::windows::fast_list::fast_list_directory(
+                                match crate::platform::fast_list::fast_list_directory(
                                     p.as_path(),
                                     &token_p1,
                                 ) {

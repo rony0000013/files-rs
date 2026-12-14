@@ -1,7 +1,6 @@
 use crate::core::path_util::FilesPath;
 use crate::platform::windows::cloud_filter_service::CloudSyncStatus;
 use anyhow::Result;
-use async_trait::async_trait;
 use notify::{Config, Event, EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
@@ -33,7 +32,7 @@ pub struct StorableItem {
     pub metadata: FileMetadata,
 }
 
-#[async_trait]
+#[allow(async_fn_in_trait)]
 pub trait StorageService {
     async fn list_directory(&self, path: &FilesPath) -> Result<Vec<StorableItem>>;
     async fn get_metadata(&self, path: &FilesPath) -> Result<StorableItem>;
@@ -43,8 +42,6 @@ pub trait StorageService {
 
 pub struct LocalFileSystem;
 
-#[async_trait]
-#[allow(dead_code)]
 impl StorageService for LocalFileSystem {
     #[tracing::instrument(skip(self))]
     async fn list_directory(&self, path: &FilesPath) -> Result<Vec<StorableItem>> {
@@ -177,7 +174,7 @@ pub enum FileEvent {
     Renamed(FilesPath, FilesPath),
 }
 
-#[async_trait]
+#[allow(async_fn_in_trait)]
 pub trait FileOperationService {
     async fn delete(&self, path: &FilesPath) -> Result<()>;
     async fn rename(&self, path: &FilesPath, new_name: &str) -> Result<()>;
@@ -190,7 +187,6 @@ pub trait FileOperationService {
 
 pub struct DefaultFileOperationService;
 
-#[async_trait]
 impl FileOperationService for DefaultFileOperationService {
     async fn delete(&self, path: &FilesPath) -> Result<()> {
         tracing::info!("Deleting {:?} via trash...", path.as_path());
@@ -256,7 +252,7 @@ impl FileOperationService for DefaultFileOperationService {
 pub struct WindowsFileOperationService;
 
 #[cfg(windows)]
-#[async_trait]
+#[allow(dead_code)]
 impl FileOperationService for WindowsFileOperationService {
     async fn delete(&self, path: &FilesPath) -> Result<()> {
         tracing::info!("Deleting {:?} via Windows Recycle Bin...", path.as_path());

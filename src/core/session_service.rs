@@ -93,9 +93,12 @@ impl SessionService {
 
     /// Path to the session marker file (used by config dir).
     pub fn default_session_path() -> PathBuf {
-        if let Some(proj_dirs) = directories::ProjectDirs::from("com", "files-rs", "Files-Rust") {
-            let data_dir = proj_dirs.data_local_dir();
-            data_dir.join("session.json")
+        if let Some(data_local) = dirs::data_local_dir() {
+            data_local
+                .join("files-rs")
+                .join("Files-Rust")
+                .join("data")
+                .join("session.json")
         } else {
             PathBuf::from("session.json")
         }

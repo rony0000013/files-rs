@@ -12,8 +12,8 @@ impl Logger {
     /// The file output uses daily rotation.
     pub fn init() -> Self {
         // 1. Define the directory for logs using the directories crate
-        let log_dir = directories::ProjectDirs::from("", "", "files-rs")
-            .map(|dirs| dirs.data_dir().join("logs"))
+        let log_dir = dirs::data_dir()
+            .map(|d| d.join("files-rs").join("data").join("logs"))
             .unwrap_or_else(|| PathBuf::from("logs"));
         let _ = std::fs::create_dir_all(&log_dir);
 

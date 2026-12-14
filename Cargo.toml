@@ -7,23 +7,24 @@ edition = "2024"
 name = "files-gpui"
 path = "src/main.rs"
 
+[features]
+default = []
+telemetry = ["dep:sentry"]
+pdfium = ["dep:pdfium-render"]
+
 [dependencies]
 chrono = "0.4"
-tokio = { version = "1.54", features = ["full"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
 futures = "0.3"
 walkdir = "2.5.1"
-async-trait = "0.1.92"
 notify = "9.0.0"
 dunce = "1.0.5"
-directories = "6.0.0"
 trash = "5.4.0"
-jwalk = "0.9.0"
 mime_guess = "2.0.5"
 infer = "0.22.0"
-bytesize = "2.7.0"
 tracing = "0.1.44"
 tracing-log = "0.2"
 tracing-subscriber = "0.3.23"
@@ -34,18 +35,19 @@ lucide-rs = "0.1.0"
 resvg = "0.49"
 # Performance
 rayon = "1.12"
+parking_lot = "0.12"
+rustc-hash = "2.1"
 memmap2 = "0.9"
-fluent-bundle = "0.16.0"
 unic-langid = "0.9.6"
 smallvec = "1.16"
 uuid = { version = "1.29.3", features = ["v4"] }
 zip = "9.8.2"
-sevenz-rust = "0.6.1"
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["aes256"] }
 flate2 = "1.1"
 bzip2 = "0.6"
 zstd = "0.14"
 lzma-rust2 = "0.25"
-git2 = { version = "0.21.0", features = ["vendored-libgit2", "vendored-openssl"] }
+git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rexif = "0.7.6"
 id3 = "1.17.4"
@@ -53,7 +55,7 @@ dirs = "7.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "ico", "tiff", "tga", "dds", "pnm", "hdr"] }
 # Preview rendering crates
 lopdf = "0.47"           # PDF metadata extraction
-pdfium-render = "0.9"    # PDF page rasterization (bundled pdfium.dll via build.rs)
+pdfium-render = { version = "0.9", optional = true }    # PDF page rasterization (optional feature)
 pdf-render = "2.0.2"     # Pure-Rust PDF rasterizer fallback (no native DLL)
 rodio = "0.23"             # Preview video audio output (pure-Rust decode chain via MF PCM)
 betteroffice-docx = { version = "0.5", features = ["raster"] } # WYSIWYG DOCX pages: layout + raster to PNG
@@ -61,7 +63,7 @@ betteroffice-xlsx = "0.5" # WYSIWYG XLSX sheets: formatted grid + raster to PNG
 betteroffice-pptx = { version = "0.5", features = ["raster"] } # WYSIWYG PPTX slides: layout + raster to PNG
 quick-xml = "0.42"       # Office/EPUB XML text extraction (proper tag matching + entities)
 raw-window-handle = "0.6"
-sentry = "0.49"
+sentry = { version = "0.49", optional = true }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 lru = "0.19"
@@ -120,8 +122,15 @@ codegen-units = 16
 incremental = false
 
 [profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = 0
+panic = "abort"
+strip = true
+
+[profile.release-fast]
+inherits = "release"
 opt-level = 2
 lto = false
 codegen-units = 16
-debug = 0
-strip = "symbols"

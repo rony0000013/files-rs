@@ -2692,7 +2692,7 @@ pub fn decode_heic_wic_preview(path: &FilesPath, out: &std::path::Path) -> Resul
 
 /// Process-wide Pdfium binding (thread-safe build): initialized once from the
 /// `pdfium.dll` staged next to the binary by build.rs.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "pdfium"))]
 fn pdfium_instance() -> Option<&'static pdfium_render::prelude::Pdfium> {
     use std::sync::OnceLock;
     static PDFIUM: OnceLock<Option<pdfium_render::prelude::Pdfium>> = OnceLock::new();
@@ -2719,7 +2719,7 @@ fn pdfium_instance() -> Option<&'static pdfium_render::prelude::Pdfium> {
 /// using the bundled Pdfium engine. Returns the PNG paths in page order.
 /// Files that Pdfium rejects (encrypted/broken) yield an error so callers can
 /// fall back to text extraction.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "pdfium"))]
 pub fn render_pdf_page_range(
     path: &FilesPath,
     out_dir: &std::path::Path,
@@ -2764,6 +2764,25 @@ pub fn render_pdf_page_range(
         out.push(png_path);
     }
     Ok(out)
+}
+
+#[cfg(all(windows, not(feature = "pdfium")))]
+pub fn render_pdf_page_range(
+    path: &FilesPath,
+    out_dir: &std::path::Path,
+    cache_key: &str,
+    start_page: i32,
+    max_pages: i32,
+    target_width: i32,
+) -> Result<Vec<std::path::PathBuf>> {
+    render_pdf_page_range_pure(
+        path,
+        out_dir,
+        cache_key,
+        start_page,
+        max_pages,
+        target_width,
+    )
 }
 
 /// Pure-Rust PDF page rasterizer used when `pdfium.dll` is not installed.
