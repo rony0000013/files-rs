@@ -989,7 +989,7 @@ impl crate::ui::components::dialogs::DialogsView {
                                                 let hwnd = this.state.window_hwnd;
                                                 cx.background_executor()
                                                     .spawn(async move {
-                                                        let _ = crate::platform::windows::shell_service::ShellService::open_with_dialog(&fp, Some(hwnd));
+                                                        let _ = crate::platform::shell_service::ShellService::open_with_dialog(&fp, Some(hwnd));
                                                     })
                                                     .detach();
                                             });
@@ -1162,7 +1162,7 @@ impl crate::ui::components::dialogs::DialogsView {
                         v_clean.update(cx, |_this, cx| {
                             cx.background_executor()
                                 .spawn(async move {
-                                    let _ = crate::platform::windows::shell_service::ShellService::cleanup_drive(
+                                    let _ = crate::platform::shell_service::ShellService::cleanup_drive(
                                         &drive,
                                     );
                                 })
@@ -1181,7 +1181,7 @@ impl crate::ui::components::dialogs::DialogsView {
                         v_fmt.update(cx, |_this, cx| {
                             cx.background_executor()
                                 .spawn(async move {
-                                    let _ = crate::platform::windows::shell_service::ShellService::format_drive(&letter).await;
+                                    let _ = crate::platform::shell_service::ShellService::format_drive(&letter).await;
                                 })
                                 .detach();
                         });
@@ -1588,7 +1588,7 @@ impl crate::ui::components::dialogs::DialogsView {
                                     let hwnd = this.state.window_hwnd;
                                     cx.background_executor()
                                         .spawn(async move {
-                                            let _ = crate::platform::windows::shell_service::ShellService::open_properties_page_with_hwnd(
+                                            let _ = crate::platform::shell_service::ShellService::open_properties_page_with_hwnd(
                                                 &fp,
                                                 Some("Security"),
                                                 Some(hwnd),

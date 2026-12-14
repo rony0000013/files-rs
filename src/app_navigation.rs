@@ -8,7 +8,7 @@ use crate::storage::storage::FileType;
 use crate::ui::components::dialogs::DialogType;
 use gpui::*;
 
-use crate::platform::windows::recycle_bin_service::RecycleBinService;
+use crate::platform::recycle_bin_service::RecycleBinService;
 
 type EnrichedMetadataRow = (
     usize,
@@ -18,7 +18,7 @@ type EnrichedMetadataRow = (
     Option<std::time::SystemTime>,
     bool,
     bool,
-    crate::platform::windows::cloud_filter_service::CloudSyncStatus,
+    crate::platform::cloud_filter_service::CloudSyncStatus,
 );
 
 #[inline]
@@ -603,7 +603,7 @@ impl AppWindow {
                 // =================================================================
                 let token_p1 = cancel_token.clone();
                 let is_cloud_root_p1 =
-                    crate::platform::windows::cloud_filter_service::CloudFilterService::is_cloud_provider_path(
+                    crate::platform::cloud_filter_service::CloudFilterService::is_cloud_provider_path(
                         &path_clone,
                     );
                 let (fast_items, desktop_ini_opt, read_err, is_virtual_archive, indexed_paths, all_tags_map): (
@@ -677,7 +677,7 @@ impl AppWindow {
                                             if matches!(fe.file_type, FileType::Symlink) {
                                                 needs_phase2.push((idx, path.clone()));
                                             }
-                                            let cloud_status = crate::platform::windows::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
+                                            let cloud_status = crate::platform::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
                                                 fe.attributes,
                                                 path.as_path(),
                                                 is_cloud_root_p1,
@@ -761,7 +761,7 @@ impl AppWindow {
                                                 let is_sys = (attrs
                                                     & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
                                                     != 0;
-                                                let cs = crate::platform::windows::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
+                                                let cs = crate::platform::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
                                                     attrs,
                                                     path.as_path(),
                                                     is_cloud_root_p1,
@@ -955,7 +955,7 @@ impl AppWindow {
                         }
                         let chunk = chunk.to_vec();
                         let token_p2 = cancel_token.clone();
-                        let is_cloud_root = crate::platform::windows::cloud_filter_service::CloudFilterService::is_cloud_provider_path(&path_clone);
+                        let is_cloud_root = crate::platform::cloud_filter_service::CloudFilterService::is_cloud_provider_path(&path_clone);
                         let enriched = async_cx
                             .background_executor()
                             .spawn(async move {
@@ -989,7 +989,7 @@ impl AppWindow {
                                             let is_sys = (attrs
                                                 & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
                                                 != 0;
-                                            let cs = crate::platform::windows::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
+                                            let cs = crate::platform::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
                                                 attrs,
                                                 path.as_path(),
                                                 is_cloud_root,
@@ -999,7 +999,7 @@ impl AppWindow {
                                         #[cfg(not(windows))]
                                         let (is_system, cloud_status) = (
                                             false,
-                                            crate::platform::windows::cloud_filter_service::CloudSyncStatus::NotTracked,
+                                            crate::platform::cloud_filter_service::CloudSyncStatus::NotTracked,
                                         );
                                         results.push((
                                             *idx,
@@ -1424,7 +1424,7 @@ impl AppWindow {
                 use windows::Win32::UI::Shell::ShellExecuteW;
                 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-                let _com = crate::platform::windows::windows_interop::ComGuard::sta();
+                let _com = crate::platform::windows_interop::ComGuard::sta();
 
                 let path_wide: Vec<u16> = OsStr::new(&path_buf)
                     .encode_wide()

@@ -1,5 +1,5 @@
 use crate::core::path_util::FilesPath;
-use crate::platform::windows::cloud_filter_service::CloudSyncStatus;
+use crate::platform::cloud_filter_service::CloudSyncStatus;
 use crate::storage::storage::{FileMetadata, FileType, StorableItem};
 use anyhow::Result;
 use std::fs;

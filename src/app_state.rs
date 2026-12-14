@@ -13,8 +13,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use crate::core::undo_redo::UndoRedoManager;
-use crate::platform::windows::media_player::MfPlayer;
-use crate::platform::windows::thumbnail_service::ThumbnailService;
+use crate::platform::media_player::MfPlayer;
+use crate::platform::thumbnail_service::ThumbnailService;
 use crate::ui::components::clipboard_manager::ClipboardState;
 
 pub use files_core::path_util::{disk_cache_key, icons_cache_dir};

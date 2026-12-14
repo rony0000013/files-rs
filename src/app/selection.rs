@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 impl AppWindow {
     /// Sort the file list by the given column (toggles direction if same column).
@@ -586,9 +586,9 @@ impl AppWindow {
         cx.notify();
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
     // Column resize handling (Details view column header drag-to-resize)
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
 
     /// Start a column resize operation. Called from resize handle on_mouse_down.
     pub fn start_column_resize(&mut self, column: String, start_x: f32, _cx: &mut Context<Self>) {
@@ -649,9 +649,9 @@ impl AppWindow {
         self.column_resize = None;
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
     // Drag and drop handling
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
 
     /// Start dragging selected items from the given position.
     /// Handle left mouse-down on an item row/card/tile across all 5 views:
@@ -886,10 +886,10 @@ impl AppWindow {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let dropped = crate::platform::windows::shell::start_native_os_file_drag(
+            let dropped = crate::platform::shell::start_native_os_file_drag(
                 &paths, is_copy, hwnd,
             );
-            let elevated = !dropped && crate::platform::windows::shell::is_process_elevated();
+            let elevated = !dropped && crate::platform::shell::is_process_elevated();
             let _ = this.update(cx, |this, cx| {
                 if dropped {
                     this.refresh(cx);
@@ -1124,7 +1124,7 @@ impl AppWindow {
                     .map(|p| p.as_path().to_path_buf())
             });
 
-        // 2. Fallback to geometric drop target check â€” only inside the file-view
+        // 2. Fallback to geometric drop target check — only inside the file-view
         // content area. A release over the sidebar (or any other chrome) with no
         // explicitly hovered folder must NEVER resolve to a guessed folder;
         // that misfire moves files to unexpected locations.
@@ -1231,9 +1231,9 @@ impl AppWindow {
         self.state.main_view.get_drop_target(point, &visible)
     }
 
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
     // Selection mode methods
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
 
     /// Set the selection mode (Normal, Checkbox, or HoverSelect)
     pub fn set_selection_mode(
@@ -1250,7 +1250,7 @@ impl AppWindow {
         self.state.main_view.selection_mode.clone()
     }
 
-    /// Cycle through selection modes: Normal â†’ Checkbox â†’ HoverSelect â†’ Normal
+    /// Cycle through selection modes: Normal → Checkbox → HoverSelect → Normal
     pub fn toggle_selection_checkboxes(&mut self, cx: &mut Context<Self>) {
         use crate::ui::views::main_view::SelectionMode;
         let new_mode = match self.state.main_view.selection_mode {
@@ -1271,7 +1271,7 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Cycle through selection modes: Normal â†’ Checkbox â†’ HoverSelect â†’ Normal
+    /// Cycle through selection modes: Normal → Checkbox → HoverSelect → Normal
     pub fn cycle_selection_mode(&mut self, cx: &mut Context<Self>) {
         use crate::ui::views::main_view::SelectionMode;
         let next = match self.state.main_view.selection_mode {
@@ -1407,7 +1407,7 @@ impl AppWindow {
                         if let Some(props) = ext_props {
                             if let Some((w, h)) = props.dimensions {
                                 this.state.main_view.details_cache.exif_dimensions =
-                                    Some(format!("{} Ã— {}", w, h));
+                                    Some(format!("{} × {}", w, h));
                             }
                             this.state.main_view.details_cache.exif_camera = props.camera_model;
                             this.state.main_view.details_cache.exif_date = props.exif_date;

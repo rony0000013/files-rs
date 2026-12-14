@@ -9,7 +9,7 @@ impl ClipboardService {
     pub fn copy_files(paths: &[FilesPath]) -> Result<()> {
         #[cfg(windows)]
         {
-            crate::platform::windows::shell::stage_hdrop_clipboard_files(paths, false)?;
+            crate::platform::shell::stage_hdrop_clipboard_files(paths, false)?;
         }
         #[cfg(not(windows))]
         {
@@ -26,7 +26,7 @@ impl ClipboardService {
     pub fn cut_files(paths: &[FilesPath]) -> Result<()> {
         #[cfg(windows)]
         {
-            crate::platform::windows::shell::stage_hdrop_clipboard_files(paths, true)?;
+            crate::platform::shell::stage_hdrop_clipboard_files(paths, true)?;
         }
         #[cfg(not(windows))]
         {
@@ -43,7 +43,7 @@ impl ClipboardService {
     pub fn has_clipboard_files() -> bool {
         #[cfg(windows)]
         {
-            crate::platform::windows::shell::has_hdrop_clipboard_files()
+            crate::platform::shell::has_hdrop_clipboard_files()
         }
         #[cfg(not(windows))]
         {
@@ -54,7 +54,7 @@ impl ClipboardService {
     pub fn get_clipboard_files() -> Option<(Vec<std::path::PathBuf>, bool)> {
         #[cfg(windows)]
         {
-            crate::platform::windows::shell::get_hdrop_clipboard_files()
+            crate::platform::shell::get_hdrop_clipboard_files()
         }
         #[cfg(not(windows))]
         {

@@ -370,7 +370,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 ));
                 static GPU_SUMMARY_CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
                 let gpu_summary = GPU_SUMMARY_CACHE.get_or_init(|| {
-                    crate::platform::windows::gpu_preference_service::detected_gpu_summary()
+                    crate::platform::gpu_preference_service::detected_gpu_summary()
                 });
                 let gpu_desc = format!(
                     "Select preferred GPU/CPU adapter (restart required). Detected: {}",

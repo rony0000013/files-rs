@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 impl AppWindow {
     pub fn dismiss_splash(&mut self, cx: &mut Context<Self>) {
@@ -112,7 +112,7 @@ impl AppWindow {
     pub fn load_icons(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
         {
-            use crate::platform::windows::thumbnail_service::{
+            use crate::platform::thumbnail_service::{
                 StaThumbnailPool, ThumbnailService, ThumbnailSize,
             };
             use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -425,7 +425,7 @@ impl AppWindow {
     }
 
     /// Check if visible viewport items lack icons, and if so, trigger
-    /// icon loading for them. Safe to call repeatedly â€” already-cached
+    /// icon loading for them. Safe to call repeatedly — already-cached
     /// icons are skipped and Grid View row-to-item scaling is handled accurately.
     pub fn refresh_icons_for_viewport(&mut self, cx: &mut Context<Self>) {
         let win_w = f32::from(self.state.last_window_size.width).max(900.0);
@@ -591,9 +591,9 @@ impl AppWindow {
         })
         .detach();
     }
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
     // Hover-to-preview tooltip (delayed appearance for files)
-    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ─────────────────────────────────────────────────────────────────────────
 
     const HOVER_TOOLTIP_DELAY_MS: u64 = 900;
 
@@ -633,7 +633,7 @@ impl AppWindow {
             }
         }
 
-        // Cancel any previous hover timer â€” assignment drops the old task
+        // Cancel any previous hover timer — assignment drops the old task
         self.hover_timer_task = None;
 
         // Store tracking state immediately
@@ -1092,7 +1092,7 @@ impl AppWindow {
                                 .background_executor()
                                 .spawn(async move {
                                     let svc =
-                                        crate::platform::windows::wallpaper_service::WallpaperService::new();
+                                        crate::platform::wallpaper_service::WallpaperService::new();
                                     if is_lock {
                                         svc.set_as_lockscreen(&target_path).await
                                     } else {
@@ -1155,7 +1155,7 @@ impl AppWindow {
                             use windows::Win32::UI::Shell::ShellExecuteW;
                             use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-                            let _com = crate::platform::windows::windows_interop::ComGuard::sta();
+                            let _com = crate::platform::windows_interop::ComGuard::sta();
                             let wide_file: Vec<u16> = target_path
                                 .as_os_str()
                                 .encode_wide()

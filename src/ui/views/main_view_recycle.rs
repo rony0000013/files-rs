@@ -21,7 +21,7 @@ impl MainView {
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let filter_q = state.filter_text.trim().to_ascii_lowercase();
-        let filtered_items: Vec<(usize, &crate::platform::windows::recycle_bin_service::RecycleBinItem)> =
+        let filtered_items: Vec<(usize, &crate::platform::recycle_bin_service::RecycleBinItem)> =
             state
                 .recycle_bin_items
                 .iter()

@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 impl AppWindow {
     // ---- Tab Operations ----
@@ -362,7 +362,7 @@ impl AppWindow {
     #[cfg(windows)]
     pub fn load_tab_thumbnails(&mut self, cx: &mut Context<Self>) {
         use crate::app_state::icons_cache_dir;
-        use crate::platform::windows::thumbnail_service::ThumbnailSize;
+        use crate::platform::thumbnail_service::ThumbnailSize;
 
         let tab_paths: Vec<FilesPath> = {
             let nav = self.state.navigation.read(cx);
@@ -461,7 +461,7 @@ impl AppWindow {
     #[cfg(windows)]
     pub fn load_sidebar_shell_icons(&mut self, cx: &mut Context<Self>) {
         use crate::app_state::{disk_cache_key, icons_cache_dir};
-        use crate::platform::windows::thumbnail_service::StaThumbnailPool;
+        use crate::platform::thumbnail_service::StaThumbnailPool;
         use std::collections::HashSet;
 
         let mut seen = HashSet::new();

@@ -13,7 +13,7 @@ use gpui::*;
 use std::path::{Path, PathBuf};
 
 use crate::core::path_util::FilesPath;
-use crate::platform::windows::drive_service::{DriveInfo, DriveType};
+use crate::platform::drive_service::{DriveInfo, DriveType};
 use crate::ui::components::dialogs::{SettingsPreReadData, SettingsTab};
 use crate::ui::components::sidebar_state::{bundled_icon_path, SidebarItemId};
 use crate::ui::constants::UiConstants;
@@ -219,7 +219,7 @@ fn collect_quick_access_cards(
     #[cfg(windows)]
     {
         if let Some(cached_pins) =
-            crate::platform::windows::quick_access_service::peek_cached_quick_access_pinned_dirs()
+            crate::platform::quick_access_service::peek_cached_quick_access_pinned_dirs()
         {
             for explorer_pin in cached_pins {
                 push_custom(explorer_pin.as_path().to_path_buf());

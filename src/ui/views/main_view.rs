@@ -1,5 +1,5 @@
 use crate::core::path_util::FilesPath;
-use crate::platform::windows::office_preview_host::OfficePreviewHost;
+use crate::platform::office_preview_host::OfficePreviewHost;
 use crate::ui::components::bouncy_scroll::{
     bouncy_overscroll_content,
     bouncy_scroll_handler_with_handle, smooth_scroll_handle_wheel,

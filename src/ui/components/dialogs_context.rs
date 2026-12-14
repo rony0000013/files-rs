@@ -1,5 +1,5 @@
 use crate::ui::components::dialogs::{DialogType, SidebarMenuTarget, SubmenuKind};
-use crate::platform::windows::classic_menu::ClassicMenuEntry;
+use crate::platform::classic_menu::ClassicMenuEntry;
 use crate::ui::constants::UiConstants;
 use gpui::*;
 
@@ -84,7 +84,7 @@ impl crate::ui::components::dialogs::DialogsView {
         open_submenu: Option<crate::ui::components::dialogs::SubmenuKind>,
         selected_paths: Vec<std::path::PathBuf>,
         current_dir: std::path::PathBuf,
-        classic: Option<Vec<crate::platform::windows::classic_menu::ClassicMenuEntry>>,
+        classic: Option<Vec<crate::platform::classic_menu::ClassicMenuEntry>>,
         classic_loading: bool,
         classic_open: Vec<usize>,
         flip: bool,
@@ -211,7 +211,7 @@ impl crate::ui::components::dialogs::DialogsView {
                                 let share_path = p.clone();
                                 cx.background_executor()
                                     .spawn(async move {
-                                        let service = crate::platform::windows::share_service::ShareService::new();
+                                        let service = crate::platform::share_service::ShareService::new();
                                         let _ = service.share_file(0, &share_path).await;
                                     })
                                     .detach();
@@ -3164,7 +3164,7 @@ impl crate::ui::components::dialogs::DialogsView {
                             let dir = dir.clone();
                             let label = label.clone();
                             cx.background_executor().spawn(async move {
-                                let _ = crate::platform::windows::classic_menu::invoke_classic_verb(
+                                let _ = crate::platform::classic_menu::invoke_classic_verb(
                                     &paths, &dir, offset, &label,
                                 );
                             }).detach();
@@ -3344,7 +3344,7 @@ impl crate::ui::components::dialogs::DialogsView {
                             let dir = dir.clone();
                             let label = label.clone();
                             cx.background_executor().spawn(async move {
-                                let _ = crate::platform::windows::classic_menu::invoke_classic_verb(
+                                let _ = crate::platform::classic_menu::invoke_classic_verb(
                                     &paths, &dir, offset, &label,
                                 );
                             }).detach();

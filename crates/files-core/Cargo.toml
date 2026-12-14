@@ -4,25 +4,25 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0"
-dirs = "7.0"
-dunce = "1.0.5"
-git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "ico", "tiff", "tga", "dds", "pnm", "hdr"] }
-lru = "0.19"
-notify = "9.0.0"
-nucleo = "0.5.0"
-parking_lot = "0.12"
-rayon = "1.12"
-rexif = "0.7.6"
-rusqlite = { version = "0.43", features = ["bundled"] }
-rustc-hash = "2.1"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "fs", "macros"] }
-tracing = "0.1.44"
-uuid = { version = "1.29.3", features = ["v4"] }
-walkdir = "2.5.1"
+anyhow.workspace = true
+dirs.workspace = true
+dunce.workspace = true
+git2.workspace = true
+image.workspace = true
+lru.workspace = true
+notify.workspace = true
+nucleo.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+rexif.workspace = true
+rusqlite.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -34,4 +34,4 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile.workspace = true

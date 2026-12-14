@@ -389,10 +389,10 @@ pub fn zoom_mode_name(mode: &ViewMode) -> &'static str {
 /// Render a small cloud sync status badge (cloud, refresh/syncing, check, or alert)
 /// positioned in the bottom-left corner of an item's icon/thumbnail container.
 pub fn render_cloud_status_badge(
-    status: crate::platform::windows::cloud_filter_service::CloudSyncStatus,
+    status: crate::platform::cloud_filter_service::CloudSyncStatus,
     badge_size: f32,
 ) -> Option<AnyElement> {
-    use crate::platform::windows::cloud_filter_service::CloudSyncStatus;
+    use crate::platform::cloud_filter_service::CloudSyncStatus;
     let (glyph, color_rgb, bg_rgba) = match status {
         CloudSyncStatus::CloudOnly => ("\u{E753}", 0x60CDFFu32, 0x1F1F1FE6u32),
         CloudSyncStatus::Syncing

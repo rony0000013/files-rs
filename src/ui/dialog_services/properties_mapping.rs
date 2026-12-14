@@ -435,7 +435,7 @@ fn extract_builtin_property(path: &Path, name: &str) -> Option<String> {
 /// Extract a shell property using Windows API
 #[cfg(windows)]
 fn extract_shell_property(path: &Path, prop: &str) -> Option<String> {
-    use crate::platform::windows::shell::ShellProperties;
+    use crate::platform::shell::ShellProperties;
     ShellProperties::get_property(path, prop)
 }
 

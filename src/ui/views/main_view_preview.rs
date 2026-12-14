@@ -24,7 +24,7 @@ impl MainView {
     /// Render the `InfoPane` content when **no item is selected** (uses cached drives for zero resize lag).
     pub(crate) fn render_empty_selection_details(
         state: &MainViewState,
-        cached_drives: &[crate::platform::windows::drive_service::DriveInfo],
+        cached_drives: &[crate::platform::drive_service::DriveInfo],
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let path_str = state.primary_path.to_string_lossy().to_string();
@@ -1308,7 +1308,7 @@ impl MainView {
     /// while open (same shared host).
     #[allow(dead_code)]
     fn render_office_host(state: &MainViewState, _view: Entity<crate::app::AppWindow>) -> AnyElement {
-        use crate::platform::windows::office_preview_host::OfficeHostElement;
+        use crate::platform::office_preview_host::OfficeHostElement;
         let peek_open = state.show_peek_modal;
         let host = &state.office_preview;
         let slot = if peek_open {
@@ -1320,7 +1320,7 @@ impl MainView {
         OfficeHostElement::new(slot).into_any_element()
     }
 
-    fn render_live_video_frame(frame: &std::sync::Arc<crate::platform::windows::media_player::VideoFrame>) -> AnyElement {
+    fn render_live_video_frame(frame: &std::sync::Arc<crate::platform::media_player::VideoFrame>) -> AnyElement {
         if let Some(buf) =
             image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())
         {

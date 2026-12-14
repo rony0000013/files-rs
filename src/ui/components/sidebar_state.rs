@@ -9,13 +9,13 @@ use crate::ui::constants::UiConstants;
 
 use crate::config::config::AppConfig;
 #[cfg(windows)]
-use crate::platform::windows::cloud_drive_service::{
+use crate::platform::cloud_drive_service::{
     enumerate_cloud_drives, CloudDriveInfo, CloudProvider,
 };
 #[cfg(windows)]
-use crate::platform::windows::drive_service::{enumerate_drives, DriveInfo, DriveType};
+use crate::platform::drive_service::{enumerate_drives, DriveInfo, DriveType};
 #[cfg(windows)]
-use crate::platform::windows::wsl_service::{enumerate_wsl_distros, WslDistroInfo};
+use crate::platform::wsl_service::{enumerate_wsl_distros, WslDistroInfo};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cross-platform helpers
@@ -333,7 +333,7 @@ impl SidebarState {
     fn reload_full(&mut self, config: &AppConfig) {
         self.sections = build_all_sections_with_config(config);
         self.drive_meta_by_root = build_drives_meta();
-        self.wsl_running = crate::platform::windows::wsl_service::query_running_wsl_distros();
+        self.wsl_running = crate::platform::wsl_service::query_running_wsl_distros();
         self.apply_config_layout_and_orders(config);
     }
 
@@ -346,7 +346,7 @@ impl SidebarState {
             let qa_pins: Vec<FilesPath> = {
                 #[cfg(windows)]
                 {
-                    crate::platform::windows::quick_access_service::peek_cached_quick_access_pinned_dirs()
+                    crate::platform::quick_access_service::peek_cached_quick_access_pinned_dirs()
                         .unwrap_or_default()
                 }
                 #[cfg(not(windows))]
@@ -566,7 +566,7 @@ impl SidebarState {
     pub fn refresh_drives_and_cloud(
         &mut self,
         drives: &[DriveInfo],
-        cloud_drives: &[crate::platform::windows::cloud_drive_service::CloudDriveInfo],
+        cloud_drives: &[crate::platform::cloud_drive_service::CloudDriveInfo],
     ) {
         DriveInfo::update_label_cache(drives);
         self.drive_meta_by_root = drives
@@ -1195,7 +1195,7 @@ fn build_favorites_section_with_config(config: &AppConfig) -> SidebarSectionData
 /// (with `.lnk` directory fallback).
 #[cfg(windows)]
 fn read_quick_access_pins() -> Result<Vec<FilesPath>, Box<dyn std::error::Error>> {
-    let com_pins = crate::platform::windows::quick_access_service::enumerate_quick_access_pinned_dirs();
+    let com_pins = crate::platform::quick_access_service::enumerate_quick_access_pinned_dirs();
     if !com_pins.is_empty() {
         return Ok(com_pins);
     }

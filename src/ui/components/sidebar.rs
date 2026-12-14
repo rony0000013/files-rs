@@ -2313,7 +2313,7 @@ mod tests {
         );
 
         #[cfg(windows)]
-        let drive_type = crate::platform::windows::drive_service::DriveType::Fixed;
+        let drive_type = crate::platform::drive_service::DriveType::Fixed;
         #[cfg(not(windows))]
         let drive_type = ();
 
@@ -2353,7 +2353,7 @@ mod tests {
 
         #[cfg(windows)]
         let cloud_id = SidebarItemId::CloudDrive {
-            provider: crate::platform::windows::cloud_drive_service::CloudProvider::OneDrive,
+            provider: crate::platform::cloud_drive_service::CloudProvider::OneDrive,
             root: FilesPath::new(r"C:\Users\Demo\OneDrive"),
         };
         #[cfg(not(windows))]

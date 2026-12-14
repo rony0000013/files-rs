@@ -317,7 +317,7 @@ impl UndoableAction for DeleteToTrashAction {
         #[cfg(windows)]
         {
             for p in self.paths.iter().rev() {
-                crate::platform::windows::recycle_bin_service::RecycleBinService::restore_item_sync(
+                crate::platform::recycle_bin_service::RecycleBinService::restore_item_sync(
                     p,
                 )?;
             }

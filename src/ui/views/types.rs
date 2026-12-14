@@ -1,9 +1,9 @@
 use crate::config::config::{GroupColumn, SortBy, ViewMode};
 use crate::core::path_util::FilesPath;
 use crate::domain::metadata::FileItem;
-use crate::platform::windows::media_player::VideoFrame;
-use crate::platform::windows::office_preview_host::OfficePreviewHost;
-use crate::platform::windows::recycle_bin_service::RecycleBinItem;
+use crate::platform::media_player::VideoFrame;
+use crate::platform::office_preview_host::OfficePreviewHost;
+use crate::platform::recycle_bin_service::RecycleBinItem;
 use crate::ui::components::bouncy_scroll::BouncyScrollState;
 use gpui::*;
 use std::collections::HashSet;
@@ -1152,7 +1152,7 @@ pub struct MainViewState {
     pub preview_highlighted_lines: std::sync::Arc<Vec<Vec<(String, Option<gpui::Rgba>)>>>,
     /// Cached drive list for empty-selection Details pane (prevents Win32 drive queries during resize)
     #[serde(skip)]
-    pub cached_drives: Vec<crate::platform::windows::drive_service::DriveInfo>,
+    pub cached_drives: Vec<crate::platform::drive_service::DriveInfo>,
     /// Interactive video preview playback state
     #[serde(skip)]
     pub video_playing: bool,

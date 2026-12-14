@@ -1,4 +1,4 @@
-﻿use crate::app_state;
+use crate::app_state;
 use crate::config::config::{SortBy, ViewMode};
 use crate::core::navigation_manager::PaneLayout;
 use crate::core::navigation_service::NavigationService;
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Round-robin cursor for background thumbnail trickle-fill (see load_icons).
 /// Guarantees every item eventually gets queued even if viewport tracking
-/// ever reports a stale range â€” the viewport slice always goes first.
+/// ever reports a stale range — the viewport slice always goes first.
 static TRICKLE_CURSOR: AtomicUsize = AtomicUsize::new(0);
 use std::sync::Arc;
 
@@ -268,17 +268,17 @@ impl AppWindow {
         }
 
         // Re-render on every window geometry change (resize, maximize,
-        // unmaximize, monitor move). cx.notify() alone only marks dirty â€” if
+        // unmaximize, monitor move). cx.notify() alone only marks dirty — if
         // the frame loop is asleep (no input since the drag settled) nothing
         // pumps it, so the window sits on a mid-drag frame until an unrelated
         // event repaints. Spawning a no-op foreground task posts a real
         // Win32 message (WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD), which
         // wakes the loop; it then sees the dirty flag and paints the final
-        // size. (window.request_animation_frame() cannot be used here â€” it
+        // size. (window.request_animation_frame() cannot be used here — it
         // requires an active render and panics outside one.)
         // Settle guard: bounds changes that land mid-draw can be swallowed
         // (GPUI drops the invalidation while drawing), losing the final
-        // frame. Re-arm a single 500ms timer on every change â€” only the
+        // frame. Re-arm a single 500ms timer on every change — only the
         // timer for the LAST change fires, re-rendering + forcing a real OS
         // repaint so the final geometry always lands.
         {
@@ -492,7 +492,7 @@ impl AppWindow {
         if self.state.window_hwnd == 0 {
             return;
         }
-        use crate::platform::windows::taskbar_service::{
+        use crate::platform::taskbar_service::{
             TaskbarProgressService, TaskbarProgressState,
         };
         let service = TaskbarProgressService::new();
@@ -917,7 +917,7 @@ impl AppWindow {
                 let hwnd = self.state.window_hwnd;
                 cx.background_executor()
                     .spawn(async move {
-                        let _ = crate::platform::windows::shell_service::ShellService::open_multi_properties_with_hwnd(
+                        let _ = crate::platform::shell_service::ShellService::open_multi_properties_with_hwnd(
                             &files_paths,
                             Some(hwnd),
                         );
@@ -1124,7 +1124,7 @@ impl AppWindow {
                 let hwnd = self.state.window_hwnd;
                 cx.background_executor()
                     .spawn(async move {
-                        let _ = crate::platform::windows::shell_service::ShellService::open_multi_properties_with_hwnd(
+                        let _ = crate::platform::shell_service::ShellService::open_multi_properties_with_hwnd(
                             &files_paths,
                             Some(hwnd),
                         );
@@ -1251,7 +1251,7 @@ impl AppWindow {
                 use windows::Win32::UI::Shell::ShellExecuteW;
                 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-                let _com = crate::platform::windows::windows_interop::ComGuard::sta();
+                let _com = crate::platform::windows_interop::ComGuard::sta();
                 let url_wide: Vec<u16> = OsStr::new(&url)
                     .encode_wide()
                     .chain(std::iter::once(0))
@@ -1669,7 +1669,7 @@ impl AppWindow {
 
         #[cfg(windows)]
         {
-            let service = crate::platform::windows::open_in_ide_service::OpenInIDEService::new();
+            let service = crate::platform::open_in_ide_service::OpenInIDEService::new();
             let path_for_ide = project_dir.clone();
             cx.background_executor()
                 .spawn(async move {
@@ -1688,9 +1688,9 @@ impl AppWindow {
         cx.notify();
     }
 
-    // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+    // ═══════════════════════════════════════════════════════════════
     // TERMINAL METHODS
-    // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+    // ═══════════════════════════════════════════════════════════════
 
     /// Open a terminal at the specified path
     pub fn open_terminal_here(&mut self, path: &FilesPath, cx: &mut Context<Self>) {

@@ -619,10 +619,10 @@ fn render_pdf_page_to_png(
     // 4. On Windows (for page 1): use Shell `IShellItemImageFactory` PDF Page 1 Rasterizer
     #[cfg(windows)]
     if page_num == 1 {
-        let svc = crate::platform::windows::thumbnail_service::ThumbnailService::new();
+        let svc = crate::platform::thumbnail_service::ThumbnailService::new();
         if let Some(shell_png) = svc.extract_and_save_poster_png(
             path,
-            crate::platform::windows::thumbnail_service::ThumbnailSize::ExtraLarge,
+            crate::platform::thumbnail_service::ThumbnailSize::ExtraLarge,
         ) {
             let _ = fs::copy(&shell_png, &out_png);
             return (Some(shell_png), "Windows PDF Shell Rasterizer".to_string());
@@ -2650,7 +2650,7 @@ pub fn decode_heic_wic_preview(path: &FilesPath, out: &std::path::Path) -> Resul
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     unsafe {
-        let _com = crate::platform::windows::windows_interop::ComGuard::mta();
+        let _com = crate::platform::windows_interop::ComGuard::mta();
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let decoder = factory.CreateDecoderFromFilename(
