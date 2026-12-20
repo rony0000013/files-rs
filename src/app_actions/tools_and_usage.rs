@@ -191,6 +191,53 @@ impl AppWindow {
         }
     }
 
+    pub fn radial_dial_set_hover(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(ref mut dial) = self.state.radial_dial
+            && dial.hovered_index != idx
+        {
+            dial.hovered_index = idx;
+            cx.notify();
+        }
+    }
+
+    pub fn radial_dial_activate(&mut self, idx: usize, cx: &mut Context<Self>) {
+        enum Pending {
+            Submenu(String, Vec<crate::core::file_tools::ToolMenuEntry>),
+            Action(Vec<PathBuf>, FileToolAction, bool),
+            None,
+        }
+        let pending = match self.state.radial_dial.as_ref() {
+            Some(dial) => match &dial.active_submenu {
+                Some((_, children)) => match children.get(idx) {
+                    Some(e) => Pending::Action(dial.paths.clone(), e.action.clone(), e.needs_dialog),
+                    None => Pending::None,
+                },
+                None => match dial.root_nodes.get(idx) {
+                    Some(crate::core::file_tools::RadialNode::Submenu {
+                        label, children, ..
+                    }) => Pending::Submenu(label.clone(), children.clone()),
+                    Some(crate::core::file_tools::RadialNode::Action(e)) => {
+                        Pending::Action(dial.paths.clone(), e.action.clone(), e.needs_dialog)
+                    }
+                    None => Pending::None,
+                },
+            },
+            None => Pending::None,
+        };
+        match pending {
+            Pending::Submenu(title, children) => self.radial_dial_enter_submenu(title, children, cx),
+            Pending::Action(paths, action, needs_dialog) => {
+                self.state.radial_dial = None;
+                if needs_dialog {
+                    self.open_file_tools_dialog(paths, action, cx);
+                } else {
+                    self.run_file_tool_action(paths, action, cx);
+                }
+            }
+            Pending::None => {}
+        }
+    }
+
     /// Open the Filee parameter popover for a tool that needs user options.
     pub fn open_file_tools_dialog(
         &mut self,
