@@ -335,6 +335,67 @@ impl crate::ui::components::dialogs::DialogsView {
                     view.clone(),
                 ),
             ))
+            .child({
+                let ffmpeg_status = crate::core::optional_components::detect_ffmpeg_status();
+                let is_installed = ffmpeg_status.is_installed();
+                let is_managed = ffmpeg_status.is_managed();
+                let badge = ffmpeg_status.badge_label();
+                let v_ff = view.clone();
+                let action_btn = if is_managed {
+                    div()
+                        .id("settings-uninstall-ffmpeg")
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(rgba(0xFFFFFF12u32))
+                        .border(px(1.0))
+                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            v_ff.update(cx, |this, cx| this.uninstall_optional_ffmpeg(cx));
+                        })
+                        .child("Uninstall")
+                        .into_any_element()
+                } else if is_installed {
+                    div()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(rgba(0x107C1033u32))
+                        .text_size(px(11.5))
+                        .text_color(rgb(0x6CCB5F))
+                        .child("System Ready")
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("settings-install-ffmpeg")
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(rgba(UiConstants::ACCENT_RGBA))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(rgb(0xFFFFFF))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            v_ff.update(cx, |this, cx| this.install_optional_ffmpeg(cx));
+                        })
+                        .child("Download & Install")
+                        .into_any_element()
+                };
+                Self::settings_card(
+                    Some("\u{E714}"),
+                    "FFmpeg Video Engine (Optional)",
+                    Some(&format!(
+                        "Status: {badge} • Enables fast keyframe video scrubbing, thumbnails, and future media tools"
+                    )),
+                    action_btn,
+                )
+            })
             .child(Self::settings_section_heading("Graphics & Rendering"))
             .child({
                 let backends = [

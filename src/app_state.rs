@@ -987,6 +987,8 @@ pub struct AppWindow {
     pub last_watcher_refresh: Option<std::time::Instant>,
     /// Cached signature for skipping redundant `WindowTabRegistry::upsert` calls per frame.
     pub last_registry_sig: Option<(i32, i32, i32, i32, i32, usize, usize, usize, i32)>,
+    /// Previous open toolbar flyout id so opening/switching ribbon menus re-triggers entrance animations.
+    pub prev_active_flyout: Option<String>,
 }
 
 #[cfg(test)]

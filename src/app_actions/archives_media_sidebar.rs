@@ -368,14 +368,47 @@ impl AppWindow {
     pub fn open_peek_external_window(&mut self, cx: &mut Context<Self>) {
         self.state.main_view.show_peek_modal = false;
         self.state.main_view.peek_fullscreen = false;
+        let (mica_enabled, mica_alt, transparent_window, backdrop_material) = {
+            let s = self.state.settings.read(cx);
+            let app = &s.config().appearance;
+            (
+                app.mica_enabled,
+                app.mica_alt,
+                app.transparent_window,
+                app.backdrop_material.clone(),
+            )
+        };
+        let fallback_w = f32::from(self.state.last_window_size.width).max(1060.0);
+        let fallback_h = f32::from(self.state.last_window_size.height).max(740.0);
         let parent_view = cx.entity();
         cx.defer(move |cx| {
-            let bounds = Bounds::centered(None, size(px(1060.0), px(740.0)), cx);
+            let (disp_w, disp_h) = cx
+                .displays()
+                .first()
+                .map(|d| {
+                    let s = d.bounds().size;
+                    (f32::from(s.width), f32::from(s.height))
+                })
+                .unwrap_or((fallback_w, fallback_h));
+            let win_w = (disp_w * 0.72).clamp(900.0, 1920.0);
+            let win_h = (disp_h * 0.78).clamp(640.0, 1240.0);
+            let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
+            let window_background = if transparent_window {
+                WindowBackgroundAppearance::Transparent
+            } else if mica_enabled && mica_alt {
+                WindowBackgroundAppearance::MicaAltBackdrop
+            } else if mica_enabled {
+                WindowBackgroundAppearance::MicaBackdrop
+            } else if backdrop_material.eq_ignore_ascii_case("acrylic") {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            };
             let opts = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(640.0), px(480.0))),
                 titlebar: None,
-                window_background: WindowBackgroundAppearance::Opaque,
+                window_background,
                 ..Default::default()
             };
             cx.open_window(opts, move |_win, cx| {

@@ -772,6 +772,91 @@ impl AppWindow {
             .detach();
     }
 
+    /// Download and install FFmpeg into the managed tools directory with Status Center progress.
+    pub fn install_optional_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        let progress_engine = self.state.progress_engine.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                use crate::core::progress::OpKind;
+                let job_id = progress_engine
+                    .start_job("Installing FFmpeg (optional component)".to_string(), OpKind::Copy)
+                    .await;
+                let engine_cb = progress_engine.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
+                    let rt = crate::core::transfer::io_handle();
+                    let res = crate::core::optional_components::install_ffmpeg_blocking(
+                        |pct, msg| {
+                            let done = (pct.clamp(0.0, 1.0) * 100.0) as u64;
+                            rt.block_on(engine_cb.report_with_items(
+                                job_id, done, 100, done, 100, msg,
+                            ));
+                        },
+                    );
+                    let _ = tx.send(res);
+                });
+                let result = rx.await;
+                match result {
+                    Ok(Ok(_path)) => {
+                        progress_engine.complete_job(job_id).await;
+                        let _ = weak.update(&mut async_cx, |this, cx| {
+                            this.state.status_center.push_notification(
+                                "FFmpeg Installed".to_string(),
+                                "Enhanced video scrubbing and media previews are now active.".to_string(),
+                                crate::ui::components::status_center::ToastSeverity::Success,
+                                None,
+                            );
+                            cx.notify();
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        let msg = e.to_string();
+                        progress_engine.fail_job(job_id, msg.clone()).await;
+                        let _ = weak.update(&mut async_cx, |this, cx| {
+                            this.state.status_center.push_notification(
+                                "FFmpeg Install Failed".to_string(),
+                                msg,
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                None,
+                            );
+                            cx.notify();
+                        });
+                    }
+                    Err(_) => {
+                        progress_engine
+                            .fail_job(job_id, "Installer worker exited unexpectedly".to_string())
+                            .await;
+                    }
+                }
+            })
+            .detach();
+    }
+
+    /// Remove the managed FFmpeg installation.
+    pub fn uninstall_optional_ffmpeg(&mut self, cx: &mut Context<Self>) {
+        match crate::core::optional_components::uninstall_ffmpeg() {
+            Ok(()) => {
+                self.state.status_center.push_notification(
+                    "FFmpeg Removed".to_string(),
+                    "Removed managed FFmpeg binaries.".to_string(),
+                    crate::ui::components::status_center::ToastSeverity::Info,
+                    None,
+                );
+            }
+            Err(e) => {
+                self.state.status_center.push_notification(
+                    "Uninstall Failed".to_string(),
+                    e.to_string(),
+                    crate::ui::components::status_center::ToastSeverity::Warning,
+                    None,
+                );
+            }
+        }
+        cx.notify();
+    }
+
     /// Clear the persistent & in-memory folder size cache.
     pub fn clear_folder_size_cache(&mut self, cx: &mut Context<Self>) {
         crate::storage::folder_size::clear_cache();

@@ -190,7 +190,7 @@ impl AppWindow {
                                 }
                                 if let Ok((headers, rows, total_rows)) = res {
                                     this.state.main_view.preview_text = Some(format!(
-                                        "{} columns Ã— {} rows",
+                                        "{} columns \u{00D7} {} rows",
                                         headers.len(),
                                         total_rows
                                     ));
@@ -260,7 +260,10 @@ impl AppWindow {
             | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "config" | "env"
             | "properties" | "gitignore" | "gitattributes" | "editorconfig" | "npmrc" | "lock"
             | "tex" | "bib" | "nix" | "tf" | "hcl" | "prisma" | "sol" | "asm" | "s" | "diff"
-            | "patch" | "reg" | "inf" | "desktop" | "service" | "dockerfile" | "ipynb" => {
+            | "patch" | "reg" | "inf" | "desktop" | "service" | "dockerfile" | "ipynb"
+            | "pem" | "crt" | "cer" | "csproj" | "fsproj" | "vbproj" | "sln" | "props"
+            | "targets" | "nuspec" | "sbt" | "cabal" | "gleam" | "odin" | "sv" | "vhd"
+            | "vhdl" | "tcl" | "awk" | "sed" | "just" | "mk" | "bazel" | "bzl" | "star" => {
                 let lang = match ext.as_str() {
                     "rs" => "rust",
                     "py" | "pyw" | "pyi" => "python",
@@ -289,10 +292,126 @@ impl AppWindow {
                 self.load_text_preview(path, req_id, true, cx);
             }
 
-            // Plain text & log files
-            "txt" | "log" | "out" | "err" | "nfo" | "sub" | "srt" | "vtt" | "lic" | "license" => {
+            // Plain text, logs, subtitles, playlists, calendars & vCards
+            "txt" | "log" | "out" | "err" | "nfo" | "sub" | "srt" | "vtt" | "ass" | "ssa"
+            | "cue" | "m3u" | "m3u8" | "vcf" | "ics" | "lic" | "license" => {
                 self.state.main_view.preview_content = PreviewContent::Text(String::new());
                 self.load_text_preview(path, req_id, false, cx);
+            }
+
+            // Email (.eml) -> parsed headers + body Markdown summary
+            "eml" => {
+                self.state.main_view.preview_text = Some("Parsing email...".to_string());
+                self.state.main_view.preview_content = PreviewContent::Markdown;
+                let mut async_cx = cx.to_async();
+                let this_weak = cx.weak_entity();
+                let path_clone = path.clone();
+                let bg = cx
+                    .background_executor()
+                    .spawn(async move { preview_service::extract_eml_preview(&path_clone) });
+                cx.foreground_executor()
+                    .spawn(async move {
+                        let res = bg.await;
+                        this_weak
+                            .update(&mut async_cx, |this, cx| {
+                                if this.state.main_view.preview_request_id != req_id {
+                                    return;
+                                }
+                                match res {
+                                    Ok(md) => {
+                                        this.state.main_view.preview_text = Some(md);
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::Markdown;
+                                    }
+                                    Err(e) => {
+                                        this.state.main_view.preview_text =
+                                            Some(format!("Unable to parse email: {}", e));
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::Text(String::new());
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .detach();
+            }
+
+            // BitTorrent (.torrent) -> bencode metadata + file list summary
+            "torrent" => {
+                self.state.main_view.preview_text = Some("Parsing torrent metadata...".to_string());
+                self.state.main_view.preview_content = PreviewContent::Markdown;
+                let mut async_cx = cx.to_async();
+                let this_weak = cx.weak_entity();
+                let path_clone = path.clone();
+                let bg = cx
+                    .background_executor()
+                    .spawn(async move { preview_service::extract_torrent_preview(&path_clone) });
+                cx.foreground_executor()
+                    .spawn(async move {
+                        let res = bg.await;
+                        this_weak
+                            .update(&mut async_cx, |this, cx| {
+                                if this.state.main_view.preview_request_id != req_id {
+                                    return;
+                                }
+                                match res {
+                                    Ok(md) => {
+                                        this.state.main_view.preview_text = Some(md);
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::Markdown;
+                                    }
+                                    Err(e) => {
+                                        this.state.main_view.preview_text =
+                                            Some(format!("Unable to parse torrent: {}", e));
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::Text(String::new());
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .detach();
+            }
+
+            // 3D Models (.obj, .stl, .gltf, .glb) -> geometry/scene metadata summary
+            "obj" | "stl" | "gltf" | "glb" => {
+                self.state.main_view.preview_text = Some("Inspecting 3D model...".to_string());
+                self.state.main_view.preview_content = PreviewContent::Markdown;
+                let mut async_cx = cx.to_async();
+                let this_weak = cx.weak_entity();
+                let path_clone = path.clone();
+                let ext_clone = ext.clone();
+                let bg = cx.background_executor().spawn(async move {
+                    preview_service::extract_3d_model_preview(&path_clone, &ext_clone)
+                });
+                cx.foreground_executor()
+                    .spawn(async move {
+                        let res = bg.await;
+                        this_weak
+                            .update(&mut async_cx, |this, cx| {
+                                if this.state.main_view.preview_request_id != req_id {
+                                    return;
+                                }
+                                match res {
+                                    Ok(md) => {
+                                        this.state.main_view.preview_text = Some(md);
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::Markdown;
+                                    }
+                                    Err(e) => {
+                                        this.state.main_view.preview_text =
+                                            Some(format!("Unable to inspect 3D model: {}", e));
+                                        this.state.main_view.preview_content =
+                                            PreviewContent::Text(String::new());
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                    })
+                    .detach();
             }
 
             // Excel workbooks: real cell grid (up to 1000 rows), scrollable both ways
@@ -321,7 +440,7 @@ impl AppWindow {
                                 }
                                 if let Ok((label, _sheets, headers, rows, total)) = res {
                                     this.state.main_view.preview_text = Some(format!(
-                                        "{} columns Ã— {} rows",
+                                        "{} columns \u{00D7} {} rows",
                                         headers.len(),
                                         total
                                     ));
@@ -652,14 +771,25 @@ impl AppWindow {
                 self.load_rasterized_image_preview(path, req_id, "heic", cx);
             }
 
+            // JPEG XL (.jxl) -> pure-Rust jxl-oxide decoder, shell thumbnail fallback
+            "jxl" => {
+                self.load_rasterized_image_preview(path, req_id, "jxl", cx);
+            }
+
+            // Camera RAW -> fast embedded JPEG extraction, shell thumbnail fallback
+            "raw" | "cr2" | "cr3" | "nef" | "arw" | "dng" | "orf" | "rw2" | "raf" | "pef"
+            | "srw" => {
+                self.load_rasterized_image_preview(path, req_id, "raw", cx);
+            }
+
             // Exotic/proprietary rasters: OS shell thumbnail -> PNG cache
-            "avif" | "jxl" | "tga" | "dds" | "raw" | "cr2" | "nef" | "arw" | "psd" | "ai" | "eps" => {
+            "avif" | "psd" | "ai" | "eps" => {
                 self.load_rasterized_image_preview(path, req_id, "shell", cx);
             }
 
             // Raster & Camera Image files -> Bounded <=1024px VRAM-safe preview + EXIF & header metadata
             "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "ico" | "cur" | "tiff" | "tif"
-            | "pnm" | "pbm" | "pgm" | "ppm" | "hdr" => {
+            | "tga" | "dds" | "pnm" | "pbm" | "pgm" | "ppm" | "hdr" => {
                 let mut init_img = ImagePreviewInfo::default();
                 init_img.display_path = self
                     .state
@@ -849,7 +979,7 @@ impl AppWindow {
                 self.load_rasterized_image_preview(path, req_id, "shell", cx);
             }
             "so" | "dylib" | "wasm" | "bin" | "iso" | "img"
-            | "class" | "pyc" | "pyd" | "o" | "obj" | "lib" | "a" | "pak" | "dat" => {
+            | "class" | "pyc" | "pyd" | "o" | "lib" | "a" | "pak" | "dat" => {
                 self.load_binary_hex_preview(path, req_id, cx);
             }
 
@@ -928,23 +1058,37 @@ impl AppWindow {
                 crate::app_state::disk_cache_key(&path_clone),
                 kind_owned
             ));
+            let fmt_label = path_clone
+                .as_path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_else(|| kind_owned.to_ascii_uppercase());
             if out_path.exists() {
-                return Some(out_path);
+                return Some((out_path, 0u32, 0u32, fmt_label));
             }
-            let rasterized = if kind_owned == "heic" {
-                #[cfg(windows)]
-                {
-                    preview_service::decode_heic_wic_preview(&path_clone, &out_path).is_ok()
+            let decoded_dims: Option<(u32, u32)> = match kind_owned.as_str() {
+                "heic" => {
+                    #[cfg(windows)]
+                    {
+                        preview_service::decode_heic_wic_preview(&path_clone, &out_path)
+                            .ok()
+                            .map(|_| (0, 0))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        None
+                    }
                 }
-                #[cfg(not(windows))]
-                {
-                    false
-                }
-            } else {
-                false
+                "jxl" => preview_service::decode_jxl_preview(&path_clone, &out_path).ok(),
+                "raw" => preview_service::extract_raw_embedded_jpeg(&path_clone, &out_path).ok(),
+                _ => None,
             };
-            if rasterized || out_path.exists() {
-                return Some(out_path);
+            if let Some((w, h)) = decoded_dims {
+                return Some((out_path, w, h, fmt_label));
+            }
+            if out_path.exists() {
+                return Some((out_path, 0, 0, fmt_label));
             }
             // Universal fallback: OS shell thumbnail -> PNG cache.
             if let Ok(res) = thumb_svc.extract_thumbnail(
@@ -954,7 +1098,7 @@ impl AppWindow {
                 && !res.data.is_empty()
                     && preview_service::save_bgra_png(&res.data, res.width, res.height, &out_path)
                 {
-                    return Some(out_path);
+                    return Some((out_path, res.width, res.height, fmt_label));
                 }
             None
         });
@@ -968,16 +1112,119 @@ impl AppWindow {
                         }
                         this.state.main_view.preview_text = None;
                         this.state.main_view.preview_content = match png {
-                            Some(cached) => PreviewContent::Image(ImagePreviewInfo {
-                                display_path: cached,
-                                ..Default::default()
-                            }),
+                            Some((cached, w, h, fmt)) => {
+                                let megapixels = (w as f32 * h as f32) / 1_000_000.0;
+                                PreviewContent::Image(ImagePreviewInfo {
+                                    display_path: cached,
+                                    width: w,
+                                    height: h,
+                                    format: fmt,
+                                    megapixels,
+                                    ..Default::default()
+                                })
+                            }
                             // Total failure: generic file card instead of a blank canvas.
                             None => PreviewContent::None,
                         };
                         cx.notify();
                     })
                     .ok();
+            })
+            .detach();
+    }
+
+    /// Progressively expand the active text/code preview (`+256 KB`, or up to `4 MB` for `full = true`).
+    pub fn load_more_text_preview(&mut self, full: bool, cx: &mut Context<Self>) {
+        use crate::storage::preview_service::{
+            MAX_PROGRESSIVE_PREVIEW_BYTES, PROGRESSIVE_STEP_BYTES,
+        };
+        let next_limit = if full {
+            MAX_PROGRESSIVE_PREVIEW_BYTES
+        } else {
+            (self.state.main_view.preview_byte_limit + PROGRESSIVE_STEP_BYTES)
+                .min(MAX_PROGRESSIVE_PREVIEW_BYTES)
+        };
+        self.state.main_view.preview_byte_limit = next_limit;
+        let path = self
+            .state
+            .active_view()
+            .selected_indices
+            .iter()
+            .next()
+            .and_then(|&i| self.state.active_view().items.get(i))
+            .map(|it| it.path.clone());
+        if let Some(p) = path {
+            let req_id = self.state.main_view.preview_request_id;
+            let prehighlight = !self.state.main_view.preview_highlighted_lines.is_empty();
+            self.load_text_preview_with_limit(p, req_id, prehighlight, next_limit, cx);
+        }
+    }
+
+    /// Progressively render the next 10 pages of the active PDF preview off the UI thread.
+    pub fn load_more_pdf_pages(&mut self, cx: &mut Context<Self>) {
+        let (path, start_page, total_pages) = match &self.state.main_view.preview_content {
+            crate::ui::views::main_view::PreviewContent::Pdf(info) => {
+                let total = info.page_count.max(info.pages.len() as u32);
+                let start = info.pages.len() as u32;
+                if start >= total {
+                    return;
+                }
+                let p = self
+                    .state
+                    .active_view()
+                    .selected_indices
+                    .iter()
+                    .next()
+                    .and_then(|&i| self.state.active_view().items.get(i))
+                    .map(|it| it.path.clone());
+                match p {
+                    Some(p) => (p, start, total),
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        let req_id = self.state.main_view.preview_request_id;
+        let max_pages = (total_pages.saturating_sub(start_page)).min(10) as i32;
+        if max_pages <= 0 {
+            return;
+        }
+        let out_dir = crate::app_state::icons_cache_dir();
+        let cache_key = crate::app_state::disk_cache_key(&path);
+        let this_weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            crate::storage::preview_service::render_pdf_page_range(
+                &path,
+                &out_dir,
+                &cache_key,
+                start_page as i32,
+                max_pages,
+                800,
+            )
+            .unwrap_or_default()
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let more = bg.await;
+                let _ = this_weak.update(&mut async_cx, |this, cx| {
+                    if this.state.main_view.preview_request_id != req_id || more.is_empty() {
+                        return;
+                    }
+                    if let crate::ui::views::main_view::PreviewContent::Pdf(ref mut info) =
+                        this.state.main_view.preview_content
+                    {
+                        for p in more {
+                            let aspect = image::image_dimensions(&p)
+                                .map(|(w, h)| (h as f32 / w.max(1) as f32).clamp(0.4, 2.5))
+                                .unwrap_or(1.414);
+                            info.pages.push(p);
+                            info.page_aspects.push(aspect);
+                        }
+                        info.loaded_pages = info.pages.len() as u32;
+                    }
+                    cx.notify();
+                });
             })
             .detach();
     }
@@ -989,6 +1236,21 @@ impl AppWindow {
         prehighlight_code: bool,
         cx: &mut Context<Self>,
     ) {
+        let initial = crate::storage::preview_service::INITIAL_PREVIEW_READ_BYTES;
+        self.state.main_view.preview_byte_limit = initial;
+        self.state.main_view.preview_total_bytes = 0;
+        self.state.main_view.preview_truncated = false;
+        self.load_text_preview_with_limit(path, req_id, prehighlight_code, initial, cx);
+    }
+
+    fn load_text_preview_with_limit(
+        &mut self,
+        path: FilesPath,
+        req_id: u64,
+        prehighlight_code: bool,
+        byte_limit: u64,
+        cx: &mut Context<Self>,
+    ) {
         use crate::storage::preview_service;
         use crate::ui::views::main_view::{MainView, PreviewContent};
 
@@ -997,18 +1259,24 @@ impl AppWindow {
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();
         let path_clone = path.clone();
+        let max_lines = if byte_limit >= 1024 * 1024 {
+            4000
+        } else if byte_limit >= 512 * 1024 {
+            1800
+        } else {
+            600
+        };
         let bg = cx.background_executor().spawn(async move {
-            let loaded = preview_service::read_bounded_text_or_detect_binary(&path_clone)?;
+            let loaded = preview_service::read_text_with_limit(&path_clone, byte_limit)?;
             match loaded {
-                Ok(text) => {
+                Ok((text, total_bytes, truncated)) => {
                     let highlighted = if prehighlight_code {
-                        // Cap syntax highlighting to first 300 lines & max 200 chars/line for instant 120 FPS rendering
                         let capped: String = text
                             .lines()
-                            .take(300)
+                            .take(max_lines)
                             .map(|l| {
-                                if l.len() > 200 {
-                                    let cut = l.char_indices().nth(200).map(|(i, _)| i).unwrap_or(l.len());
+                                if l.len() > 240 {
+                                    let cut = l.char_indices().nth(240).map(|(i, _)| i).unwrap_or(l.len());
                                     format!("{} \u{2026}", &l[..cut])
                                 } else {
                                     l.to_string()
@@ -1020,7 +1288,7 @@ impl AppWindow {
                     } else {
                         std::sync::Arc::new(Vec::new())
                     };
-                    Ok::<_, anyhow::Error>(Ok((text, highlighted)))
+                    Ok::<_, anyhow::Error>(Ok((text, highlighted, total_bytes, truncated)))
                 }
                 Err(binary_sample) => {
                     let (desc, arch) = preview_service::extract_binary_hex_preview(&path_clone)
@@ -1041,13 +1309,17 @@ impl AppWindow {
                             return;
                         }
                         match result {
-                            Ok(Ok((text, highlighted))) => {
+                            Ok(Ok((text, highlighted, total_bytes, truncated))) => {
                                 this.state.main_view.preview_highlighted_lines = highlighted;
                                 this.state.main_view.preview_text = Some(text);
+                                this.state.main_view.preview_total_bytes = total_bytes;
+                                this.state.main_view.preview_truncated = truncated;
                             }
                             Ok(Err((format_description, arch, hex_lines))) => {
                                 this.state.main_view.preview_text =
                                     Some(format_description.clone());
+                                this.state.main_view.preview_total_bytes = 0;
+                                this.state.main_view.preview_truncated = false;
                                 this.state.main_view.preview_content = PreviewContent::BinaryHex {
                                     format_description,
                                     arch,
@@ -1057,6 +1329,7 @@ impl AppWindow {
                             Err(_) => {
                                 this.state.main_view.preview_text =
                                     Some("Unable to load file preview.".to_string());
+                                this.state.main_view.preview_truncated = false;
                             }
                         }
                         cx.notify();

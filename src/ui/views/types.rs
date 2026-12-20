@@ -644,6 +644,12 @@ pub struct PdfPreviewInfo {
     /// Rasterized page images (PNG cache files, first N pages via Pdfium)
     #[serde(skip)]
     pub pages: Vec<std::path::PathBuf>,
+    /// Per-page aspect ratios (`height / width`) for zero-padding layout.
+    #[serde(skip)]
+    pub page_aspects: Vec<f32>,
+    /// Number of pages loaded into `pages` (tracks progressive paging).
+    #[serde(default)]
+    pub loaded_pages: u32,
 }
 
 /// Audio/Video metadata for preview
@@ -1015,6 +1021,12 @@ pub struct MainViewState {
     pub compact_mode: bool,
     /// Cached text for file preview
     pub preview_text: Option<String>,
+    /// Progressive byte limit for the currently active text/code preview.
+    pub preview_byte_limit: u64,
+    /// Total file size in bytes for the currently active text/code preview.
+    pub preview_total_bytes: u64,
+    /// Whether the currently active text/code preview was truncated at `preview_byte_limit`.
+    pub preview_truncated: bool,
     /// Column widths for Details view
     pub column_widths: ColumnWidths,
     /// Column visibility for Details view (Name is always visible)

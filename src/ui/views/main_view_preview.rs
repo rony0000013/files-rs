@@ -569,7 +569,12 @@ impl MainView {
                 Self::render_folder_preview(items, state, item, view.clone()).into_any_element()
             }
             PreviewContent::Pdf(info) => {
-                Self::render_pdf_preview(info, item, view.clone()).into_any_element()
+                let avail_w = if is_peek {
+                    820.0
+                } else {
+                    (state.side_pane_width.unwrap_or(300.0) - 36.0).max(180.0)
+                };
+                Self::render_pdf_preview(info, item, view.clone(), avail_w).into_any_element()
             }
             PreviewContent::Archive(info) => {
                 let text = state
@@ -619,12 +624,100 @@ impl MainView {
         };
 
         let is_pdf = matches!(state.preview_content, PreviewContent::Pdf(_));
+        let progressive_footer: Option<AnyElement> = if !is_pdf && state.preview_truncated {
+            let shown_kb = (state.preview_byte_limit.min(state.preview_total_bytes)) / 1024;
+            let total_kb = state.preview_total_bytes / 1024;
+            let v_more = view.clone();
+            let v_full = view.clone();
+            let can_load_more = state.preview_byte_limit
+                < crate::storage::preview_service::MAX_PROGRESSIVE_PREVIEW_BYTES;
+            let palette = crate::ui::constants::ThemePalette::current();
+            Some(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(palette.bg_card_rgba))
+                    .border(px(1.0))
+                    .border_color(rgba(palette.card_stroke_rgba))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgba(palette.text_secondary_rgba))
+                            .child(format!("Showing {shown_kb} KB of {total_kb} KB")),
+                    )
+                    .children(if can_load_more {
+                        vec![
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("preview-load-more-text")
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgba(palette.bg_hover_rgba))
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(rgba(palette.text_primary_rgba))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            v_more.update(cx, |this, cx| {
+                                                this.load_more_text_preview(false, cx);
+                                            });
+                                        })
+                                        .child("Load more"),
+                                )
+                                .child(
+                                    div()
+                                        .id("preview-load-full-text")
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgba(0x0078D433u32))
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(rgba(palette.text_primary_rgba))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            v_full.update(cx, |this, cx| {
+                                                this.load_more_text_preview(true, cx);
+                                            });
+                                        })
+                                        .child("Load full (4 MB)"),
+                                )
+                                .into_any_element(),
+                        ]
+                    } else {
+                        vec![
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgba(palette.text_muted_rgba))
+                                .child("4 MB cap reached")
+                                .into_any_element(),
+                        ]
+                    })
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .w_full()
             .child(main_preview)
+            .children(progressive_footer)
             .children(if is_pdf || is_peek {
                 None
             } else {
@@ -3092,17 +3185,32 @@ impl MainView {
             })
     }
 
-    /// Clean vertical PDF page stack (pages only — metadata lives in the Details tab).
+    /// Clean vertical PDF page stack with exact aspect-ratio sizing (zero top/bottom padding)
+    /// and progressive "Load more pages (+10)" paging for multi-page documents.
     fn render_pdf_preview(
         info: &PdfPreviewInfo,
         _item: &FileItem,
-        _view: Entity<crate::app::AppWindow>,
+        view: Entity<crate::app::AppWindow>,
+        avail_w: f32,
     ) -> impl IntoElement {
         let total_pages = info.page_count.max(info.pages.len() as u32).max(1);
-        let mut pages_col = div().flex().flex_col().gap(px(10.0)).w_full();
+        let default_aspect = if info.page_width_pt > 1.0 && info.page_height_pt > 1.0 {
+            (info.page_height_pt / info.page_width_pt).clamp(0.4, 2.5)
+        } else {
+            1.414
+        };
+        let page_w = (avail_w - 8.0).max(140.0);
+        let mut pages_col = div().flex().flex_col().gap(px(8.0)).w_full();
 
         if !info.pages.is_empty() {
             for (idx, page_png) in info.pages.iter().enumerate() {
+                let aspect = info
+                    .page_aspects
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(default_aspect)
+                    .clamp(0.4, 2.5);
+                let page_h = (page_w * aspect).round();
                 pages_col = pages_col.child(
                     div()
                         .w_full()
@@ -3117,14 +3225,14 @@ impl MainView {
                         .child(
                             div()
                                 .w_full()
-                                .p(px(6.0))
-                                .bg(rgba(0x0000001Eu32))
+                                .p(px(4.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .child(
                                     img(page_png.clone())
-                                        .w_full()
+                                        .w(px(page_w))
+                                        .h(px(page_h))
                                         .object_fit(ObjectFit::Contain)
                                         .rounded(px(4.0)),
                                 ),
@@ -3141,21 +3249,52 @@ impl MainView {
                         ),
                 );
             }
+            if (info.pages.len() as u32) < total_pages {
+                let remaining = total_pages.saturating_sub(info.pages.len() as u32);
+                let v_more = view;
+                pages_col = pages_col.child(
+                    div()
+                        .id("pdf-load-more-pages")
+                        .w_full()
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(0x0078D428u32))
+                        .border(px(1.0))
+                        .border_color(rgba(0x60CDFF44u32))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .text_center()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            v_more.update(cx, |this, cx| {
+                                this.load_more_pdf_pages(cx);
+                            });
+                        })
+                        .child(format!(
+                            "Load more pages (+{}, {} remaining)",
+                            remaining.min(10),
+                            remaining
+                        )),
+                );
+            }
         } else if let Some(ref page_png) = info.rendered_page_path {
+            let page_h = (page_w * default_aspect).round();
             pages_col = pages_col.child(
                 div()
                     .w_full()
                     .rounded(px(8.0))
-                    .bg(rgba(0x0000001Eu32))
+                    .bg(rgba(0xFFFFFF07u32))
                     .border(px(1.0))
                     .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                    .p(px(8.0))
+                    .p(px(4.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
                         img(page_png.clone())
-                            .w_full()
+                            .w(px(page_w))
+                            .h(px(page_h))
                             .object_fit(ObjectFit::Contain)
                             .rounded(px(4.0)),
                     ),
@@ -4361,6 +4500,9 @@ impl MainView {
         state: &MainViewState,
         active_state: &MainViewState,
         view: Entity<crate::app::AppWindow>,
+        win_w: f32,
+        win_h: f32,
+        mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
     ) -> Option<AnyElement> {
         if !state.show_peek_modal {
             return None;
@@ -4373,6 +4515,7 @@ impl MainView {
 
         let is_dir = matches!(item.file_type, FileType::Directory);
         let is_fullscreen = state.peek_fullscreen;
+        let palette = crate::ui::constants::ThemePalette::current();
         let ext = if is_dir {
             "FOLDER".to_string()
         } else {
@@ -4403,23 +4546,43 @@ impl MainView {
 
         let preview_body = Self::render_preview_content_for_mode(state, item, view.clone(), true);
 
+        let card_bg = if mica_geo.is_some() {
+            palette.bg_mica_root_rgba
+        } else {
+            palette.bg_card_rgba
+        };
         let mut card = div()
             .id("peek-preview-modal-card")
-            .bg(rgb(0x202228))
+            .relative()
+            .bg(rgba(card_bg))
             .border(px(1.0))
-            .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
+            .border_color(rgba(palette.card_stroke_rgba))
             .shadow_lg()
             .overflow_hidden()
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
+        if let Some(ref geo) = mica_geo {
+            card = card.child(
+                img(geo.path.clone())
+                    .absolute()
+                    .left(px(geo.left))
+                    .top(px(geo.top))
+                    .w(px(geo.w))
+                    .h(px(geo.h))
+                    .opacity(0.28),
+            );
+        }
+
         if is_fullscreen {
             card = card.w_full().h_full().rounded(px(0.0));
         } else {
+            let target_w = (win_w * 0.82).clamp(760.0, 1920.0);
+            let target_h = (win_h * 0.84).clamp(540.0, 1280.0);
             card = card
-                .w(px(1100.0))
-                .h(px(760.0))
+                .w(px(target_w))
+                .h(px(target_h))
                 .max_w_full()
                 .max_h_full()
                 .rounded(px(12.0));

@@ -1092,7 +1092,7 @@ impl ToolbarView {
             _ => return None,
         };
 
-        let mut card_wrap = div().relative();
+        let mut card_wrap = div().w_full().h_full().relative();
         if state.overlay_entrance_progress < 0.999 {
             let ease = crate::ui::components::bouncy_scroll::fluent_entrance_ease(
                 state.overlay_entrance_progress.clamp(0.0, 1.0),
@@ -1559,8 +1559,13 @@ impl ToolbarView {
         shortcut: Option<&str>,
         is_active: bool,
         on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
+    ) -> Stateful<Div> {
+        let palette = crate::ui::constants::ThemePalette::current();
+        let hover_bg = palette.bg_hover_rgba;
+        let text_primary = palette.text_primary_rgba;
+        let text_muted = palette.text_muted_rgba;
         let mut row = div()
+            .id(SharedString::from(format!("toolbar-flyout-item-{label}")))
             .w_full()
             .h(px(30.0))
             .px(px(10.0))
@@ -1575,8 +1580,11 @@ impl ToolbarView {
             } else {
                 rgba(0x00000000u32)
             })
-            .hover(|s| s.bg(rgba(0xFFFFFF14u32)))
-            .on_mouse_down(MouseButton::Left, on_click)
+            .hover(move |s| s.bg(rgba(hover_bg)))
+            .on_mouse_down(MouseButton::Left, move |ev, win, cx| {
+                cx.stop_propagation();
+                on_click(ev, win, cx);
+            })
             .child(
                 div()
                     .flex()
@@ -1594,14 +1602,14 @@ impl ToolbarView {
                             .text_color(if is_active {
                                 rgb(0x60CDFF)
                             } else {
-                                rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                                rgba(text_primary)
                             })
                             .child(glyph.to_string()),
                     )
                     .child(
                         div()
                             .text_size(px(12.5))
-                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .text_color(rgba(text_primary))
                             .child(label.to_string()),
                     ),
             );
@@ -1610,7 +1618,7 @@ impl ToolbarView {
             row = row.child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                    .text_color(rgba(text_muted))
                     .child(sc.to_string()),
             );
         }

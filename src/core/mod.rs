@@ -20,6 +20,7 @@ pub mod logger;
 pub mod navigation_manager;
 pub mod navigation_service;
 pub mod network_locations_service;
+pub mod optional_components;
 pub use files_core::path_util;
 pub mod perf;
 pub mod play_all_service;

@@ -403,16 +403,24 @@ impl AppWindow {
             drag_anim_tick = true;
         }
 
-        // Detect newly opened dialogs/menus and drive cohesive Fluent entrance animations
+        // Detect newly opened dialogs/menus and toolbar ribbon flyouts to drive cohesive Fluent entrance animations
         let cur_dialog_disc = self.state.active_dialog.as_ref().map(std::mem::discriminant);
         let cur_ctx_gen = self.state.context_menu_gen;
-        if cur_dialog_disc.is_some()
-            && (cur_dialog_disc != self.prev_dialog_disc || cur_ctx_gen != self.prev_context_menu_gen)
+        let cur_flyout = self
+            .state
+            .main_view
+            .toolbar_customization
+            .active_flyout
+            .clone();
+        if (cur_dialog_disc.is_some()
+            && (cur_dialog_disc != self.prev_dialog_disc || cur_ctx_gen != self.prev_context_menu_gen))
+            || (cur_flyout.is_some() && cur_flyout != self.prev_active_flyout)
         {
             self.state.overlay_entrance_progress = 0.0;
         }
         self.prev_dialog_disc = cur_dialog_disc;
         self.prev_context_menu_gen = cur_ctx_gen;
+        self.prev_active_flyout = cur_flyout;
 
         let is_ctx_menu = matches!(
             self.state.active_dialog,

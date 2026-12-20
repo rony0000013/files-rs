@@ -1621,13 +1621,14 @@ impl Render for AppWindow {
                 base = base.child(card);
             }
 
-        if let Some(peek_modal) =
-            MainView::render_peek_modal(
-                &state.main_view,
-                state.pane_view(state.active_pane_focus()),
-                cx.entity(),
-            )
-        {
+        if let Some(peek_modal) = MainView::render_peek_modal(
+            &state.main_view,
+            state.pane_view(state.active_pane_focus()),
+            cx.entity(),
+            f32::from(live_size.width),
+            f32::from(live_size.height),
+            mica_geo.clone(),
+        ) {
             base = base.child(peek_modal);
         }
 

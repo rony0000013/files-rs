@@ -66,11 +66,12 @@ impl PeekWindow {
 impl Render for PeekWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let parent = self.parent_view.clone();
-        let (title, is_dir, preview_el) = {
+        let (title, is_dir, preview_el, mica_enabled, mica_alt, font_family, font_size) = {
             let app = parent.read(cx);
+            let appearance = &app.state.settings.read(cx).config().appearance;
             let main_state = &app.state.main_view;
             let active_state = app.state.pane_view(app.state.active_pane_focus());
-            if let Some(item) = active_state
+            let (t, d, el) = if let Some(item) = active_state
                 .selected_indices
                 .iter()
                 .next()
@@ -86,7 +87,30 @@ impl Render for PeekWindow {
                 (item.name.clone(), is_d, Some(el))
             } else {
                 ("Peek Preview".to_string(), false, None)
-            }
+            };
+            (
+                t,
+                d,
+                el,
+                appearance.mica_enabled,
+                appearance.mica_alt,
+                appearance.font_family.clone(),
+                appearance.font_size,
+            )
+        };
+        let palette = crate::ui::constants::ThemePalette::current();
+        let mica_geo = if mica_enabled {
+            let b = window.bounds();
+            let s = window.scale_factor().max(0.5);
+            crate::wallpaper_mica::placement_for_window(
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height),
+                s,
+            )
+        } else {
+            None
         };
 
         let is_maximized = window.is_maximized();
@@ -98,9 +122,9 @@ impl Render for PeekWindow {
             .w_full()
             .h(px(42.0))
             .px(px(14.0))
-            .bg(rgb(0x25272E))
+            .bg(rgba(palette.bg_sidebar_rgba))
             .border_b(px(1.0))
-            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+            .border_color(rgba(palette.card_stroke_rgba))
             .flex()
             .flex_row()
             .items_center()
@@ -308,29 +332,43 @@ impl Render for PeekWindow {
                     ),
             );
 
-        div()
-            .w_full()
-            .h_full()
-            .bg(rgb(0x1E2026))
-            .border(px(1.0))
-            .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .child(titlebar)
-            .child(
+        static DEFAULT_PEEK_BG: std::sync::OnceLock<
+            crate::ui::views::main_view::FolderBackground,
+        > = std::sync::OnceLock::new();
+        let default_bg = DEFAULT_PEEK_BG.get_or_init(Default::default);
+        crate::ui::components::app_background::AppBackground::build(
+            default_bg,
+            mica_enabled,
+            mica_alt,
+            mica_geo,
+            vec![
                 div()
-                    .id("peek-external-body-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
                     .w_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .p(px(18.0))
+                    .h_full()
+                    .font_family(font_family)
+                    .text_size(px(font_size as f32))
+                    .border(px(1.0))
+                    .border_color(rgba(palette.card_stroke_rgba))
                     .flex()
                     .flex_col()
-                    .children(preview_el),
-            )
+                    .overflow_hidden()
+                    .child(titlebar)
+                    .child(
+                        div()
+                            .id("peek-external-body-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .p(px(18.0))
+                            .flex()
+                            .flex_col()
+                            .children(preview_el),
+                    )
+                    .into_any_element(),
+            ],
+        )
     }
 }
 

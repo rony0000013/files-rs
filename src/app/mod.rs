@@ -81,6 +81,7 @@ impl AppWindow {
             prev_submenu_kind: None,
             last_watcher_refresh: None,
             last_registry_sig: None,
+            prev_active_flyout: None,
         };
         let _initial_path = window_view.state.main_view.primary_path.clone();
 
@@ -1003,6 +1004,27 @@ impl AppWindow {
 
         if open_separate {
             self.state.standalone_properties = Some(Box::new(prop_state));
+            let (mica_enabled, mica_alt, transparent_window, backdrop_material) = {
+                let s = self.state.settings.read(cx);
+                let app = &s.config().appearance;
+                (
+                    app.mica_enabled,
+                    app.mica_alt,
+                    app.transparent_window,
+                    app.backdrop_material.clone(),
+                )
+            };
+            let window_background = if transparent_window {
+                WindowBackgroundAppearance::Transparent
+            } else if mica_enabled && mica_alt {
+                WindowBackgroundAppearance::MicaAltBackdrop
+            } else if mica_enabled {
+                WindowBackgroundAppearance::MicaBackdrop
+            } else if backdrop_material.eq_ignore_ascii_case("acrylic") {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            };
             let parent_view = cx.entity();
             cx.defer(move |cx| {
                 let opts = WindowOptions {
@@ -1013,7 +1035,7 @@ impl AppWindow {
                     ))),
                     window_min_size: Some(size(px(520.0), px(420.0))),
                     titlebar: None,
-                    window_background: WindowBackgroundAppearance::Opaque,
+                    window_background,
                     ..Default::default()
                 };
                 cx.open_window(opts, move |_win, cx| {
@@ -1966,9 +1988,15 @@ pub fn is_thumbnail_eligible_ext(ext: &str) -> bool {
             | "svg"
             | "raw"
             | "cr2"
+            | "cr3"
             | "nef"
             | "arw"
             | "dng"
+            | "orf"
+            | "rw2"
+            | "raf"
+            | "pef"
+            | "srw"
             | "psd"
             | "mp4"
             | "mkv"

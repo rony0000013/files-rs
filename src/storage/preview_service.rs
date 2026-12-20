@@ -33,6 +33,9 @@ use std::path::{Path, PathBuf};
 
 /// Maximum bytes read for text/code/CSV/header previews (64 KB) to guarantee near-zero RAM footprint.
 pub const MAX_PREVIEW_READ_BYTES: u64 = 64 * 1024;
+pub const INITIAL_PREVIEW_READ_BYTES: u64 = 128 * 1024;
+pub const PROGRESSIVE_STEP_BYTES: u64 = 256 * 1024;
+pub const MAX_PROGRESSIVE_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Cross-platform helper to open a file or URL in the OS default application
 /// (`ShellExecuteW` on Windows, `open` on macOS, `xdg-open` on Linux/BSD).
@@ -119,13 +122,16 @@ pub fn detect_mime_and_extension(path: &FilesPath) -> (String, String) {
     (guessed_mime, raw_ext)
 }
 
-/// Read a bounded UTF-8 (or lossy UTF-8) text preview from `path` using `memmap2` (`read_for_preview`)
-/// for large files (>= 1 MB) or bounded standard read for small files.
-/// Detects binary files (null bytes in the first 512 bytes) so unknown binary files fall back to Hex view.
-pub fn read_bounded_text_or_detect_binary(path: &FilesPath) -> Result<Result<String, Vec<u8>>> {
+/// Read a bounded UTF-8 (or lossy UTF-8) text preview from `path` using `max_bytes`
+/// (clamped to `MAX_PROGRESSIVE_PREVIEW_BYTES`) via `memmap2` (`read_for_preview`).
+/// Returns `Ok(Ok((text, total_bytes, truncated)))` for text or `Ok(Err(binary_sample))` for binary.
+pub fn read_text_with_limit(
+    path: &FilesPath,
+    max_bytes: u64,
+) -> Result<Result<(String, u64, bool), Vec<u8>>> {
+    let limit = max_bytes.clamp(MAX_PREVIEW_READ_BYTES, MAX_PROGRESSIVE_PREVIEW_BYTES);
     let file_len = fs::metadata(path.as_path()).map(|m| m.len()).unwrap_or(0);
-    let buf = read_for_preview(path.as_path(), MAX_PREVIEW_READ_BYTES as usize)
-        .map_err(|e| anyhow!("{}", e))?;
+    let buf = read_for_preview(path.as_path(), limit as usize).map_err(|e| anyhow!("{}", e))?;
 
     let sample_len = buf.len().min(512);
     let null_count = buf[..sample_len].iter().filter(|&&b| b == 0).count();
@@ -133,14 +139,27 @@ pub fn read_bounded_text_or_detect_binary(path: &FilesPath) -> Result<Result<Str
         return Ok(Err(buf[..sample_len].to_vec()));
     }
 
-    let mut text = String::from_utf8_lossy(&buf).into_owned();
-    if file_len > MAX_PREVIEW_READ_BYTES {
-        text.push_str(&format!(
-            "\n\n─── [Preview capped at 64 KB of {:.1} MB file for low memory usage] ───",
-            file_len as f64 / (1024.0 * 1024.0)
-        ));
+    let truncated = file_len > limit;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok(Ok((text, file_len, truncated)))
+}
+
+/// Read a bounded UTF-8 (or lossy UTF-8) text preview from `path` using `memmap2` (`read_for_preview`)
+/// for large files (>= 1 MB) or bounded standard read for small files.
+/// Detects binary files (null bytes in the first 512 bytes) so unknown binary files fall back to Hex view.
+pub fn read_bounded_text_or_detect_binary(path: &FilesPath) -> Result<Result<String, Vec<u8>>> {
+    match read_text_with_limit(path, MAX_PREVIEW_READ_BYTES)? {
+        Ok((mut text, file_len, truncated)) => {
+            if truncated {
+                text.push_str(&format!(
+                    "\n\n─── [Preview capped at 64 KB of {:.1} MB file for low memory usage] ───",
+                    file_len as f64 / (1024.0 * 1024.0)
+                ));
+            }
+            Ok(Ok(text))
+        }
+        Err(sample) => Ok(Err(sample)),
     }
-    Ok(Ok(text))
 }
 
 /// Strip PDF text-extraction artifacts: replacement chars from custom font
@@ -533,6 +552,8 @@ pub fn extract_pdf_page_preview(path: &FilesPath, requested_page: u32) -> Result
         pdf_version,
         file_size,
         pages: Vec::new(),
+        page_aspects: Vec::new(),
+        loaded_pages: 0,
     })
 }
 
@@ -803,6 +824,8 @@ fn extract_pdf_header_fast(path: &FilesPath, file_size: u64) -> Result<PdfPrevie
         pdf_version,
         file_size,
         pages: Vec::new(),
+        page_aspects: Vec::new(),
+        loaded_pages: 0,
     })
 }
 
@@ -1210,8 +1233,10 @@ pub fn extract_video_frame_at_timestamp(
     let video_str = path.as_path().to_string_lossy().to_string();
     let ts_str = format!("{:.2}", timestamp_secs.max(0.0));
 
+    let ffmpeg_bin = crate::core::optional_components::resolve_ffmpeg_binary()
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
     // 1. Cross-platform `ffmpeg` fast input-seek (`-ss` before `-i` seeks directly to keyframe in <15ms!)
-    if let Ok(status) = std::process::Command::new("ffmpeg")
+    if let Ok(status) = std::process::Command::new(&ffmpeg_bin)
         .args([
             "-ss",
             &ts_str,
@@ -3098,6 +3123,648 @@ fn identify_binary_header(buf: &[u8]) -> (String, Option<String>) {
     ("Binary File (Hex Inspector)".to_string(), None)
 }
 
+/// Decode a pure-Rust JPEG XL (`.jxl`) image using `jxl-oxide`, downscaling to `<= 1024px`
+/// and saving a cached PNG to `out_path`. Returns the original `(width, height)`.
+pub fn decode_jxl_preview(path: &FilesPath, out_path: &Path) -> Result<(u32, u32)> {
+    let image = jxl_oxide::JxlImage::builder()
+        .open(path.as_path())
+        .map_err(|e| anyhow!("Failed to open JXL image: {}", e))?;
+    let orig_w = image.width();
+    let orig_h = image.height();
+    let render = image
+        .render_frame(0)
+        .map_err(|e| anyhow!("Failed to render JXL frame 0: {}", e))?;
+    let fb = render.image_all_channels();
+    let w = fb.width() as u32;
+    let h = fb.height() as u32;
+    let channels = fb.channels();
+    let buf = fb.buf();
+
+    let to_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+
+    let dyn_img = match channels {
+        1 => {
+            let mut gray = image::GrayImage::new(w, h);
+            for (i, px) in gray.as_mut().iter_mut().enumerate() {
+                *px = to_u8(buf.get(i).copied().unwrap_or(0.0));
+            }
+            image::DynamicImage::ImageLuma8(gray)
+        }
+        2 => {
+            let mut la = image::GrayAlphaImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let base = (y as usize * w as usize + x as usize) * 2;
+                    let l = to_u8(buf.get(base).copied().unwrap_or(0.0));
+                    let a = to_u8(buf.get(base + 1).copied().unwrap_or(1.0));
+                    la.put_pixel(x, y, image::LumaA([l, a]));
+                }
+            }
+            image::DynamicImage::ImageLumaA8(la)
+        }
+        3 => {
+            let mut rgb = image::RgbImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let base = (y as usize * w as usize + x as usize) * 3;
+                    let r = to_u8(buf.get(base).copied().unwrap_or(0.0));
+                    let g = to_u8(buf.get(base + 1).copied().unwrap_or(0.0));
+                    let b = to_u8(buf.get(base + 2).copied().unwrap_or(0.0));
+                    rgb.put_pixel(x, y, image::Rgb([r, g, b]));
+                }
+            }
+            image::DynamicImage::ImageRgb8(rgb)
+        }
+        _ => {
+            let mut rgba = image::RgbaImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let base = (y as usize * w as usize + x as usize) * channels;
+                    let r = to_u8(buf.get(base).copied().unwrap_or(0.0));
+                    let g = to_u8(buf.get(base + 1).copied().unwrap_or(0.0));
+                    let b = to_u8(buf.get(base + 2).copied().unwrap_or(0.0));
+                    let a = to_u8(buf.get(base + 3).copied().unwrap_or(1.0));
+                    rgba.put_pixel(x, y, image::Rgba([r, g, b, a]));
+                }
+            }
+            image::DynamicImage::ImageRgba8(rgba)
+        }
+    };
+
+    let out_img = if w > 1024 || h > 1024 {
+        dyn_img.thumbnail(1024, 1024)
+    } else {
+        dyn_img
+    };
+    out_img
+        .save(out_path)
+        .map_err(|e| anyhow!("Failed to save JXL preview PNG: {}", e))?;
+    Ok((orig_w.max(w), orig_h.max(h)))
+}
+
+/// Fast zero-dependency Camera RAW preview extractor (`.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`,
+/// `.orf`, `.rw2`, `.raf`, `.pef`, `.srw`, `.raw`). Scans up to the first 8 MB for embedded
+/// JPEG SOI..EOI streams, decodes the largest valid one (`>= 8 KB`), downscales to `<= 1024px`,
+/// and saves it as a cached PNG. Returns the embedded JPEG's original `(width, height)`.
+pub fn extract_raw_embedded_jpeg(path: &FilesPath, out_path: &Path) -> Result<(u32, u32)> {
+    const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
+    const MIN_JPEG_BYTES: usize = 8 * 1024;
+
+    let data = read_for_preview(path.as_path(), MAX_SCAN_BYTES).map_err(|e| anyhow!("{}", e))?;
+    if data.len() < 4 {
+        return Err(anyhow!("RAW file too small"));
+    }
+
+    let mut best_slice: Option<&[u8]> = None;
+    let mut best_dims: (u32, u32) = (0, 0);
+    let mut best_img: Option<image::DynamicImage> = None;
+
+    let mut pos = 0usize;
+    while pos + 3 < data.len() {
+        // Find SOI marker: FF D8 FF
+        let Some(rel_soi) = data[pos..]
+            .windows(3)
+            .position(|w| w[0] == 0xFF && w[1] == 0xD8 && w[2] == 0xFF)
+        else {
+            break;
+        };
+        let start = pos + rel_soi;
+        let search_from = start + 3;
+        if search_from + 2 > data.len() {
+            break;
+        }
+
+        // Try matching EOI markers (FF D9) forward, keeping the largest valid JPEG.
+        let mut eoi_pos = search_from;
+        let mut found_valid = false;
+        while eoi_pos + 1 < data.len() {
+            let Some(rel_eoi) = data[eoi_pos..]
+                .windows(2)
+                .position(|w| w[0] == 0xFF && w[1] == 0xD9)
+            else {
+                break;
+            };
+            let end = eoi_pos + rel_eoi + 2;
+            let len = end - start;
+            if len >= MIN_JPEG_BYTES {
+                let best_len = best_slice.map(|s| s.len()).unwrap_or(0);
+                if len > best_len
+                    && let Ok(img) =
+                        image::load_from_memory_with_format(&data[start..end], image::ImageFormat::Jpeg)
+                {
+                    let (w, h) = (img.width(), img.height());
+                    if w >= 64 && h >= 64 {
+                        best_slice = Some(&data[start..end]);
+                        best_dims = (w, h);
+                        best_img = Some(img);
+                        found_valid = true;
+                        // Keep searching further EOI? Usually first valid EOI for an embedded JPEG
+                        // is complete; skip past it to inspect subsequent embedded JPEGs.
+                        break;
+                    }
+                }
+            }
+            eoi_pos = end;
+            // Avoid quadratic scanning if a marker isn't a JPEG.
+            if eoi_pos - start > 5 * 1024 * 1024 {
+                break;
+            }
+        }
+        pos = if found_valid {
+            eoi_pos + 2
+        } else {
+            start + 3
+        };
+    }
+
+    let img = best_img.ok_or_else(|| anyhow!("No valid embedded JPEG found in RAW file"))?;
+    let out_img = if best_dims.0 > 1024 || best_dims.1 > 1024 {
+        img.thumbnail(1024, 1024)
+    } else {
+        img
+    };
+    out_img
+        .save(out_path)
+        .map_err(|e| anyhow!("Failed to save RAW preview PNG: {}", e))?;
+    Ok(best_dims)
+}
+
+/// Strip simple HTML tags for clean plain-text email preview fallback.
+fn strip_simple_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    let mut in_skip = false;
+    let lower = input.to_ascii_lowercase();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !in_tag && (lower[i..].starts_with("<style") || lower[i..].starts_with("<script")) {
+            in_skip = true;
+            in_tag = true;
+        } else if in_skip && lower[i..].starts_with("</style>") {
+            in_skip = false;
+            i += 8;
+            continue;
+        } else if in_skip && lower[i..].starts_with("</script>") {
+            in_skip = false;
+            i += 9;
+            continue;
+        } else if bytes[i] == b'<' {
+            in_tag = true;
+        } else if bytes[i] == b'>' {
+            in_tag = false;
+            if !in_skip && !out.ends_with('\n') {
+                out.push(' ');
+            }
+        } else if !in_tag && !in_skip {
+            let ch = input[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        i += 1;
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
+/// Parse an RFC 822 / `.eml` email file into a clean Markdown preview (headers + body excerpt).
+pub fn extract_eml_preview(path: &FilesPath) -> Result<String> {
+    const MAX_EML_BYTES: usize = 128 * 1024;
+    const MAX_BODY_CHARS: usize = 8 * 1024;
+
+    let raw = read_for_preview(path.as_path(), MAX_EML_BYTES).map_err(|e| anyhow!("{}", e))?;
+    let text = String::from_utf8_lossy(&raw);
+
+    let (header_block, body_block) = if let Some(idx) = text.find("\r\n\r\n") {
+        (&text[..idx], &text[idx + 4..])
+    } else if let Some(idx) = text.find("\n\n") {
+        (&text[..idx], &text[idx + 2..])
+    } else {
+        (text.as_ref(), "")
+    };
+
+    // Unfold RFC 822 continuation lines
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for line in header_block.lines() {
+        if (line.starts_with(' ') || line.starts_with('\t')) && !headers.is_empty() {
+            if let Some(last) = headers.last_mut() {
+                last.1.push(' ');
+                last.1.push_str(line.trim());
+            }
+        } else if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+
+    let get_hdr = |name: &str| -> Option<&str> {
+        headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+
+    let subject = get_hdr("subject").unwrap_or("(No Subject)");
+    let mut md = format!("# {}\n\n", subject);
+
+    if let Some(from) = get_hdr("from") {
+        md.push_str(&format!("- **From:** {}\n", from));
+    }
+    if let Some(to) = get_hdr("to") {
+        md.push_str(&format!("- **To:** {}\n", to));
+    }
+    if let Some(cc) = get_hdr("cc") {
+        md.push_str(&format!("- **Cc:** {}\n", cc));
+    }
+    if let Some(date) = get_hdr("date") {
+        md.push_str(&format!("- **Date:** {}\n", date));
+    }
+    if let Some(ct) = get_hdr("content-type") {
+        let short_ct = ct.split(';').next().unwrap_or(ct).trim();
+        md.push_str(&format!("- **Content-Type:** `{}`\n", short_ct));
+    }
+
+    md.push_str("\n---\n\n");
+
+    let cleaned_body = {
+        let trimmed = body_block.trim();
+        let looks_html = trimmed.contains("<html")
+            || trimmed.contains("<body")
+            || trimmed.contains("<div")
+            || trimmed.contains("<p>");
+        if looks_html {
+            strip_simple_html(trimmed)
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    let body_excerpt = if cleaned_body.len() > MAX_BODY_CHARS {
+        let end = cleaned_body.floor_char_boundary(MAX_BODY_CHARS);
+        format!("{}\n\n*… (truncated)*", &cleaned_body[..end])
+    } else {
+        cleaned_body
+    };
+
+    md.push_str(&body_excerpt);
+    Ok(md)
+}
+
+#[derive(Debug)]
+enum BVal {
+    Int(i64),
+    Bytes(Vec<u8>),
+    List(Vec<BVal>),
+    Dict(Vec<(Vec<u8>, BVal)>),
+}
+
+impl BVal {
+    fn as_dict_get(&self, key: &[u8]) -> Option<&BVal> {
+        match self {
+            BVal::Dict(entries) => entries.iter().find(|(k, _)| k.as_slice() == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<String> {
+        match self {
+            BVal::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
+            _ => None,
+        }
+    }
+
+    fn as_int(&self) -> Option<i64> {
+        match self {
+            BVal::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_list(&self) -> Option<&[BVal]> {
+        match self {
+            BVal::List(l) => Some(l.as_slice()),
+            _ => None,
+        }
+    }
+}
+
+fn parse_bencode(data: &[u8], pos: &mut usize, depth: usize) -> Option<BVal> {
+    if depth > 32 || *pos >= data.len() {
+        return None;
+    }
+    match data[*pos] {
+        b'i' => {
+            *pos += 1;
+            let rel_end = data[*pos..].iter().position(|&b| b == b'e')?;
+            let num_str = std::str::from_utf8(&data[*pos..*pos + rel_end]).ok()?;
+            let val = num_str.parse::<i64>().ok()?;
+            *pos += rel_end + 1;
+            Some(BVal::Int(val))
+        }
+        b'l' => {
+            *pos += 1;
+            let mut list = Vec::new();
+            while *pos < data.len() && data[*pos] != b'e' {
+                list.push(parse_bencode(data, pos, depth + 1)?);
+            }
+            if *pos >= data.len() {
+                return None;
+            }
+            *pos += 1;
+            Some(BVal::List(list))
+        }
+        b'd' => {
+            *pos += 1;
+            let mut entries = Vec::new();
+            while *pos < data.len() && data[*pos] != b'e' {
+                let key = match parse_bencode(data, pos, depth + 1)? {
+                    BVal::Bytes(b) => b,
+                    _ => return None,
+                };
+                // Skip huge binary `pieces` payload while keeping parser fast and low-RAM.
+                let val = if key.as_slice() == b"pieces" {
+                    let colon = data[*pos..].iter().position(|&b| b == b':')?;
+                    let len_str = std::str::from_utf8(&data[*pos..*pos + colon]).ok()?;
+                    let len = len_str.parse::<usize>().ok()?;
+                    let start = *pos + colon + 1;
+                    let end = start.checked_add(len)?;
+                    if end > data.len() {
+                        return None;
+                    }
+                    *pos = end;
+                    BVal::Bytes(Vec::new())
+                } else {
+                    parse_bencode(data, pos, depth + 1)?
+                };
+                entries.push((key, val));
+            }
+            if *pos >= data.len() {
+                return None;
+            }
+            *pos += 1;
+            Some(BVal::Dict(entries))
+        }
+        b'0'..=b'9' => {
+            let rel_colon = data[*pos..].iter().position(|&b| b == b':')?;
+            let len_str = std::str::from_utf8(&data[*pos..*pos + rel_colon]).ok()?;
+            let len = len_str.parse::<usize>().ok()?;
+            let start = *pos + rel_colon + 1;
+            let end = start.checked_add(len)?;
+            if end > data.len() {
+                return None;
+            }
+            let slice = data[start..end].to_vec();
+            *pos = end;
+            Some(BVal::Bytes(slice))
+        }
+        _ => None,
+    }
+}
+
+fn fmt_human_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{} B", bytes)
+    }
+}
+
+/// Parse a `.torrent` file (bencode) into a clean Markdown summary with tracker, piece size,
+/// total size, and top 40 contained files.
+pub fn extract_torrent_preview(path: &FilesPath) -> Result<String> {
+    const MAX_TORRENT_BYTES: usize = 512 * 1024;
+    let data = read_for_preview(path.as_path(), MAX_TORRENT_BYTES).map_err(|e| anyhow!("{}", e))?;
+    let mut pos = 0;
+    let root = parse_bencode(&data, &mut pos, 0).ok_or_else(|| anyhow!("Invalid bencode torrent"))?;
+
+    let info = root
+        .as_dict_get(b"info")
+        .ok_or_else(|| anyhow!("Torrent missing info dictionary"))?;
+    let name = info
+        .as_dict_get(b"name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| "Unnamed Torrent".to_string());
+
+    let mut md = format!("# {}\n\n", name);
+    if let Some(announce) = root.as_dict_get(b"announce").and_then(|v| v.as_str()) {
+        md.push_str(&format!("- **Tracker:** `{}`\n", announce));
+    }
+    if let Some(created_by) = root.as_dict_get(b"created by").and_then(|v| v.as_str()) {
+        md.push_str(&format!("- **Created by:** {}\n", created_by));
+    }
+    if let Some(comment) = root.as_dict_get(b"comment").and_then(|v| v.as_str())
+        && !comment.is_empty()
+    {
+        md.push_str(&format!("- **Comment:** {}\n", comment));
+    }
+    if let Some(piece_len) = info.as_dict_get(b"piece length").and_then(|v| v.as_int()) {
+        md.push_str(&format!(
+            "- **Piece size:** {}\n",
+            fmt_human_bytes(piece_len.max(0) as u64)
+        ));
+    }
+
+    if let Some(files) = info.as_dict_get(b"files").and_then(|v| v.as_list()) {
+        let mut total: u64 = 0;
+        let mut listed: Vec<(String, u64)> = Vec::new();
+        for f in files {
+            let len = f
+                .as_dict_get(b"length")
+                .and_then(|v| v.as_int())
+                .unwrap_or(0)
+                .max(0) as u64;
+            total = total.saturating_add(len);
+            let rel_path = f
+                .as_dict_get(b"path")
+                .and_then(|v| v.as_list())
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter_map(|p| p.as_str())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            listed.push((rel_path, len));
+        }
+        md.push_str(&format!("- **Files:** {}\n", listed.len()));
+        md.push_str(&format!("- **Total size:** {}\n\n---\n\n", fmt_human_bytes(total)));
+        md.push_str("### Contents\n\n");
+        for (p, len) in listed.iter().take(40) {
+            md.push_str(&format!("- `{}` ({})\n", p, fmt_human_bytes(*len)));
+        }
+        if listed.len() > 40 {
+            md.push_str(&format!("\n*… and {} more files*\n", listed.len() - 40));
+        }
+    } else if let Some(len) = info.as_dict_get(b"length").and_then(|v| v.as_int()) {
+        md.push_str(&format!(
+            "- **Single file size:** {}\n",
+            fmt_human_bytes(len.max(0) as u64)
+        ));
+    }
+
+    Ok(md)
+}
+
+fn summarize_gltf_json(v: &serde_json::Value, header: &str) -> String {
+    let mut md = format!("# {}\n\n", header);
+    if let Some(asset) = v.get("asset") {
+        if let Some(ver) = asset.get("version").and_then(|x| x.as_str()) {
+            md.push_str(&format!("- **glTF Version:** `{}`\n", ver));
+        }
+        if let Some(generator) = asset.get("generator").and_then(|x| x.as_str()) {
+            md.push_str(&format!("- **Generator:** {}\n", generator));
+        }
+    }
+    let arr_len = |k: &str| v.get(k).and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+    md.push_str("\n### Scene Summary\n\n");
+    md.push_str(&format!("- **Scenes:** {}\n", arr_len("scenes")));
+    md.push_str(&format!("- **Nodes:** {}\n", arr_len("nodes")));
+    md.push_str(&format!("- **Meshes:** {}\n", arr_len("meshes")));
+    md.push_str(&format!("- **Materials:** {}\n", arr_len("materials")));
+    md.push_str(&format!("- **Textures:** {}\n", arr_len("textures")));
+    md.push_str(&format!("- **Animations:** {}\n", arr_len("animations")));
+    md
+}
+
+/// Extract metadata and geometry statistics for 3D model files (`.obj`, `.stl`, `.gltf`, `.glb`).
+pub fn extract_3d_model_preview(path: &FilesPath, ext: &str) -> Result<String> {
+    let ext_lower = ext.to_ascii_lowercase();
+    let file_len = fs::metadata(path.as_path()).map(|m| m.len()).unwrap_or(0);
+    let title = path
+        .as_path()
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "3D Model".to_string());
+
+    match ext_lower.as_str() {
+        "obj" => {
+            const MAX_OBJ_BYTES: usize = 2 * 1024 * 1024;
+            let raw = read_for_preview(path.as_path(), MAX_OBJ_BYTES).map_err(|e| anyhow!("{}", e))?;
+            let text = String::from_utf8_lossy(&raw);
+            let mut vertices = 0usize;
+            let mut normals = 0usize;
+            let mut uvs = 0usize;
+            let mut faces = 0usize;
+            let mut objects = 0usize;
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for line in text.lines() {
+                let t = line.trim_start();
+                if let Some(rest) = t.strip_prefix("v ") {
+                    vertices += 1;
+                    let mut it = rest.split_whitespace().filter_map(|s| s.parse::<f32>().ok());
+                    if let (Some(x), Some(y), Some(z)) = (it.next(), it.next(), it.next()) {
+                        min[0] = min[0].min(x);
+                        min[1] = min[1].min(y);
+                        min[2] = min[2].min(z);
+                        max[0] = max[0].max(x);
+                        max[1] = max[1].max(y);
+                        max[2] = max[2].max(z);
+                    }
+                } else if t.starts_with("vn ") {
+                    normals += 1;
+                } else if t.starts_with("vt ") {
+                    uvs += 1;
+                } else if t.starts_with("f ") {
+                    faces += 1;
+                } else if t.starts_with("o ") || t.starts_with("g ") {
+                    objects += 1;
+                }
+            }
+            let mut md = format!("# {} (Wavefront OBJ)\n\n", title);
+            md.push_str(&format!("- **File size:** {}\n", fmt_human_bytes(file_len)));
+            md.push_str(&format!("- **Vertices:** {}\n", vertices));
+            md.push_str(&format!("- **Faces:** {}\n", faces));
+            md.push_str(&format!("- **Normals:** {}\n", normals));
+            md.push_str(&format!("- **UV coords:** {}\n", uvs));
+            md.push_str(&format!("- **Objects / Groups:** {}\n", objects));
+            if vertices > 0 && min[0].is_finite() {
+                md.push_str(&format!(
+                    "- **Bounds:** `({:.2}, {:.2}, {:.2})` to `({:.2}, {:.2}, {:.2})`\n",
+                    min[0], min[1], min[2], max[0], max[1], max[2]
+                ));
+            }
+            if file_len > MAX_OBJ_BYTES as u64 {
+                md.push_str("\n*Stats computed from first 2 MB of file.*\n");
+            }
+            Ok(md)
+        }
+        "stl" => {
+            let mut buf = [0u8; 84];
+            let mut f = File::open(path.as_path())?;
+            let n = f.read(&mut buf)?;
+            if n >= 84 {
+                let tri_count = u32::from_le_bytes([buf[80], buf[81], buf[82], buf[83]]) as u64;
+                if 84u64.saturating_add(tri_count.saturating_mul(50)) == file_len {
+                    let header_str = String::from_utf8_lossy(&buf[..80])
+                        .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                        .to_string();
+                    let mut md = format!("# {} (Binary STL)\n\n", title);
+                    md.push_str(&format!("- **File size:** {}\n", fmt_human_bytes(file_len)));
+                    md.push_str(&format!("- **Triangles:** {}\n", tri_count));
+                    if !header_str.is_empty() {
+                        md.push_str(&format!("- **Header:** {}\n", header_str));
+                    }
+                    return Ok(md);
+                }
+            }
+            let raw = read_for_preview(path.as_path(), 1024 * 1024).map_err(|e| anyhow!("{}", e))?;
+            let text = String::from_utf8_lossy(&raw);
+            let tris = text.matches("facet normal").count();
+            let mut md = format!("# {} (ASCII STL)\n\n", title);
+            md.push_str(&format!("- **File size:** {}\n", fmt_human_bytes(file_len)));
+            md.push_str(&format!("- **Triangles (sampled):** {}\n", tris));
+            Ok(md)
+        }
+        "gltf" => {
+            let raw = read_for_preview(path.as_path(), 512 * 1024).map_err(|e| anyhow!("{}", e))?;
+            let v: serde_json::Value =
+                serde_json::from_slice(&raw).map_err(|e| anyhow!("Invalid glTF JSON: {}", e))?;
+            Ok(summarize_gltf_json(&v, &format!("{} (glTF)", title)))
+        }
+        "glb" => {
+            let raw = read_for_preview(path.as_path(), 512 * 1024).map_err(|e| anyhow!("{}", e))?;
+            if raw.len() < 20 {
+                return Err(anyhow!("GLB file too small"));
+            }
+            let magic = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            if magic != 0x4654_6C67 {
+                return Err(anyhow!("Invalid GLB magic header"));
+            }
+            let version = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+            let chunk_len = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
+            let chunk_type = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
+            if chunk_type != 0x4E4F_534A || 20 + chunk_len > raw.len() {
+                return Ok(format!(
+                    "# {} (GLB v{})\n\n- **File size:** {}\n",
+                    title,
+                    version,
+                    fmt_human_bytes(file_len)
+                ));
+            }
+            let v: serde_json::Value = serde_json::from_slice(&raw[20..20 + chunk_len])
+                .map_err(|e| anyhow!("Invalid GLB JSON chunk: {}", e))?;
+            let mut md = summarize_gltf_json(&v, &format!("{} (GLB v{})", title, version));
+            md.push_str(&format!("- **File size:** {}\n", fmt_human_bytes(file_len)));
+            Ok(md)
+        }
+        _ => Err(anyhow!("Unsupported 3D model extension: {}", ext)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3121,5 +3788,106 @@ mod tests {
         let path = FilesPath::new("/nonexistent/video.mp4");
         let result = extract_video_metadata(&path, "mp4");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_extract_eml_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let eml_path = dir.path().join("sample.eml");
+        let content = concat!(
+            "From: alice@example.com\r\n",
+            "To: bob@example.com\r\n",
+            "Subject: Weekly Update\r\n",
+            "Date: Mon, 20 Dec 2026 10:00:00 +0000\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\n",
+            "\r\n",
+            "Hello Bob,\r\nEverything is on track."
+        );
+        fs::write(&eml_path, content).unwrap();
+        let md = extract_eml_preview(&FilesPath::new(&eml_path)).unwrap();
+        assert!(md.contains("# Weekly Update"));
+        assert!(md.contains("alice@example.com"));
+        assert!(md.contains("bob@example.com"));
+        assert!(md.contains("Everything is on track."));
+    }
+
+    #[test]
+    fn test_extract_torrent_preview_single_and_multi() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let single_path = dir.path().join("single.torrent");
+        let single = b"d8:announce24:http://tracker.local/ann4:infod6:lengthi1048576e4:name8:test.iso12:piece lengthi262144e6:pieces20:01234567890123456789ee";
+        fs::write(&single_path, single).unwrap();
+        let md_single = extract_torrent_preview(&FilesPath::new(&single_path)).unwrap();
+        assert!(md_single.contains("# test.iso"));
+        assert!(md_single.contains("http://tracker.local/ann"));
+        assert!(md_single.contains("1.00 MB"));
+
+        let multi_path = dir.path().join("multi.torrent");
+        let multi = b"d8:announce24:http://tracker.local/ann4:infod5:filesld6:lengthi2048e4:pathl3:dir5:a.txteed6:lengthi4096e4:pathl5:b.bineee4:name6:bundle12:piece lengthi16384eee";
+        fs::write(&multi_path, multi).unwrap();
+        let md_multi = extract_torrent_preview(&FilesPath::new(&multi_path)).unwrap();
+        assert!(md_multi.contains("# bundle"));
+        assert!(md_multi.contains("Files:** 2"));
+        assert!(md_multi.contains("dir/a.txt"));
+        assert!(md_multi.contains("6.0 KB"));
+    }
+
+    #[test]
+    fn test_extract_3d_model_preview_obj_and_binary_stl() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let obj_path = dir.path().join("tri.obj");
+        fs::write(
+            &obj_path,
+            "o Triangle\nv 0 0 0\nv 1 0 0\nv 0 2 3\nvn 0 0 1\nf 1 2 3\n",
+        )
+        .unwrap();
+        let obj_md = extract_3d_model_preview(&FilesPath::new(&obj_path), "obj").unwrap();
+        assert!(obj_md.contains("Wavefront OBJ"));
+        assert!(obj_md.contains("Vertices:** 3"));
+        assert!(obj_md.contains("Faces:** 1"));
+        assert!(obj_md.contains("(0.00, 0.00, 0.00)"));
+        assert!(obj_md.contains("(1.00, 2.00, 3.00)"));
+
+        let stl_path = dir.path().join("cube.stl");
+        let mut stl = vec![0u8; 84 + 2 * 50];
+        let hdr = b"Test Binary STL";
+        stl[..hdr.len()].copy_from_slice(hdr);
+        stl[80..84].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(&stl_path, &stl).unwrap();
+        let stl_md = extract_3d_model_preview(&FilesPath::new(&stl_path), "stl").unwrap();
+        assert!(stl_md.contains("Binary STL"));
+        assert!(stl_md.contains("Triangles:** 2"));
+        assert!(stl_md.contains("Test Binary STL"));
+    }
+
+    #[test]
+    fn test_extract_raw_embedded_jpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw_path = dir.path().join("sample.cr3");
+        let out_png = dir.path().join("out.png");
+
+        // Build a synthetic JPEG >= 8 KB (noisy image so JPEG stays above MIN_JPEG_BYTES)
+        let mut img = image::RgbImage::new(160, 160);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let v = ((x.wrapping_mul(73) ^ y.wrapping_mul(151)) & 0xFF) as u8;
+            *px = image::Rgb([v, v.wrapping_mul(3), 255 - v]);
+        }
+        let mut jpeg_bytes = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut jpeg_bytes);
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut cursor, image::ImageFormat::Jpeg)
+            .unwrap();
+        assert!(jpeg_bytes.len() >= 8 * 1024);
+
+        let mut wrapper = vec![0xAAu8; 512];
+        wrapper.extend_from_slice(&jpeg_bytes);
+        wrapper.extend_from_slice(&[0x55u8; 256]);
+        fs::write(&raw_path, &wrapper).unwrap();
+
+        let (w, h) = extract_raw_embedded_jpeg(&FilesPath::new(&raw_path), &out_png).unwrap();
+        assert_eq!((w, h), (160, 160));
+        assert!(out_png.exists());
     }
 }
