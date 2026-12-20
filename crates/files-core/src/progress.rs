@@ -361,9 +361,11 @@ impl ProgressEngine {
                 if !current_file.is_empty() {
                     job.current_file = current_file.to_string();
                 }
-                if total_items > 0 {
+                if items_done > 0 || total_items > 0 {
                     job.items_processed = items_done;
-                    job.total_items = total_items;
+                    if total_items > 0 {
+                        job.total_items = total_items;
+                    }
                 }
                 job.speed_history.push(speed as f32);
                 if job.speed_history.len() > 40 {

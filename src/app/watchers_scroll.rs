@@ -1,5 +1,42 @@
 ﻿use super::*;
 
+enum WatcherTask {
+    Create {
+        path: std::path::PathBuf,
+        reply: tokio::sync::oneshot::Sender<
+            Option<(
+                notify::RecommendedWatcher,
+                tokio::sync::mpsc::UnboundedReceiver<crate::storage::storage::FileEvent>,
+            )>,
+        >,
+    },
+    DropWatcher(notify::RecommendedWatcher),
+}
+
+fn watcher_worker_tx() -> &'static std::sync::mpsc::Sender<WatcherTask> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<WatcherTask>> =
+        std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<WatcherTask>();
+        let _ = std::thread::Builder::new()
+            .name("files-watcher-mgr".to_string())
+            .spawn(move || {
+                while let Ok(task) = rx.recv() {
+                    match task {
+                        WatcherTask::Create { path, reply } => {
+                            let res = AppWindow::create_directory_watcher(&path);
+                            let _ = reply.send(res);
+                        }
+                        WatcherTask::DropWatcher(w) => {
+                            drop(w);
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
 impl AppWindow {
     // ---- Navigation Operations ----
     /// Start watching a folder for file system changes.
@@ -81,8 +118,8 @@ impl AppWindow {
         }
     }
 
-    /// Start watching a folder off the UI thread so `notify`'s synchronous Windows watch
-    /// acknowledgment never stalls tab or folder navigation or starves GPUI's background executor.
+    /// Start watching a folder on the persistent watcher worker thread so `notify`'s synchronous
+    /// watch setup (and `CreateThread`) never stalls tab or folder navigation or starves GPUI's background executor.
     pub fn start_file_watcher_async(
         &mut self,
         path: FilesPath,
@@ -93,8 +130,9 @@ impl AppWindow {
         self.stop_file_watcher(secondary);
         let watch_path = path.as_path().to_path_buf();
         let (tx, rx_watch) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(Self::create_directory_watcher(&watch_path));
+        let _ = watcher_worker_tx().send(WatcherTask::Create {
+            path: watch_path,
+            reply: tx,
         });
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
@@ -104,7 +142,7 @@ impl AppWindow {
                     return;
                 };
                 if cancel_token.is_cancelled() {
-                    std::thread::spawn(move || drop(w));
+                    let _ = watcher_worker_tx().send(WatcherTask::DropWatcher(w));
                     return;
                 }
                 let _ = weak.update(&mut async_cx, |this, _cx| {
@@ -114,17 +152,17 @@ impl AppWindow {
                         this.state.main_view.primary_path == path
                     };
                     if !current_matches || cancel_token.is_cancelled() {
-                        std::thread::spawn(move || drop(w));
+                        let _ = watcher_worker_tx().send(WatcherTask::DropWatcher(w));
                         return;
                     }
                     if secondary {
                         if let Some(old) = this.file_watcher_secondary.replace(w) {
-                            std::thread::spawn(move || drop(old));
+                            let _ = watcher_worker_tx().send(WatcherTask::DropWatcher(old));
                         }
                         this.file_event_rx_secondary = Some(rx);
                     } else {
                         if let Some(old) = this.file_watcher.replace(w) {
-                            std::thread::spawn(move || drop(old));
+                            let _ = watcher_worker_tx().send(WatcherTask::DropWatcher(old));
                         }
                         this.file_event_rx = Some(rx);
                     }
@@ -146,16 +184,17 @@ impl AppWindow {
     }
 
     /// Stop file watcher. `secondary` determines which watcher to stop.
-    /// Drops the OS watcher on a background thread so joining the notify worker never blocks the UI thread.
+    /// Hands the OS watcher to the persistent worker thread so dropping it never blocks the UI thread
+    /// and never calls `CreateThread` on tab switch.
     pub fn stop_file_watcher(&mut self, secondary: bool) {
         if secondary {
             if let Some(w) = self.file_watcher_secondary.take() {
-                std::thread::spawn(move || drop(w));
+                let _ = watcher_worker_tx().send(WatcherTask::DropWatcher(w));
             }
             self.file_event_rx_secondary = None;
         } else {
             if let Some(w) = self.file_watcher.take() {
-                std::thread::spawn(move || drop(w));
+                let _ = watcher_worker_tx().send(WatcherTask::DropWatcher(w));
             }
             self.file_event_rx = None;
         }

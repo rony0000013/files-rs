@@ -316,7 +316,7 @@ impl DialogsView {
                 .border_color(rgba(0xFFFFFF10u32))
                 .text_size(px(10.5))
                 .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
-                .child("â†‘/â†“: Select â€¢ Space: Pause/Resume â€¢ E: Graph â€¢ Enter: Open â€¢ Del: Dismiss"),
+                .child("\u{2191}/\u{2193}: Select \u{2022} Space: Pause/Resume \u{2022} E: Graph \u{2022} Enter: Open \u{2022} Del: Dismiss"),
         )
     }
 
@@ -756,7 +756,7 @@ impl DialogsView {
             match &job.status {
                 OperationStatus::Completed => {
                     if let Some(ref dest) = job.destination_path {
-                        format!("Completed â€¢ {}", dest.to_string_lossy())
+                        format!("Completed \u{2022} {}", dest.to_string_lossy())
                     } else {
                         "Completed successfully".to_string()
                     }
@@ -1098,7 +1098,7 @@ impl DialogsView {
         col
     }
 
-    /// Subtitle line: percentage â€¢ bytes â€¢ item count â€¢ speed â€¢ ETA.
+    /// Subtitle line: percentage • bytes • item count • speed • ETA.
     pub(super) fn status_message(job: &crate::core::progress::FileOperationJob) -> String {
         use crate::core::progress::{OpKind, OperationStatus};
         match &job.status {
@@ -1112,11 +1112,42 @@ impl DialogsView {
                 let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
                 if job.kind == OpKind::Delete {
                     return format!(
-                        "{}% â€¢ {} of {} items",
+                        "{}% \u{2022} {} of {} items",
                         pct,
                         bytes_processed.min(total_bytes),
                         total_bytes
                     );
+                }
+                if job.kind == OpKind::Index {
+                    let mut parts = Vec::new();
+                    if *total_bytes > 0 {
+                        parts.push(format!("{}%", pct));
+                        parts.push(format!(
+                            "{} of {}",
+                            Self::fmt_bytes(*bytes_processed),
+                            Self::fmt_bytes(*total_bytes)
+                        ));
+                        if job.items_processed > 0 {
+                            parts.push(format!("{} folders", job.items_processed));
+                        }
+                    } else {
+                        parts.push(format!("{} folders scanned", job.items_processed));
+                        parts.push(Self::fmt_bytes(*bytes_processed));
+                    }
+                    if *speed > 0.5 {
+                        parts.push(format!("{}/s", Self::fmt_bytes(*speed as u64)));
+                    }
+                    if let Some(d) = eta {
+                        let s = d.as_secs();
+                        if s > 0 {
+                            parts.push(if s >= 60 {
+                                format!("{}m {}s left", s / 60, s % 60)
+                            } else {
+                                format!("{}s left", s)
+                            });
+                        }
+                    }
+                    return parts.join(" \u{2022} ");
                 }
                 let mut parts = Vec::new();
                 parts.push(format!("{}%", pct));
@@ -1141,7 +1172,7 @@ impl DialogsView {
                         });
                     }
                 }
-                parts.join(" â€¢ ")
+                parts.join(" \u{2022} ")
             }
             OperationStatus::Paused {
                 progress,
@@ -1150,7 +1181,7 @@ impl DialogsView {
             } => {
                 let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u32;
                 format!(
-                    "Paused ({}%) â€¢ {} of {}",
+                    "Paused ({}%) \u{2022} {} of {}",
                     pct,
                     Self::fmt_bytes(*bytes_processed),
                     Self::fmt_bytes(*total_bytes)
@@ -1238,7 +1269,7 @@ impl DialogsView {
                                     } else if speed > 0.5 {
                                         format!("{}/s", Self::fmt_bytes(speed as u64))
                                     } else {
-                                        "â€”".to_string()
+                                        "\u{2014}".to_string()
                                     }),
                             ),
                     )
@@ -1279,4 +1310,52 @@ impl DialogsView {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::progress::{FileOperationJob, OpKind, OperationStatus};
+
+    #[::core::prelude::rust_2024::test]
+    fn test_index_status_message_formats_bytes_and_folders_cleanly() {
+        let mut job = FileOperationJob {
+            id: uuid::Uuid::new_v4(),
+            name: "Indexing drive folder sizes".to_string(),
+            kind: OpKind::Index,
+            status: OperationStatus::InProgress {
+                progress: 0.42,
+                bytes_processed: 42 * 1024 * 1024,
+                total_bytes: 100 * 1024 * 1024,
+                speed: 10.0 * 1024.0 * 1024.0,
+                eta: Some(std::time::Duration::from_secs(6)),
+            },
+            current_file: "C:\\Users".to_string(),
+            destination_path: None,
+            items_processed: 1234,
+            total_items: 0,
+            speed_history: Vec::new(),
+            created_at: std::time::Instant::now(),
+        };
+        let msg = DialogsView::status_message(&job);
+        assert!(msg.contains("42%"), "got: {msg}");
+        assert!(msg.contains("42.0 MB of 100.0 MB"), "got: {msg}");
+        assert!(msg.contains("1234 folders"), "got: {msg}");
+        assert!(msg.contains("10.0 MB/s"), "got: {msg}");
+        assert!(msg.contains("6s left"), "got: {msg}");
+        assert!(msg.contains('\u{2022}'), "expected bullet separator in: {msg}");
+        assert!(!msg.contains("â€"), "unexpected mojibake in: {msg}");
+
+        job.status = OperationStatus::InProgress {
+            progress: 0.0,
+            bytes_processed: 5 * 1024 * 1024,
+            total_bytes: 0,
+            speed: 0.0,
+            eta: None,
+        };
+        let msg_unknown_total = DialogsView::status_message(&job);
+        assert!(msg_unknown_total.contains("1234 folders scanned"), "got: {msg_unknown_total}");
+        assert!(msg_unknown_total.contains("5.0 MB"), "got: {msg_unknown_total}");
+        assert!(!msg_unknown_total.contains(" of "), "should not print fake total: {msg_unknown_total}");
+    }
 }

@@ -398,7 +398,7 @@ impl AppWindow {
     pub(super) fn format_meta_timestamp(meta: Option<&std::fs::Metadata>) -> String {
         meta.and_then(|m| m.modified().ok())
             .map(|t| crate::ui::views::helpers::format_system_time(Some(t)))
-            .unwrap_or_else(|| "â€”".to_string())
+            .unwrap_or_else(|| "\u{2014}".to_string())
     }
 
     pub fn reopen_rename_with_text(

@@ -740,12 +740,11 @@ impl AppWindow {
                 if roots_to_scan.is_empty() {
                     return;
                 }
-                let total = roots_to_scan.len().max(1) as u64;
                 let _ = weak.update(&mut async_cx, |this, cx| {
                     this.state.status_center.push_notification(
                         "Indexing folder sizes".to_string(),
                         format!(
-                            "Scanning {} drive(s) in the backgroundâ€¦",
+                            "Scanning {} drive(s) in the background\u{2026}",
                             roots_to_scan.len()
                         ),
                         crate::ui::components::status_center::ToastSeverity::Info,
@@ -761,7 +760,7 @@ impl AppWindow {
                         "Indexing drive folder sizes".to_string(),
                         OpKind::Index,
                         None,
-                        total,
+                        0,
                     )
                     .await;
                 crate::storage::folder_size::index_all_drives_background_with_progress(

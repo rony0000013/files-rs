@@ -788,7 +788,7 @@ impl AppWindow {
                         VideoBackend::Ffmpeg => {
                             // Reserved hook: ffmpeg-sidecar pump plugs in here.
                             tracing::warn!(
-                                "FFmpeg backend not bundled yet â€” timeline simulation active"
+                                "FFmpeg backend not bundled yet \u{2014} timeline simulation active"
                             );
                             self.state.video_player = None;
                         }
@@ -1009,7 +1009,7 @@ impl AppWindow {
                             .map(|l| {
                                 if l.len() > 200 {
                                     let cut = l.char_indices().nth(200).map(|(i, _)| i).unwrap_or(l.len());
-                                    format!("{} â€¦", &l[..cut])
+                                    format!("{} \u{2026}", &l[..cut])
                                 } else {
                                     l.to_string()
                                 }

@@ -208,7 +208,7 @@ pub fn compute_and_store(dir: &Path) -> u64 {
 
     let sequential = crate::platform::drives::is_rotational_drive(dir);
     let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(256));
-    let total = walk_parallel_bottom_up(dir, 0, false, sequential, &collected);
+    let total = walk_parallel_bottom_up(dir, 0, false, sequential, &collected, None);
 
     // Batch-insert all discovered subfolder sizes + root size in a single write lock.
     {
@@ -273,6 +273,148 @@ fn truncate_snapshot_by_depth(entries: &mut Vec<(PathBuf, u64, u64)>, max_entrie
     }
 }
 
+/// Cross-platform helper returning used bytes on the volume containing `root` (0 on non-Windows).
+fn drive_used_bytes(root: &Path) -> u64 {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let wide: Vec<u16> = root
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_available = 0u64;
+        let mut total_bytes = 0u64;
+        let mut total_free = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                PCWSTR(wide.as_ptr()),
+                Some(&mut free_available),
+                Some(&mut total_bytes),
+                Some(&mut total_free),
+            )
+        };
+        if ok.is_ok() {
+            total_bytes.saturating_sub(total_free)
+        } else {
+            0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        0
+    }
+}
+
+/// Throttled, lock-free progress reporter for background drive folder-size indexing.
+struct WalkProgressReporter {
+    bytes_scanned: AtomicU64,
+    folders_scanned: AtomicU64,
+    total_bytes_estimate: u64,
+    last_report_ms: AtomicU64,
+    start: std::time::Instant,
+    engine: std::sync::Arc<crate::core::progress::ProgressEngine>,
+    job_id: uuid::Uuid,
+    cancel: std::sync::Arc<AtomicBool>,
+    pause: std::sync::Arc<AtomicBool>,
+}
+
+impl WalkProgressReporter {
+    fn new(
+        total_bytes_estimate: u64,
+        engine: std::sync::Arc<crate::core::progress::ProgressEngine>,
+        job_id: uuid::Uuid,
+    ) -> Self {
+        let cancel = engine.cancel_flag(job_id);
+        let pause = engine.pause_flag(job_id);
+        Self {
+            bytes_scanned: AtomicU64::new(0),
+            folders_scanned: AtomicU64::new(0),
+            total_bytes_estimate,
+            last_report_ms: AtomicU64::new(0),
+            start: std::time::Instant::now(),
+            engine,
+            job_id,
+            cancel,
+            pause,
+        }
+    }
+
+    #[inline]
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn wait_if_paused(&self) -> bool {
+        while self.pause.load(Ordering::Relaxed) {
+            if self.is_cancelled() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        self.is_cancelled()
+    }
+
+    #[inline]
+    fn record_file_bytes(&self, bytes: u64) {
+        if bytes > 0 {
+            self.bytes_scanned.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    fn record_folder(&self, path: &Path) {
+        let folders = self.folders_scanned.fetch_add(1, Ordering::Relaxed) + 1;
+        let elapsed_ms = self.start.elapsed().as_millis() as u64;
+        let prev = self.last_report_ms.load(Ordering::Relaxed);
+        if elapsed_ms.saturating_sub(prev) < 150 {
+            return;
+        }
+        if self
+            .last_report_ms
+            .compare_exchange(prev, elapsed_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let bytes = self.bytes_scanned.load(Ordering::Relaxed);
+        let total_est = if self.total_bytes_estimate > 0 {
+            self.total_bytes_estimate.max(bytes.saturating_add(1))
+        } else {
+            0
+        };
+        let label = path.to_string_lossy().into_owned();
+        let rt = crate::core::transfer::io_handle();
+        rt.block_on(self.engine.report_with_items(
+            self.job_id,
+            if total_est > 0 { bytes.min(total_est) } else { bytes },
+            total_est,
+            folders,
+            0,
+            &label,
+        ));
+    }
+
+    fn report_final(&self) {
+        let bytes = self.bytes_scanned.load(Ordering::Relaxed);
+        let folders = self.folders_scanned.load(Ordering::Relaxed);
+        let total = self.total_bytes_estimate.max(bytes);
+        let rt = crate::core::transfer::io_handle();
+        rt.block_on(self.engine.report_with_items(
+            self.job_id,
+            total,
+            total,
+            folders,
+            0,
+            "Finishing index...",
+        ));
+    }
+}
+
 /// Parallel (or sequential on rotational HDDs) recursive directory walk that:
 /// 1. Reuses clean cached subtree sizes whose `fast_dir_signature` has not changed (when `!force_full`).
 /// 2. Records the computed `(PathBuf, CacheEntry)` for every visited subdirectory so selecting any
@@ -283,9 +425,15 @@ fn walk_parallel_bottom_up(
     force_full: bool,
     sequential: bool,
     collected: &Mutex<Vec<(PathBuf, CacheEntry)>>,
+    progress: Option<&WalkProgressReporter>,
 ) -> u64 {
     use rayon::prelude::*;
     if depth > 64 {
+        return 0;
+    }
+    if let Some(p) = progress
+        && p.wait_if_paused()
+    {
         return 0;
     }
 
@@ -299,6 +447,10 @@ fn walk_parallel_bottom_up(
         && dir_sig != 0
         && existing.sig == dir_sig
     {
+        if let Some(p) = progress {
+            p.record_file_bytes(existing.size);
+            p.record_folder(dir);
+        }
         return existing.size;
     }
 
@@ -307,6 +459,11 @@ fn walk_parallel_bottom_up(
     };
     let entries: Vec<std::fs::DirEntry> = rd.filter_map(|e| e.ok()).collect();
     let eval_entry = |e: &std::fs::DirEntry| -> u64 {
+        if let Some(p) = progress
+            && p.is_cancelled()
+        {
+            return 0;
+        }
         let Ok(ft) = e.file_type() else {
             return 0;
         };
@@ -326,9 +483,20 @@ fn walk_parallel_bottom_up(
                     }
                 }
             }
-            walk_parallel_bottom_up(&sub_path, depth + 1, force_full, sequential, collected)
+            walk_parallel_bottom_up(
+                &sub_path,
+                depth + 1,
+                force_full,
+                sequential,
+                collected,
+                progress,
+            )
         } else {
-            e.metadata().map(|m| m.len()).unwrap_or(0)
+            let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+            if let Some(p) = progress {
+                p.record_file_bytes(len);
+            }
+            len
         }
     };
     let total: u64 = if sequential {
@@ -340,6 +508,9 @@ fn walk_parallel_bottom_up(
             None => walk_entries(),
         }
     };
+    if let Some(p) = progress {
+        p.record_folder(dir);
+    }
 
     // Cache intermediate directories (up to depth 16 to bound memory on huge trees while covering
     // all normal user navigation depths).
@@ -510,59 +681,63 @@ pub fn index_all_drives_background_with_progress(
     }
     std::thread::spawn(move || {
         let rt = crate::core::transfer::io_handle();
-        let total_drives = drive_roots.len().max(1) as u64;
-        if let Some((ref engine, job_id)) = progress {
-            rt.block_on(engine.report_with_items(
-                job_id,
-                0,
-                total_drives,
-                0,
-                total_drives,
-                "Loading folder size cache...",
-            ));
-        }
-
         ensure_persistent_cache_loaded();
-        let mut cancelled = false;
-        let mut done_drives = 0u64;
 
-        for root in drive_roots {
-            if let Some((ref engine, job_id)) = progress
-                && engine.cancel_flag(job_id).load(Ordering::SeqCst)
+        let active_roots: Vec<(PathBuf, bool)> = drive_roots
+            .into_iter()
+            .filter_map(|root| {
+                if !root.exists() {
+                    return None;
+                }
+                let sequential = crate::platform::drives::is_rotational_drive(&root);
+                if !force_full && sequential {
+                    return None;
+                }
+                let norm_root = normalize_key(&root);
+                if !force_full
+                    && cached_folder_count() > 0
+                    && size_cache().read().get(&norm_root).is_some_and(|e| !e.dirty)
+                {
+                    return None;
+                }
+                Some((root, sequential))
+            })
+            .collect();
+
+        let total_bytes_estimate: u64 = active_roots
+            .iter()
+            .map(|(root, _)| drive_used_bytes(root))
+            .sum();
+
+        let reporter = progress
+            .as_ref()
+            .map(|(engine, job_id)| WalkProgressReporter::new(total_bytes_estimate, engine.clone(), *job_id));
+
+        let mut cancelled = false;
+
+        for (root, sequential) in active_roots {
+            if let Some(ref rep) = reporter
+                && rep.wait_if_paused()
             {
                 cancelled = true;
                 break;
             }
-            if !root.exists() {
-                done_drives += 1;
-                continue;
-            }
-            let sequential = crate::platform::drives::is_rotational_drive(&root);
-            if !force_full && sequential {
-                done_drives += 1;
-                continue;
-            }
-            let root_label = root.to_string_lossy().to_string();
-            if let Some((ref engine, job_id)) = progress {
-                rt.block_on(engine.report_with_items(
-                    job_id,
-                    done_drives,
-                    total_drives,
-                    done_drives,
-                    total_drives,
-                    &root_label,
-                ));
-            }
             let norm_root = normalize_key(&root);
-            if !force_full
-                && cached_folder_count() > 0
-                && size_cache().read().get(&norm_root).is_some_and(|e| !e.dirty)
-            {
-                done_drives += 1;
-                continue;
-            }
             let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(2048));
-            let total = walk_parallel_bottom_up(&root, 0, force_full, sequential, &collected);
+            let total = walk_parallel_bottom_up(
+                &root,
+                0,
+                force_full,
+                sequential,
+                &collected,
+                reporter.as_ref(),
+            );
+            if let Some(ref rep) = reporter
+                && rep.is_cancelled()
+            {
+                cancelled = true;
+                break;
+            }
             let root_sig = fast_dir_signature(&root).unwrap_or(0);
             {
                 let mut guard = size_cache().write();
@@ -580,22 +755,14 @@ pub fn index_all_drives_background_with_progress(
                 CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
             }
             save_persistent_cache();
-            done_drives += 1;
-            if let Some((ref engine, job_id)) = progress {
-                rt.block_on(engine.report_with_items(
-                    job_id,
-                    done_drives,
-                    total_drives,
-                    done_drives,
-                    total_drives,
-                    &root_label,
-                ));
-            }
         }
         if let Some((ref engine, job_id)) = progress {
             if cancelled {
                 rt.block_on(engine.fail_job(job_id, "Cancelled".to_string()));
             } else {
+                if let Some(ref rep) = reporter {
+                    rep.report_final();
+                }
                 rt.block_on(engine.complete_job(job_id));
             }
         }

@@ -103,6 +103,33 @@ fn apply_enriched_batch_to_view(
     });
 }
 
+/// Dedicated persistent 2-thread worker pool for Phase 1 directory listings so fast folder
+/// enumeration never queues behind GPUI's `background_executor()` tasks or calls `CreateThread`.
+fn spawn_fast_list_job<F: FnOnce() + Send + 'static>(job: F) {
+    type Job = Box<dyn FnOnce() + Send + 'static>;
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let rx = std::sync::Arc::new(parking_lot::Mutex::new(rx));
+        for i in 0..2 {
+            let rx_clone = rx.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("files-fast-list-{i}"))
+                .spawn(move || {
+                    loop {
+                        let next = rx_clone.lock().recv();
+                        match next {
+                            Ok(f) => f(),
+                            Err(_) => break,
+                        }
+                    }
+                });
+        }
+        tx
+    });
+    let _ = tx.send(Box::new(job));
+}
+
 impl AppWindow {
     /// Asynchronously populate Miller-column caches (Column 1 & Column 3) off the UI thread.
     pub fn schedule_columns_caches_refresh(&mut self, cx: &mut Context<Self>) {
@@ -305,7 +332,7 @@ impl AppWindow {
         // Update navigation history on the active tab for the target pane
         let tab_target = resolved_target.clone();
         self.state.navigation.update(cx, |nav, _cx| {
-            if is_secondary {
+        if is_secondary {
                 nav.tabs.active_tab_mut().navigate_secondary(path.clone());
             } else {
                 let tab = nav.tabs.active_tab_mut();
@@ -344,7 +371,7 @@ impl AppWindow {
 
         // Start watching this folder asynchronously off the UI thread
         if !is_virtual_location {
-            if is_secondary {
+        if is_secondary {
                 if !same_path_refresh || self.file_watcher_secondary.is_none() {
                     self.start_file_watcher_async(
                         path.clone(),
@@ -629,115 +656,109 @@ impl AppWindow {
                     crate::platform::cloud_filter_service::CloudFilterService::is_cloud_provider_path(
                         &path_clone,
                     );
-                let (fast_items, desktop_ini_opt, read_err, is_virtual_archive, indexed_paths, all_tags_map): (
-                    Vec<crate::domain::metadata::FileItem>,
-                    Option<crate::storage::desktop_ini::DesktopIni>,
-                    Option<String>,
-                    bool,
-                    Vec<(usize, FilesPath)>,
-                    std::collections::HashMap<String, Vec<String>>,
-                ) = async_cx
-                    .background_executor()
-                    .spawn({
-                        let p = path_clone.clone();
-                        let tag_svc = tag_service.clone();
-                        async move {
-                            let v_arch = if maybe_archive {
-                                crate::storage::archive_service::ArchiveService::split_archive_path(
-                                    p.as_path(),
-                                )
-                            } else {
-                                None
-                            };
-                            if let Some((arch_path, inner_dir)) = v_arch {
-                                match crate::storage::archive_service::ArchiveService::list_virtual_directory(
-                                    &arch_path,
-                                    &inner_dir,
-                                ) {
-                                    Ok(v_items) => {
-                                        let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
-                                        return (v_items, None, None, true, Vec::new(), tags_map);
-                                    }
-                                    Err(e) => {
-                                        return (Vec::new(), None, Some(e.to_string()), true, Vec::new(), Default::default());
-                                    }
+                let (p1_tx, p1_rx) = tokio::sync::oneshot::channel();
+                {
+                    let p = path_clone.clone();
+                    let tag_svc = tag_service.clone();
+                    spawn_fast_list_job(move || {
+                        let v_arch = if maybe_archive {
+                            crate::storage::archive_service::ArchiveService::split_archive_path(
+                                p.as_path(),
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some((arch_path, inner_dir)) = v_arch {
+                            match crate::storage::archive_service::ArchiveService::list_virtual_directory(
+                                &arch_path,
+                                &inner_dir,
+                            ) {
+                                Ok(v_items) => {
+                                    let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
+                                    let _ = p1_tx.send((v_items, None, None, true, Vec::new(), tags_map));
+                                    return;
+                                }
+                                Err(e) => {
+                                    let _ = p1_tx.send((Vec::new(), None, Some(e.to_string()), true, Vec::new(), Default::default()));
+                                    return;
                                 }
                             }
-                            let mut items = Vec::new();
-                            let mut needs_phase2: Vec<(usize, FilesPath)> = Vec::new();
-                            let mut read_err = None;
-                            let mut used_fast_list = false;
-                            #[cfg(windows)]
-                            {
-                                match crate::platform::fast_list::fast_list_directory(
-                                    p.as_path(),
-                                    &token_p1,
-                                ) {
-                                    Ok(fast_entries) => {
-                                        used_fast_list = true;
-                                        items.reserve(fast_entries.len());
-                                        for fe in fast_entries {
-                                            if token_p1.is_cancelled() {
-                                                break;
-                                            }
-                                            let idx = items.len();
-                                            let path = FilesPath::new(p.as_path().join(&fe.name));
-                                            let is_hidden = fe.name.starts_with('.')
-                                                || (fe.attributes
-                                                    & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0)
-                                                    != 0;
-                                            let is_system = (fe.attributes
-                                                & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
-                                                != 0;
-                                            let size = if matches!(fe.file_type, FileType::Directory) {
-                                                crate::storage::folder_size::peek_cached_size(
-                                                    path.as_path(),
-                                                )
-                                                .unwrap_or(0)
-                                            } else {
-                                                fe.size
-                                            };
-                                            if matches!(fe.file_type, FileType::Symlink) {
-                                                needs_phase2.push((idx, path.clone()));
-                                            }
-                                            let cloud_status = crate::platform::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
-                                                fe.attributes,
-                                                path.as_path(),
-                                                is_cloud_root_p1,
-                                            );
-                                            items.push(crate::domain::metadata::FileItem {
-                                                name: fe.name,
-                                                path,
-                                                file_type: fe.file_type,
-                                                size,
-                                                is_hidden,
-                                                is_system,
-                                                modified: fe.modified,
-                                                created: fe.created,
-                                                tags: Vec::new(),
-                                                cloud_status,
-                                            });
+                        }
+                        let mut items = Vec::new();
+                        let mut needs_phase2: Vec<(usize, FilesPath)> = Vec::new();
+                        let mut read_err = None;
+                        let mut used_fast_list = false;
+                        #[cfg(windows)]
+                        {
+                            match crate::platform::fast_list::fast_list_directory(
+                                p.as_path(),
+                                &token_p1,
+                            ) {
+                                Ok(fast_entries) => {
+                                    used_fast_list = true;
+                                    items.reserve(fast_entries.len());
+                                    for fe in fast_entries {
+                                        if token_p1.is_cancelled() {
+                                            break;
                                         }
+                                        let idx = items.len();
+                                        let path = FilesPath::new(p.as_path().join(&fe.name));
+                                        let is_hidden = fe.name.starts_with('.')
+                                            || (fe.attributes
+                                                & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN.0)
+                                                != 0;
+                                        let is_system = (fe.attributes
+                                            & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SYSTEM.0)
+                                            != 0;
+                                        let size = if matches!(fe.file_type, FileType::Directory) {
+                                            crate::storage::folder_size::peek_cached_size(
+                                                path.as_path(),
+                                            )
+                                            .unwrap_or(0)
+                                        } else {
+                                            fe.size
+                                        };
+                                        if matches!(fe.file_type, FileType::Symlink) {
+                                            needs_phase2.push((idx, path.clone()));
+                                        }
+                                        let cloud_status = crate::platform::cloud_filter_service::CloudFilterService::status_from_win32_attrs(
+                                            fe.attributes,
+                                            path.as_path(),
+                                            is_cloud_root_p1,
+                                        );
+                                        items.push(crate::domain::metadata::FileItem {
+                                            name: fe.name,
+                                            path,
+                                            file_type: fe.file_type,
+                                            size,
+                                            is_hidden,
+                                            is_system,
+                                            modified: fe.modified,
+                                            created: fe.created,
+                                            tags: Vec::new(),
+                                            cloud_status,
+                                        });
                                     }
-                                    Err(e)
-                                        if matches!(
-                                            e.kind(),
-                                            std::io::ErrorKind::NotFound
-                                                | std::io::ErrorKind::PermissionDenied
-                                        ) =>
-                                    {
-                                        used_fast_list = true;
-                                        read_err = Some(format!(
-                                            "Could not read {}: {}",
-                                            p.as_path().display(),
-                                            e
-                                        ));
-                                    }
-                                    Err(_) => {}
                                 }
+                                Err(e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::NotFound
+                                            | std::io::ErrorKind::PermissionDenied
+                                    ) =>
+                                {
+                                    used_fast_list = true;
+                                    read_err = Some(format!(
+                                        "Could not read {}: {}",
+                                        p.as_path().display(),
+                                        e
+                                    ));
+                                }
+                                Err(_) => {}
                             }
-                            if !used_fast_list {
-                                match std::fs::read_dir(p.as_path()) {
+                        }
+                        if !used_fast_list {
+                            match std::fs::read_dir(p.as_path()) {
                                 Ok(rd) => {
                                     for entry in rd.filter_map(|e| e.ok()) {
                                         if token_p1.is_cancelled() {
@@ -839,13 +860,15 @@ impl AppWindow {
                                     ));
                                 }
                             }
-                            }
-                            let ini = crate::storage::desktop_ini::DesktopIni::load(p.as_path());
-                            let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
-                            (items, ini, read_err, false, needs_phase2, tags_map)
                         }
-                    })
-                    .await;
+                        let ini = crate::storage::desktop_ini::DesktopIni::load(p.as_path());
+                        let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
+                        let _ = p1_tx.send((items, ini, read_err, false, needs_phase2, tags_map));
+                    });
+                }
+                let Ok((fast_items, desktop_ini_opt, read_err, is_virtual_archive, indexed_paths, all_tags_map)) = p1_rx.await else {
+                    return;
+                };
 
                 if let Some(err) = read_err {
                     tracing::warn!("{}", err);
@@ -921,7 +944,7 @@ impl AppWindow {
                                 && items_match_snapshot(current_items, &fast_items);
 
                             if !unchanged_from_snapshot {
-                                if is_secondary {
+                            if is_secondary {
                                     if matches!(this.state.secondary_view.view_mode, crate::config::config::ViewMode::Tree) {
                                         this.state.secondary_view.tree_top_items = fast_items.clone();
                                         this.state.secondary_view.items = fast_items;
@@ -1063,7 +1086,7 @@ impl AppWindow {
                             let target_dir = path_clone.clone();
                             this_weak
                                 .update(&mut async_cx, |this, cx| {
-                                    if is_secondary {
+                                if is_secondary {
                                         let fi = this.state.secondary_file_items.clone();
                                         apply_enriched_batch_to_view(
                                             &mut this.state.secondary_view,

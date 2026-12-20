@@ -111,13 +111,10 @@ pub enum SidebarItemId {
     RecycleBin,
 }
 
+/// Purely lexical WSL distro root path (zero syscalls — calling `.exists()` on
+/// `\\wsl.localhost\<distro>` on the UI thread wakes an idle WSL2 VM and stalls tab switching for seconds).
 pub fn wsl_distro_root(name: &str) -> FilesPath {
-    let localhost = format!(r"\\wsl.localhost\{}", name);
-    if std::path::Path::new(&localhost).exists() {
-        FilesPath::new(localhost)
-    } else {
-        FilesPath::new(format!(r"\\wsl$\{}", name))
-    }
+    FilesPath::new(format!(r"\\wsl.localhost\{}", name))
 }
 
 impl SidebarItemId {
@@ -154,23 +151,30 @@ impl SidebarItemId {
     /// Resolve a shell library folder, tolerating broken known-folder
     /// registration (e.g. OneDrive desync): prefer the OS-reported path when it
     /// exists, else fall back to `%USERPROFILE%\OneDrive\<name>` or
-    /// `%USERPROFILE%\<name>`.
+    /// `%USERPROFILE%\<name>`. Results are cached per session so `set_active()`
+    /// never performs repeated `is_dir()` syscalls on tab switch.
     fn library_path(primary: Option<std::path::PathBuf>, name: &str) -> Option<FilesPath> {
-        if let Some(p) = primary
-            && p.is_dir() {
-                return Some(FilesPath::from(p));
-            }
-        if let Some(home) = dirs::home_dir() {
-            for candidate in [
-                home.join("OneDrive").join(name),
-                home.join(name),
-            ] {
-                if candidate.is_dir() {
-                    return Some(FilesPath::from(candidate));
-                }
-            }
+        static CACHE: std::sync::OnceLock<
+            parking_lot::Mutex<rustc_hash::FxHashMap<String, Option<FilesPath>>>,
+        > = std::sync::OnceLock::new();
+        let cache = CACHE.get_or_init(|| parking_lot::Mutex::new(rustc_hash::FxHashMap::default()));
+        if let Some(cached) = cache.lock().get(name) {
+            return cached.clone();
         }
-        None
+        let resolved = if let Some(p) = primary
+            && p.is_dir()
+        {
+            Some(FilesPath::from(p))
+        } else if let Some(home) = dirs::home_dir() {
+            [home.join("OneDrive").join(name), home.join(name)]
+                .into_iter()
+                .find(|candidate| candidate.is_dir())
+                .map(FilesPath::from)
+        } else {
+            None
+        };
+        cache.lock().insert(name.to_string(), resolved.clone());
+        resolved
     }
 }
 
@@ -842,17 +846,31 @@ impl SidebarState {
         }
     }
 
-    /// Mark a path as the active sidebar item.
+    /// Mark a path as the active sidebar item without performing blocking filesystem/WSL syscalls.
     #[allow(dead_code)]
     pub fn set_active(&mut self, path: &FilesPath) {
+        let path_str = path.to_string_lossy();
+        let path_trimmed = path_str.trim_end_matches(['\\', '/']);
         // Try to find a sidebar item that matches this path
         for section in &self.sections {
             for item in &section.items {
-                if let Some(item_path) = item.id.get_path()
-                    && item_path == *path {
+                if let SidebarItemId::WslDistro(name) = &item.id {
+                    let localhost = format!(r"\\wsl.localhost\{}", name);
+                    let legacy = format!(r"\\wsl$\{}", name);
+                    if path_trimmed.eq_ignore_ascii_case(&localhost)
+                        || path_trimmed.eq_ignore_ascii_case(&legacy)
+                    {
                         self.active_item = Some(item.id.clone());
                         return;
                     }
+                    continue;
+                }
+                if let Some(item_path) = item.id.get_path()
+                    && item_path == *path
+                {
+                    self.active_item = Some(item.id.clone());
+                    return;
+                }
             }
         }
         self.active_item = None;
@@ -2351,5 +2369,40 @@ mod tests {
         assert!(state.sections.iter().any(|s| s.id == SectionId::ThisPc));
         assert!(state.sections.iter().any(|s| s.id == SectionId::Wsl));
         assert!(state.drive_meta_by_root.is_empty());
+    }
+
+    #[test]
+    fn test_wsl_distro_root_is_lexical_and_set_active_matches_both_prefixes() {
+        let p = wsl_distro_root("NonExistentDistroForTest");
+        assert_eq!(p.to_string_lossy(), r"\\wsl.localhost\NonExistentDistroForTest");
+
+        let cfg = AppConfig::default();
+        let mut state = SidebarState::new_fast(&cfg);
+        if let Some(wsl_sec) = state.sections.iter_mut().find(|s| s.id == SectionId::Wsl) {
+            wsl_sec.items.push(SidebarItem {
+                id: SidebarItemId::WslDistro("Ubuntu".to_string()),
+                label: "Ubuntu".to_string(),
+                icon: "\u{E756}".to_string(),
+                badge: None,
+            });
+        }
+
+        state.set_active(&FilesPath::new(r"\\wsl.localhost\Ubuntu\"));
+        assert_eq!(
+            state.active_item,
+            Some(SidebarItemId::WslDistro("Ubuntu".to_string()))
+        );
+
+        state.set_active(&FilesPath::new(r"\\wsl$\ubuntu"));
+        assert_eq!(
+            state.active_item,
+            Some(SidebarItemId::WslDistro("Ubuntu".to_string()))
+        );
+
+        state.set_active(&FilesPath::new(r"C:\Users"));
+        assert_ne!(
+            state.active_item,
+            Some(SidebarItemId::WslDistro("Ubuntu".to_string()))
+        );
     }
 }
