@@ -764,6 +764,10 @@ impl DialogsView {
 
         // Modal overlay
         let is_zoom = matches!(dialog, DialogType::ZoomSlider { .. });
+        let is_self_framed = matches!(
+            dialog,
+            DialogType::DiskUsage { .. } | DialogType::FileTools { .. }
+        );
         let is_popup_menu = matches!(
             dialog,
             DialogType::ContextMenu { .. }
@@ -837,7 +841,9 @@ impl DialogsView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
 
-        if is_popup_menu {
+        if is_self_framed {
+            container = container.w_full().h_full().p(px(0.0));
+        } else if is_popup_menu {
             match dialog {
                 DialogType::ContextMenu { .. } => {
                     // ContextMenu manages its own container div with BG_FLYOUT_MICA_RGBA
@@ -899,6 +905,9 @@ impl DialogsView {
         container = container.child(content);
 
         match dialog {
+            DialogType::DiskUsage { .. } | DialogType::FileTools { .. } => {
+                // Self-framed full-viewport Fluent modals (avoid 400px default squish).
+            }
             DialogType::ContextMenu { position, .. } => {
                 // Exactly the menu width: the inner menu paints its own
                 // border, so any slack here would read as a dark strip and

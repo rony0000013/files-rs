@@ -101,6 +101,10 @@ pub enum FileToolAction {
     PdfSplit { range: String },
     PdfRotate { degrees: u16 },
     PdfToPng,
+    PdfToJpg,
+    PdfToText,
+    PdfToMarkdown,
+    PdfToHtml,
     // Video / Audio (FFmpeg)
     ConvertMedia { target_ext: String },
     ExtractAudio { format: String },
@@ -117,6 +121,17 @@ pub struct ToolMenuEntry {
     pub icon: &'static str,
     pub action: FileToolAction,
     pub needs_dialog: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RadialNode {
+    Action(ToolMenuEntry),
+    Submenu {
+        label: String,
+        short_label: String,
+        icon: &'static str,
+        children: Vec<ToolMenuEntry>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,6 +368,34 @@ pub fn compatible_actions_for_paths(paths: &[PathBuf]) -> Vec<ToolMenuEntry> {
                 action: FileToolAction::PdfToPng,
                 needs_dialog: false,
             });
+            out.push(ToolMenuEntry {
+                label: "Export Pages to JPG".to_string(),
+                short_label: "→ JPG".to_string(),
+                icon: "\u{EB9F}",
+                action: FileToolAction::PdfToJpg,
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Convert to Text (.txt)".to_string(),
+                short_label: "→ TXT".to_string(),
+                icon: "\u{E8A5}",
+                action: FileToolAction::PdfToText,
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Convert to Markdown (.md)".to_string(),
+                short_label: "→ MD".to_string(),
+                icon: "\u{E8A5}",
+                action: FileToolAction::PdfToMarkdown,
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Convert to HTML".to_string(),
+                short_label: "→ HTML".to_string(),
+                icon: "\u{E943}",
+                action: FileToolAction::PdfToHtml,
+                needs_dialog: false,
+            });
         }
         FileToolCategory::Video => {
             for ext in ["mp4", "mkv", "webm"] {
@@ -442,6 +485,347 @@ pub fn compatible_actions_for_paths(paths: &[PathBuf]) -> Vec<ToolMenuEntry> {
 /// Top up-to-8 actions for the cursor-centered Filee Radial "Donut" Dial.
 pub fn radial_actions_for_paths(paths: &[PathBuf]) -> Vec<ToolMenuEntry> {
     compatible_actions_for_paths(paths).into_iter().take(8).collect()
+}
+
+/// True Filee-style 2-level hierarchical radial menu:
+/// clicking a `Submenu` node (e.g. `Convert ›`, `Rotate ›`, `Transform ›`) opens its format ring.
+pub fn radial_menu_for_paths(paths: &[PathBuf]) -> Vec<RadialNode> {
+    let Some(cat) = classify_paths(paths) else {
+        return Vec::new();
+    };
+    let single_ext = if paths.len() == 1 {
+        lower_ext(&paths[0])
+    } else {
+        String::new()
+    };
+
+    match cat {
+        FileToolCategory::Pdf => {
+            let mut nodes = vec![
+                RadialNode::Submenu {
+                    label: "Convert PDF".to_string(),
+                    short_label: "Convert".to_string(),
+                    icon: "\u{E8AB}",
+                    children: vec![
+                        ToolMenuEntry {
+                            label: "PDF → PNG Images".to_string(),
+                            short_label: "PNG".to_string(),
+                            icon: "\u{EB9F}",
+                            action: FileToolAction::PdfToPng,
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "PDF → JPG Images".to_string(),
+                            short_label: "JPG".to_string(),
+                            icon: "\u{EB9F}",
+                            action: FileToolAction::PdfToJpg,
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "PDF → Plain Text".to_string(),
+                            short_label: "TXT".to_string(),
+                            icon: "\u{E8A5}",
+                            action: FileToolAction::PdfToText,
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "PDF → Markdown".to_string(),
+                            short_label: "MD".to_string(),
+                            icon: "\u{E8A5}",
+                            action: FileToolAction::PdfToMarkdown,
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "PDF → HTML".to_string(),
+                            short_label: "HTML".to_string(),
+                            icon: "\u{E943}",
+                            action: FileToolAction::PdfToHtml,
+                            needs_dialog: false,
+                        },
+                    ],
+                },
+                RadialNode::Action(ToolMenuEntry {
+                    label: "Split / Extract Pages…".to_string(),
+                    short_label: "Split".to_string(),
+                    icon: "\u{E8C6}",
+                    action: FileToolAction::PdfSplit {
+                        range: "1".to_string(),
+                    },
+                    needs_dialog: true,
+                }),
+                RadialNode::Submenu {
+                    label: "Rotate Pages".to_string(),
+                    short_label: "Rotate".to_string(),
+                    icon: "\u{E7AD}",
+                    children: vec![
+                        ToolMenuEntry {
+                            label: "Rotate 90° CW".to_string(),
+                            short_label: "90° CW".to_string(),
+                            icon: "\u{E7AD}",
+                            action: FileToolAction::PdfRotate { degrees: 90 },
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "Rotate 180°".to_string(),
+                            short_label: "180°".to_string(),
+                            icon: "\u{E7AD}",
+                            action: FileToolAction::PdfRotate { degrees: 180 },
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "Rotate 270° CW".to_string(),
+                            short_label: "270° CW".to_string(),
+                            icon: "\u{E7AD}",
+                            action: FileToolAction::PdfRotate { degrees: 270 },
+                            needs_dialog: false,
+                        },
+                    ],
+                },
+            ];
+            if paths.len() >= 2 {
+                nodes.push(RadialNode::Action(ToolMenuEntry {
+                    label: "Merge PDFs…".to_string(),
+                    short_label: "Merge".to_string(),
+                    icon: "\u{EA90}",
+                    action: FileToolAction::PdfMerge,
+                    needs_dialog: true,
+                }));
+            }
+            nodes
+        }
+        FileToolCategory::Image => {
+            let mut convert_children: Vec<ToolMenuEntry> = [
+                ImageTargetFormat::Png,
+                ImageTargetFormat::Jpg,
+                ImageTargetFormat::Webp,
+                ImageTargetFormat::Bmp,
+                ImageTargetFormat::Ico,
+                ImageTargetFormat::Tiff,
+            ]
+            .into_iter()
+            .filter(|fmt| {
+                !(paths.len() == 1
+                    && (single_ext == fmt.ext()
+                        || (single_ext == "jpeg" && *fmt == ImageTargetFormat::Jpg)))
+            })
+            .map(|fmt| ToolMenuEntry {
+                label: format!("Convert to {}", fmt.label()),
+                short_label: fmt.label().to_string(),
+                icon: "\u{EB9F}",
+                action: FileToolAction::ConvertImage { format: fmt },
+                needs_dialog: false,
+            })
+            .collect();
+            convert_children.push(ToolMenuEntry {
+                label: "Convert to PDF".to_string(),
+                short_label: "PDF".to_string(),
+                icon: "\u{EA90}",
+                action: FileToolAction::ImagesToPdf,
+                needs_dialog: false,
+            });
+            let mut nodes = vec![
+                RadialNode::Submenu {
+                    label: "Convert Image".to_string(),
+                    short_label: "Convert".to_string(),
+                    icon: "\u{E8AB}",
+                    children: convert_children,
+                },
+                RadialNode::Action(ToolMenuEntry {
+                    label: "Resize Image…".to_string(),
+                    short_label: "Resize".to_string(),
+                    icon: "\u{E7A8}",
+                    action: FileToolAction::ResizeImage {
+                        width: None,
+                        height: None,
+                        percent: Some(50),
+                    },
+                    needs_dialog: true,
+                }),
+                RadialNode::Action(ToolMenuEntry {
+                    label: "Compress to Target KB…".to_string(),
+                    short_label: "Compress".to_string(),
+                    icon: "\u{E74E}",
+                    action: FileToolAction::CompressImageTargetKb { target_kb: 500 },
+                    needs_dialog: true,
+                }),
+                RadialNode::Submenu {
+                    label: "Transform Image".to_string(),
+                    short_label: "Transform".to_string(),
+                    icon: "\u{E7AD}",
+                    children: vec![
+                        ToolMenuEntry {
+                            label: "Rotate 90° Right".to_string(),
+                            short_label: "Rot 90°".to_string(),
+                            icon: "\u{E7AD}",
+                            action: FileToolAction::RotateImage { degrees: 90 },
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "Rotate 180°".to_string(),
+                            short_label: "Rot 180°".to_string(),
+                            icon: "\u{E7AD}",
+                            action: FileToolAction::RotateImage { degrees: 180 },
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "Flip Horizontal".to_string(),
+                            short_label: "Flip H".to_string(),
+                            icon: "\u{E8AB}",
+                            action: FileToolAction::FlipImage { horizontal: true },
+                            needs_dialog: false,
+                        },
+                        ToolMenuEntry {
+                            label: "Flip Vertical".to_string(),
+                            short_label: "Flip V".to_string(),
+                            icon: "\u{E8AB}",
+                            action: FileToolAction::FlipImage { horizontal: false },
+                            needs_dialog: false,
+                        },
+                    ],
+                },
+                RadialNode::Action(ToolMenuEntry {
+                    label: "Sanitize Copy (Strip EXIF)".to_string(),
+                    short_label: "Strip EXIF".to_string(),
+                    icon: "\u{E72E}",
+                    action: FileToolAction::SanitizeImageCopy,
+                    needs_dialog: false,
+                }),
+            ];
+            if paths.iter().any(|p| lower_ext(p) == "png") {
+                nodes.push(RadialNode::Action(ToolMenuEntry {
+                    label: "Optimize PNG (Lossless)".to_string(),
+                    short_label: "Optimize".to_string(),
+                    icon: "\u{E945}",
+                    action: FileToolAction::OptimizePng,
+                    needs_dialog: false,
+                }));
+            }
+            nodes
+        }
+        FileToolCategory::Video => vec![
+            RadialNode::Submenu {
+                label: "Convert Video".to_string(),
+                short_label: "Convert".to_string(),
+                icon: "\u{E714}",
+                children: vec![
+                    ToolMenuEntry {
+                        label: "Convert to MP4".to_string(),
+                        short_label: "MP4".to_string(),
+                        icon: "\u{E714}",
+                        action: FileToolAction::ConvertMedia {
+                            target_ext: "mp4".to_string(),
+                        },
+                        needs_dialog: false,
+                    },
+                    ToolMenuEntry {
+                        label: "Convert to MKV".to_string(),
+                        short_label: "MKV".to_string(),
+                        icon: "\u{E714}",
+                        action: FileToolAction::ConvertMedia {
+                            target_ext: "mkv".to_string(),
+                        },
+                        needs_dialog: false,
+                    },
+                    ToolMenuEntry {
+                        label: "Convert to WebM".to_string(),
+                        short_label: "WebM".to_string(),
+                        icon: "\u{E714}",
+                        action: FileToolAction::ConvertMedia {
+                            target_ext: "webm".to_string(),
+                        },
+                        needs_dialog: false,
+                    },
+                    ToolMenuEntry {
+                        label: "Convert to MOV".to_string(),
+                        short_label: "MOV".to_string(),
+                        icon: "\u{E714}",
+                        action: FileToolAction::ConvertMedia {
+                            target_ext: "mov".to_string(),
+                        },
+                        needs_dialog: false,
+                    },
+                    ToolMenuEntry {
+                        label: "Convert to GIF…".to_string(),
+                        short_label: "GIF".to_string(),
+                        icon: "\u{F4A9}",
+                        action: FileToolAction::VideoToGif { fps: 12, width: 480 },
+                        needs_dialog: true,
+                    },
+                ],
+            },
+            RadialNode::Submenu {
+                label: "Extract Audio".to_string(),
+                short_label: "Audio".to_string(),
+                icon: "\u{E8D6}",
+                children: ["mp3", "wav", "flac"]
+                    .into_iter()
+                    .map(|ext| ToolMenuEntry {
+                        label: format!("Extract {}", ext.to_uppercase()),
+                        short_label: ext.to_uppercase(),
+                        icon: "\u{E8D6}",
+                        action: FileToolAction::ExtractAudio {
+                            format: ext.to_string(),
+                        },
+                        needs_dialog: false,
+                    })
+                    .collect(),
+            },
+            RadialNode::Action(ToolMenuEntry {
+                label: "Compress Video (H.264)".to_string(),
+                short_label: "Compress".to_string(),
+                icon: "\u{E74E}",
+                action: FileToolAction::CompressVideo { crf: 26 },
+                needs_dialog: false,
+            }),
+        ],
+        FileToolCategory::Audio => vec![RadialNode::Submenu {
+            label: "Convert Audio".to_string(),
+            short_label: "Convert".to_string(),
+            icon: "\u{E8D6}",
+            children: ["mp3", "flac", "wav", "m4a", "ogg"]
+                .into_iter()
+                .filter(|ext| !(paths.len() == 1 && single_ext == *ext))
+                .map(|ext| ToolMenuEntry {
+                    label: format!("Convert to {}", ext.to_uppercase()),
+                    short_label: ext.to_uppercase(),
+                    icon: "\u{E8D6}",
+                    action: FileToolAction::ConvertMedia {
+                        target_ext: ext.to_string(),
+                    },
+                    needs_dialog: false,
+                })
+                .collect(),
+        }],
+        FileToolCategory::Archive => vec![
+            RadialNode::Submenu {
+                label: "Convert Archive".to_string(),
+                short_label: "Convert".to_string(),
+                icon: "\u{F012}",
+                children: ["zip", "tar.gz", "tar.zst"]
+                    .into_iter()
+                    .map(|fmt| ToolMenuEntry {
+                        label: format!("Convert to {}", fmt.to_uppercase()),
+                        short_label: fmt.to_uppercase(),
+                        icon: "\u{F012}",
+                        action: FileToolAction::RepackArchive {
+                            target_format: fmt.to_string(),
+                        },
+                        needs_dialog: false,
+                    })
+                    .collect(),
+            },
+            RadialNode::Action(ToolMenuEntry {
+                label: "Repack Archive…".to_string(),
+                short_label: "Repack".to_string(),
+                icon: "\u{F012}",
+                action: FileToolAction::RepackArchive {
+                    target_format: "zip".to_string(),
+                },
+                needs_dialog: true,
+            }),
+        ],
+        FileToolCategory::Mixed => Vec::new(),
+    }
 }
 
 /// Return a non-clobbering output path inside `dir` (appends `_1`, `_2`, ... if needed).
@@ -731,6 +1115,98 @@ pub fn execute_tool_action(paths: &[PathBuf], action: &FileToolAction) -> Result
                     &fp, &out_dir, stem, 0, 100, 1440,
                 )?;
                 outputs.extend(pages);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::PdfToJpg => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let out_dir = dir.join(format!("{stem}_jpg"));
+                std::fs::create_dir_all(&out_dir)?;
+                let tmp_dir = std::env::temp_dir().join(format!("files_rs_pdfjpg_{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&tmp_dir)?;
+                let fp = crate::core::path_util::FilesPath::new(src);
+                let pngs = crate::storage::preview_service::render_pdf_page_range(
+                    &fp, &tmp_dir, stem, 0, 100, 1440,
+                )?;
+                for (idx, png) in pngs.iter().enumerate() {
+                    let img = image::open(png)?;
+                    let jpg_out = out_dir.join(format!("{stem}_p{:03}.jpg", idx + 1));
+                    save_image_format(&img, &jpg_out, ImageTargetFormat::Jpg)?;
+                    outputs.push(jpg_out);
+                }
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::PdfToText => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let doc = lopdf::Document::load(src)?;
+                let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+                let mut text = String::new();
+                for p in &pages {
+                    if let Ok(t) = doc.extract_text(&[*p]) {
+                        text.push_str(&t);
+                        text.push_str("\n\n");
+                    }
+                }
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let out = unique_output_path(dir, stem, "txt");
+                std::fs::write(&out, text)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::PdfToMarkdown => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let doc = lopdf::Document::load(src)?;
+                let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let mut md = format!("# {stem}\n\n");
+                for p in &pages {
+                    md.push_str(&format!("## Page {p}\n\n"));
+                    if let Ok(t) = doc.extract_text(&[*p]) {
+                        md.push_str(t.trim());
+                        md.push_str("\n\n");
+                    }
+                }
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let out = unique_output_path(dir, stem, "md");
+                std::fs::write(&out, md)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::PdfToHtml => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let doc = lopdf::Document::load(src)?;
+                let pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let mut html = format!(
+                    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{stem}</title></head><body><article><h1>{stem}</h1>\n"
+                );
+                for p in &pages {
+                    html.push_str(&format!("<section><h2>Page {p}</h2><pre>"));
+                    if let Ok(t) = doc.extract_text(&[*p]) {
+                        let escaped = t
+                            .replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;");
+                        html.push_str(&escaped);
+                    }
+                    html.push_str("</pre></section>\n");
+                }
+                html.push_str("</article></body></html>");
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let out = unique_output_path(dir, stem, "html");
+                std::fs::write(&out, html)?;
+                outputs.push(out);
             }
             Ok(outputs)
         }
@@ -1222,6 +1698,45 @@ mod tests {
         let pdfs = vec![PathBuf::from("a.pdf"), PathBuf::from("b.pdf")];
         let pdf_actions = compatible_actions_for_paths(&pdfs);
         assert!(pdf_actions.iter().any(|a| a.label.contains("Merge PDFs")));
+    }
+
+    #[test]
+    fn test_radial_menu_pdf_has_convert_submenu() {
+        let pdf = vec![PathBuf::from("resume.pdf")];
+        let nodes = radial_menu_for_paths(&pdf);
+        let convert = nodes.iter().find_map(|n| match n {
+            RadialNode::Submenu {
+                short_label,
+                children,
+                ..
+            } if short_label == "Convert" => Some(children),
+            _ => None,
+        });
+        let children = convert.expect("PDF radial menu must have a Convert submenu");
+        let labels: Vec<&str> = children.iter().map(|c| c.short_label.as_str()).collect();
+        assert!(labels.contains(&"PNG"));
+        assert!(labels.contains(&"JPG"));
+        assert!(labels.contains(&"TXT"));
+        assert!(labels.contains(&"MD"));
+        assert!(labels.contains(&"HTML"));
+    }
+
+    #[test]
+    fn test_pdf_to_text_markdown_html() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("p.png");
+        make_test_png(&img_path, 32, 32);
+        let pdf = execute_tool_action(
+            std::slice::from_ref(&img_path),
+            &FileToolAction::ImagesToPdf,
+        )
+        .unwrap();
+        let txt = execute_tool_action(std::slice::from_ref(&pdf[0]), &FileToolAction::PdfToText).unwrap();
+        assert!(txt[0].exists());
+        let md = execute_tool_action(std::slice::from_ref(&pdf[0]), &FileToolAction::PdfToMarkdown).unwrap();
+        assert!(std::fs::read_to_string(&md[0]).unwrap().contains("## Page 1"));
+        let html = execute_tool_action(std::slice::from_ref(&pdf[0]), &FileToolAction::PdfToHtml).unwrap();
+        assert!(std::fs::read_to_string(&html[0]).unwrap().contains("<article>"));
     }
 
     #[test]

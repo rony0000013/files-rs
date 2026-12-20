@@ -790,7 +790,7 @@ impl AppWindow {
                         if trigger_mod && matches!(mode, "both" | "radial") {
                             let std_paths: Vec<std::path::PathBuf> =
                                 paths.iter().map(|p| p.as_path().to_path_buf()).collect();
-                            if !crate::core::file_tools::radial_actions_for_paths(&std_paths)
+                            if !crate::core::file_tools::radial_menu_for_paths(&std_paths)
                                 .is_empty()
                             {
                                 self.state.main_view.drag_state =

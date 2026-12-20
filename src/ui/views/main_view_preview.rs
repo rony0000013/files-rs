@@ -558,7 +558,8 @@ impl MainView {
                 }
             }
             PreviewContent::Video(info) => {
-                Self::render_video_preview(info, state, item, view.clone()).into_any_element()
+                Self::render_video_preview(info, state, item, view.clone(), is_peek)
+                    .into_any_element()
             }
             PreviewContent::Audio(info) => {
                 let text = state.preview_text.as_deref().unwrap_or("");
@@ -711,38 +712,11 @@ impl MainView {
         } else {
             None
         };
-        let route = crate::storage::preview_adapters::resolve_preview_route(item.path.as_path());
-        let adapter_badge = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .px(px(2.0))
-            .child(
-                div()
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .bg(rgba(0xFFFFFF0Cu32))
-                    .border(px(1.0))
-                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                    .text_size(px(10.0))
-                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
-                    .child(format!("{} · {}", route.adapter_name, route.tier.label())),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
-                    .child(route.detail),
-            );
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .w_full()
-            .child(adapter_badge)
             .child(main_preview)
             .children(progressive_footer)
             .children(if is_pdf || is_peek {
@@ -1473,22 +1447,14 @@ impl MainView {
         state: &MainViewState,
         item: &FileItem,
         view: Entity<crate::app::AppWindow>,
+        is_peek: bool,
     ) -> impl IntoElement {
         let width = info.width.unwrap_or(1920);
         let height = info.height.unwrap_or(1080);
         let fps = info.frame_rate.unwrap_or(60.0);
         let codec = info.codec.as_deref().unwrap_or("H.264 / AVC");
-        let format_str = info.format.as_deref().unwrap_or("MP4");
-        let bitrate_str = info
-            .bitrate_kbps
-            .map(|b| {
-                if b >= 1000 {
-                    format!("{:.1} Mbps", b as f64 / 1000.0)
-                } else {
-                    format!("{} kbps", b)
-                }
-            })
-            .unwrap_or_else(|| "4.5 Mbps".to_string());
+        let _ = (info.format.as_deref(), info.bitrate_kbps, item.size);
+        let stage_h = if is_peek { 580.0 } else { 200.0 };
 
         let total_secs = info.duration_secs.unwrap_or(120.0).max(1.0);
         let cur_secs = (total_secs * state.video_progress as f64) as u64;
@@ -1578,11 +1544,11 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .child(
-                        // Video Canvas Area
+                        // Video Canvas Area (content-first, scales cleanly in Peek mode)
                         div()
                             .relative()
                             .w_full()
-                            .h(px(184.0))
+                            .h(px(stage_h))
                             .bg(rgb(0x0B0D12))
                             .flex()
                             .flex_col()
@@ -1600,7 +1566,7 @@ impl MainView {
                             } else if let Some(p_path) = poster {
                                 vec![img(p_path)
                                     .max_w_full()
-                                    .max_h(px(184.0))
+                                    .max_h(px(stage_h))
                                     .object_fit(ObjectFit::Contain)
                                     .into_any_element()]
                             } else {
@@ -1859,26 +1825,6 @@ impl MainView {
                                     ),
                             ),
                     ),
-            )
-            // 2. Video Stream Metadata Card
-            .child(
-                div()
-                    .w_full()
-                    .p(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(0xFFFFFF07u32))
-                    .border(px(1.0))
-                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(section_header("Video Stream Details"))
-                    .child(info_row("Container", format_str))
-                    .child(info_row("Resolution", &format!("{} × {} ({})", width, height, res_badge)))
-                    .child(info_row("Frame rate", &format!("{:.2} fps", fps)))
-                    .child(info_row("Video codec", codec))
-                    .child(info_row("Bitrate", &bitrate_str))
-                    .child(info_row("File size", &format_size(item.size))),
             )
     }
 
@@ -3179,20 +3125,6 @@ impl MainView {
                                     .child(time_readout),
                             ),
                     ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .p(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(0xFFFFFF07u32))
-                    .border(px(1.0))
-                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(section_header(&format!("{} Stream Info", media_type)))
-                    .children(meta_children),
             )
             .children(if !text.is_empty() {
                 vec![div()
@@ -4723,47 +4655,235 @@ impl MainView {
 
         let preview_body = Self::render_preview_content_for_mode(state, item, view.clone(), true);
 
-        let card_bg = if mica_geo.is_some() {
-            palette.bg_mica_root_rgba
-        } else {
-            palette.bg_card_rgba
-        };
+        let _ = (mica_geo, palette);
+        let card_bg = 0x141418F5u32;
         let mut card = div()
             .id("peek-preview-modal-card")
             .relative()
             .bg(rgba(card_bg))
             .border(px(1.0))
-            .border_color(rgba(palette.card_stroke_rgba))
+            .border_color(rgba(0xFFFFFF18u32))
             .shadow_lg()
             .overflow_hidden()
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        if let Some(ref geo) = mica_geo {
-            card = card.child(
-                img(geo.path.clone())
-                    .absolute()
-                    .left(px(geo.left))
-                    .top(px(geo.top))
-                    .w(px(geo.w))
-                    .h(px(geo.h))
-                    .opacity(0.28),
-            );
-        }
-
         if is_fullscreen {
             card = card.w_full().h_full().rounded(px(0.0));
         } else {
-            let target_w = (win_w * 0.82).clamp(760.0, 1920.0);
-            let target_h = (win_h * 0.84).clamp(540.0, 1280.0);
+            let target_w = (win_w * 0.84).clamp(780.0, 1920.0);
+            let target_h = (win_h * 0.86).clamp(560.0, 1280.0);
             card = card
                 .w(px(target_w))
                 .h(px(target_h))
                 .max_w_full()
                 .max_h_full()
-                .rounded(px(12.0));
+                .rounded(px(14.0));
         }
+
+        // Borderless floating translucent HUD pills (top-left title, top-right controls)
+        let floating_title_pill = div()
+            .absolute()
+            .top(px(12.0))
+            .left(px(14.0))
+            .max_w(px(520.0))
+            .h(px(34.0))
+            .px(px(12.0))
+            .rounded(px(17.0))
+            .bg(rgba(0x18181DD9u32))
+            .border(px(1.0))
+            .border_color(rgba(0xFFFFFF18u32))
+            .shadow_md()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_family(UiConstants::FONT_ICONS)
+                    .text_color(if is_dir {
+                        rgb(0xFCCB45)
+                    } else {
+                        rgb(0x60CDFF)
+                    })
+                    .child(if is_dir { "\u{E8B7}" } else { "\u{E8A5}" }),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(rgb(0xF3F3F5))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(item.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .text_color(rgba(0xFFFFFF88u32))
+                    .child(badge_text),
+            );
+
+        let floating_controls_pill = div()
+            .absolute()
+            .top(px(12.0))
+            .right(px(14.0))
+            .h(px(34.0))
+            .px(px(5.0))
+            .rounded(px(17.0))
+            .bg(rgba(0x18181DD9u32))
+            .border(px(1.0))
+            .border_color(rgba(0xFFFFFF18u32))
+            .shadow_md()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(13.0))
+                    .hover(|s| s.bg(rgba(0xFFFFFF1Au32)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_prev.update(cx, |this, cx| this.peek_navigate_prev(cx));
+                    })
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgb(0xF3F3F5))
+                            .child("\u{E70E}"),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(13.0))
+                    .hover(|s| s.bg(rgba(0xFFFFFF1Au32)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_next.update(cx, |this, cx| this.peek_navigate_next(cx));
+                    })
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgb(0xF3F3F5))
+                            .child("\u{E70D}"),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(13.0))
+                    .hover(|s| s.bg(rgba(0xFFFFFF1Au32)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_ext_win.update(cx, |this, cx| this.open_peek_external_window(cx));
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgb(0xF3F3F5))
+                            .child("\u{E8A7}"),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(13.0))
+                    .hover(|s| s.bg(rgba(0xFFFFFF1Au32)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_full.update(cx, |this, cx| {
+                            this.state.main_view.peek_fullscreen =
+                                !this.state.main_view.peek_fullscreen;
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgb(0xF3F3F5))
+                            .child(if is_fullscreen {
+                                "\u{E73F}"
+                            } else {
+                                "\u{E740}"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .h(px(24.0))
+                    .rounded(px(12.0))
+                    .bg(rgba(UiConstants::ACCENT_RGBA))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(rgb(0xFFFFFF))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        let p = item_path.clone();
+                        v_open.update(cx, |this, cx| {
+                            this.close_peek_modal(cx);
+                            if is_dir {
+                                this.navigate(p, cx);
+                            } else {
+                                crate::storage::preview_service::open_file_cross_platform(p.as_path());
+                            }
+                        });
+                    })
+                    .child("Open"),
+            )
+            .child(
+                div()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(13.0))
+                    .hover(|s| s.bg(rgba(0xE8112366u32)))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_close.update(cx, |this, cx| this.close_peek_modal(cx));
+                    })
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_color(rgb(0xF3F3F5))
+                            .child("\u{E711}"),
+                    ),
+            );
 
         Some(
             div()
@@ -4773,8 +4893,8 @@ impl MainView {
                 .left(px(0.0))
                 .right(px(0.0))
                 .bottom(px(0.0))
-                .p(px(if is_fullscreen { 0.0 } else { 20.0 }))
-                .bg(rgba(0x000000A6u32))
+                .p(px(if is_fullscreen { 0.0 } else { 18.0 }))
+                .bg(rgba(0x000000B0u32))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -4785,236 +4905,7 @@ impl MainView {
                 })
                 .child(
                     card
-                        // 1. Minimal Top Modal Header Bar
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(46.0))
-                                .px(px(16.0))
-                                .bg(rgba(0xFFFFFF07u32))
-                                .border_b(px(1.0))
-                                .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(10.0))
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(17.0))
-                                                .font_family(UiConstants::FONT_ICONS)
-                                                .text_color(if is_dir {
-                                                    rgb(0xFCCB45)
-                                                } else {
-                                                    rgb(0x60CDFF)
-                                                })
-                                                .child(if is_dir { "\u{E8B7}" } else { "\u{E8A5}" }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight(600.0))
-                                                .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(item.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .px(px(8.0))
-                                                .py(px(2.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(0xFFFFFF10u32))
-                                                .text_size(px(11.0))
-                                                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                                .child(badge_text),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        // Prev / Next item buttons
-                                        .child(
-                                            div()
-                                                .w(px(28.0))
-                                                .h(px(28.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(0xFFFFFF0Eu32))
-                                                .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    v_prev.update(cx, |this, cx| {
-                                                        this.peek_navigate_prev(cx);
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .font_family(UiConstants::FONT_ICONS)
-                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                        .child("\u{E70E}"),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(28.0))
-                                                .h(px(28.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(0xFFFFFF0Eu32))
-                                                .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    v_next.update(cx, |this, cx| {
-                                                        this.peek_navigate_next(cx);
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .font_family(UiConstants::FONT_ICONS)
-                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                        .child("\u{E70D}"),
-                                                ),
-                                        )
-                                        // Open in external window button
-                                        .child(
-                                            div()
-                                                .px(px(9.0))
-                                                .h(px(28.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(0xFFFFFF0Eu32))
-                                                .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .flex_row()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    v_ext_win.update(cx, |this, cx| {
-                                                        this.open_peek_external_window(cx);
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.5))
-                                                        .font_family(UiConstants::FONT_ICONS)
-                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                        .child("\u{E8A7}"),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.5))
-                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                        .child("Window"),
-                                                ),
-                                        )
-                                        // Fullscreen toggle button
-                                        .child(
-                                            div()
-                                                .w(px(28.0))
-                                                .h(px(28.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(0xFFFFFF0Eu32))
-                                                .hover(|s| s.bg(rgba(0xFFFFFF1Cu32)))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    v_full.update(cx, |this, cx| {
-                                                        this.state.main_view.peek_fullscreen =
-                                                            !this.state.main_view.peek_fullscreen;
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.5))
-                                                        .font_family(UiConstants::FONT_ICONS)
-                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                        .child(if is_fullscreen {
-                                                            "\u{E73F}"
-                                                        } else {
-                                                            "\u{E740}"
-                                                        }),
-                                                ),
-                                        )
-                                        // Open button
-                                        .child(
-                                            div()
-                                                .px(px(12.0))
-                                                .h(px(28.0))
-                                                .rounded(px(6.0))
-                                                .bg(rgba(UiConstants::ACCENT_RGBA))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight(600.0))
-                                                .text_color(rgb(0xFFFFFF))
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    let p = item_path.clone();
-                                                    v_open.update(cx, |this, cx| {
-                                                        this.close_peek_modal(cx);
-                                                        if is_dir {
-                                                            this.navigate(p, cx);
-                                                        } else {
-                                                            crate::storage::preview_service::open_file_cross_platform(p.as_path());
-                                                        }
-                                                    });
-                                                })
-                                                .child(if is_dir {
-                                                    "Open Folder"
-                                                } else {
-                                                    "Open"
-                                                }),
-                                        )
-                                        // Close button
-                                        .child(
-                                            div()
-                                                .w(px(28.0))
-                                                .h(px(28.0))
-                                                .rounded(px(6.0))
-                                                .hover(|s| s.bg(rgba(0xE8112355u32)))
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    v_close.update(cx, |this, cx| {
-                                                        this.close_peek_modal(cx);
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .font_family(UiConstants::FONT_ICONS)
-                                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                                        .child("\u{E711}"),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        // 2. Full-Width Content-First Scrollable Preview Body
+                        // Full-bleed borderless preview content canvas
                         .child(
                             div()
                                 .id("peek-modal-body-scroll")
@@ -5028,11 +4919,16 @@ impl MainView {
                                     |app_state| &mut app_state.main_view.peek_bouncy_scroll,
                                     |app_state| &app_state.main_view.peek_scroll_handle,
                                 ))
-                                .p(px(18.0))
+                                .pt(px(56.0))
+                                .px(px(16.0))
+                                .pb(px(16.0))
                                 .flex()
                                 .flex_col()
                                 .child(preview_body),
-                        ),
+                        )
+                        // Floating borderless HUD pills overlaid cleanly on top
+                        .child(floating_title_pill)
+                        .child(floating_controls_pill),
                 )
                 .into_any_element(),
         )

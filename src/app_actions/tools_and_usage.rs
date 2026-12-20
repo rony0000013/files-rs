@@ -116,6 +116,17 @@ impl AppWindow {
         }
     }
 
+    pub fn disk_usage_set_view_mode(
+        &mut self,
+        mode: crate::ui::components::dialogs::disk_usage_dialog::DiskUsageViewMode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(DialogType::DiskUsage { ref mut state }) = self.state.active_dialog {
+            state.view_mode = mode;
+            cx.notify();
+        }
+    }
+
     pub fn disk_usage_trash_item(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let root_to_refresh = match &self.state.active_dialog {
             Some(DialogType::DiskUsage { state }) => state.root_path.clone(),
@@ -143,10 +154,10 @@ impl AppWindow {
             .detach();
     }
 
-    /// Open the Filee-style cursor-centered Radial "Donut" Dial for `paths`.
+    /// Open the Filee-style cursor-centered 2-level Radial "Donut" Dial for `paths`.
     pub fn open_radial_dial(&mut self, center: Point<Pixels>, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let actions = crate::core::file_tools::radial_actions_for_paths(&paths);
-        if actions.is_empty() {
+        let nodes = crate::core::file_tools::radial_menu_for_paths(&paths);
+        if nodes.is_empty() {
             self.push_toast(
                 "No local convert/tool actions available for the selected item(s).",
                 ToastSeverity::Info,
@@ -155,8 +166,29 @@ impl AppWindow {
             return;
         }
         self.state.active_dialog = None;
-        self.state.radial_dial = Some(RadialDialState::new(center, paths, actions));
+        self.state.radial_dial = Some(RadialDialState::new(center, paths, nodes));
         cx.notify();
+    }
+
+    pub fn radial_dial_enter_submenu(
+        &mut self,
+        title: String,
+        children: Vec<crate::core::file_tools::ToolMenuEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut dial) = self.state.radial_dial {
+            dial.active_submenu = Some((title, children));
+            dial.hovered_index = None;
+            cx.notify();
+        }
+    }
+
+    pub fn radial_dial_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref mut dial) = self.state.radial_dial {
+            dial.active_submenu = None;
+            dial.hovered_index = None;
+            cx.notify();
+        }
     }
 
     /// Open the Filee parameter popover for a tool that needs user options.

@@ -148,18 +148,430 @@ impl MfPlayer {
         cmd_rx: mpsc::Receiver<Cmd>,
         mute_rx: mpsc::Receiver<bool>,
     ) {
-        if let Err(e) = Self::pump_inner(&path, &shared, cmd_rx, mute_rx) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let prefer_ffmpeg = matches!(
+            ext.as_str(),
+            "mkv" | "webm" | "flv" | "vob" | "ogv" | "m2ts"
+        ) || matches!(VideoBackend::selected(), VideoBackend::Ffmpeg);
+
+        let has_ffmpeg = crate::core::optional_components::resolve_ffmpeg_binary().is_some();
+
+        if prefer_ffmpeg && has_ffmpeg {
+            if let Err(e) = Self::pump_ffmpeg(&path, &shared, &cmd_rx, &mute_rx) {
+                tracing::warn!("FFmpeg video pump failed for {}: {}", path.display(), e);
+            }
+            shared.playing.store(false, Ordering::SeqCst);
+            return;
+        }
+
+        // Check if MF can open and configure streams first so we can fall back to FFmpeg
+        // without consuming `cmd_rx` / `mute_rx`!
+        let mf_result = Self::pump_inner(&path, &shared, &cmd_rx, &mute_rx);
+        if let Err(e) = mf_result {
             tracing::warn!("MF video pump failed for {}: {}", path.display(), e);
+            if has_ffmpeg {
+                tracing::info!("Falling back to FFmpeg video pump for {}", path.display());
+                if let Err(fe) = Self::pump_ffmpeg(&path, &shared, &cmd_rx, &mute_rx) {
+                    tracing::warn!("FFmpeg fallback failed for {}: {}", path.display(), fe);
+                }
+            }
         }
         shared.playing.store(false, Ordering::SeqCst);
+    }
+
+    fn probe_video_ffmpeg(path: &std::path::Path) -> (u32, u32, f64) {
+        let mut w = 640u32;
+        let mut h = 360u32;
+        let mut dur = 0.0f64;
+        let Some(ffprobe) = crate::core::optional_components::resolve_ffprobe_binary() else {
+            return (w, h, dur);
+        };
+        let mut cmd = std::process::Command::new(ffprobe);
+        cmd.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = cmd.output()
+            && out.status.success()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<&str> = txt.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+            if lines.len() >= 2 {
+                if let Ok(pw) = lines[0].parse::<u32>() {
+                    w = pw.max(16);
+                }
+                if let Ok(ph) = lines[1].parse::<u32>() {
+                    h = ph.max(16);
+                }
+            }
+            if let Some(dline) = lines.get(2)
+                && let Ok(d) = dline.parse::<f64>()
+                && d.is_finite()
+                && d > 0.0
+            {
+                dur = d;
+            }
+        }
+        // Downscale to <= 960px wide (even dimensions) for smooth 24fps CPU playback & low RAM
+        if w > 960 {
+            let scale = 960.0 / w as f64;
+            w = 960;
+            h = ((h as f64 * scale).round() as u32).max(16);
+        }
+        if h > 540 {
+            let scale = 540.0 / h as f64;
+            h = 540;
+            w = ((w as f64 * scale).round() as u32).max(16);
+        }
+        w = (w & !1).max(16);
+        h = (h & !1).max(16);
+        (w, h, dur)
+    }
+
+    fn decode_single_frame_ffmpeg(
+        ffmpeg: &std::path::Path,
+        path: &std::path::Path,
+        pos_secs: f64,
+        w: u32,
+        h: u32,
+    ) -> Option<Arc<VideoFrame>> {
+        let mut cmd = std::process::Command::new(ffmpeg);
+        cmd.args(["-v", "error", "-ss", &format!("{:.3}", pos_secs.max(0.0)), "-i"])
+            .arg(path)
+            .args([
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale={w}:{h}"),
+                "-pix_fmt",
+                "rgba",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output().ok()?;
+        let expected = (w as usize) * (h as usize) * 4;
+        if out.stdout.len() >= expected {
+            Some(Arc::new(VideoFrame {
+                rgba: out.stdout[..expected].to_vec(),
+                width: w,
+                height: h,
+                pts_secs: pos_secs,
+            }))
+        } else {
+            None
+        }
+    }
+
+    fn pump_ffmpeg(
+        path: &std::path::Path,
+        shared: &Arc<Shared>,
+        cmd_rx: &mpsc::Receiver<Cmd>,
+        mute_rx: &mpsc::Receiver<bool>,
+    ) -> Result<(), String> {
+        use std::io::Read;
+        use std::process::{Child, Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let ffmpeg = crate::core::optional_components::resolve_ffmpeg_binary()
+            .ok_or_else(|| "ffmpeg not installed".to_string())?;
+        let (w, h, dur_secs) = Self::probe_video_ffmpeg(path);
+        if dur_secs > 0.0 {
+            shared
+                .duration_ms
+                .store((dur_secs * 1000.0) as u64, Ordering::SeqCst);
+        }
+
+        // Prime initial frame at t = 0
+        if let Some(f) = Self::decode_single_frame_ffmpeg(&ffmpeg, path, 0.0, w, h)
+            && let Ok(mut slot) = shared.frame.lock()
+        {
+            *slot = Some(f);
+        }
+
+        let mut playing = false;
+        let mut muted = false;
+        let mut cur_pos = 0.0f64;
+        const FPS: f64 = 24.0;
+        let frame_bytes = (w as usize) * (h as usize) * 4;
+
+        let mut v_child: Option<Child> = None;
+        let mut v_rx: Option<mpsc::Receiver<Vec<u8>>> = None;
+        let mut a_child: Option<Child> = None;
+        let mut play_start_instant = Instant::now();
+        let mut play_start_pos = 0.0f64;
+        let mut frame_index: u64 = 0;
+
+        let (audio_tx, audio_rx) = mpsc::channel::<Vec<f32>>();
+        let audio_tx_opt = Some(audio_tx);
+        let _audio_sink = rodio::DeviceSinkBuilder::open_default_sink().ok();
+        let audio_player = _audio_sink
+            .as_ref()
+            .map(|s| rodio::Player::connect_new(s.mixer()));
+        if let Some(ref p) = audio_player {
+            let src = MfAudioSource::new(audio_rx, 2, 44100, shared.audio_epoch.clone());
+            p.append(src);
+        }
+
+        let stop_children =
+            |vc: &mut Option<Child>, vrx: &mut Option<mpsc::Receiver<Vec<u8>>>, ac: &mut Option<Child>| {
+                if let Some(mut c) = vc.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                *vrx = None;
+                if let Some(mut c) = ac.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                shared.audio_epoch.fetch_add(1, Ordering::SeqCst);
+            };
+
+        let start_children = |pos: f64,
+                              atx_src: &Option<mpsc::Sender<Vec<f32>>>|
+         -> (Option<Child>, Option<mpsc::Receiver<Vec<u8>>>, Option<Child>) {
+            let mut vcmd = Command::new(&ffmpeg);
+            vcmd.args(["-v", "error", "-ss", &format!("{:.3}", pos.max(0.0)), "-i"])
+                .arg(path)
+                .args([
+                    "-vf",
+                    &format!("scale={w}:{h},fps={FPS}"),
+                    "-pix_fmt",
+                    "rgba",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                vcmd.creation_flags(0x0800_0000);
+            }
+            let mut vc = vcmd.spawn().ok();
+            let vrx = vc.as_mut().and_then(|c| c.stdout.take()).map(|mut stdout| {
+                let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(3);
+                std::thread::Builder::new()
+                    .name("ffmpeg-v-reader".to_string())
+                    .spawn(move || {
+                        loop {
+                            let mut buf = vec![0u8; frame_bytes];
+                            if stdout.read_exact(&mut buf).is_err() {
+                                break;
+                            }
+                            if tx.send(buf).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .ok();
+                rx
+            });
+
+            let mut acmd = Command::new(&ffmpeg);
+            acmd.args(["-v", "error", "-ss", &format!("{:.3}", pos.max(0.0)), "-i"])
+                .arg(path)
+                .args(["-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                acmd.creation_flags(0x0800_0000);
+            }
+            let mut ac = acmd.spawn().ok();
+            if let (Some(c), Some(atx)) = (ac.as_mut(), atx_src.clone())
+                && let Some(mut aout) = c.stdout.take()
+            {
+                let epoch_snap = shared.audio_epoch.load(Ordering::SeqCst);
+                let epoch_arc = shared.audio_epoch.clone();
+                std::thread::Builder::new()
+                    .name("ffmpeg-a-reader".to_string())
+                    .spawn(move || {
+                        let mut raw = vec![0u8; 4096 * 4];
+                        loop {
+                            if epoch_arc.load(Ordering::SeqCst) != epoch_snap {
+                                break;
+                            }
+                            match aout.read(&mut raw) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => {
+                                    let samples_n = n / 4;
+                                    let mut samples = Vec::with_capacity(samples_n);
+                                    for &chunk in raw[..samples_n * 4].as_chunks::<4>().0 {
+                                        samples.push(f32::from_le_bytes(chunk));
+                                    }
+                                    if atx.send(samples).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+            }
+
+            (vc, vrx, ac)
+        };
+
+        loop {
+            while let Ok(m) = mute_rx.try_recv() {
+                muted = m;
+                if let Some(ref p) = audio_player {
+                    p.set_volume(if muted { 0.0 } else { 1.0 });
+                }
+            }
+
+            let cmd_opt = if playing {
+                cmd_rx.try_recv().ok()
+            } else {
+                match cmd_rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(c) => Some(c),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Some(Cmd::Stop),
+                }
+            };
+
+            if let Some(cmd) = cmd_opt {
+                match cmd {
+                    Cmd::Play => {
+                        if !playing {
+                            if shared.ended.swap(false, Ordering::SeqCst) {
+                                cur_pos = 0.0;
+                            }
+                            stop_children(&mut v_child, &mut v_rx, &mut a_child);
+                            let (vc, vrx, ac) = start_children(cur_pos, &audio_tx_opt);
+                            v_child = vc;
+                            v_rx = vrx;
+                            a_child = ac;
+                            playing = true;
+                            shared.playing.store(true, Ordering::SeqCst);
+                            play_start_instant = Instant::now();
+                            play_start_pos = cur_pos;
+                            frame_index = 0;
+                            if let Some(ref p) = audio_player {
+                                p.set_volume(if muted { 0.0 } else { 1.0 });
+                                p.play();
+                            }
+                        }
+                    }
+                    Cmd::Pause => {
+                        if playing {
+                            playing = false;
+                            shared.playing.store(false, Ordering::SeqCst);
+                            stop_children(&mut v_child, &mut v_rx, &mut a_child);
+                            if let Some(ref p) = audio_player {
+                                p.pause();
+                            }
+                        }
+                    }
+                    Cmd::Seek(target) => {
+                        cur_pos = target.max(0.0);
+                        shared
+                            .progress_ms
+                            .store((cur_pos * 1000.0) as u64, Ordering::SeqCst);
+                        shared.ended.store(false, Ordering::SeqCst);
+                        stop_children(&mut v_child, &mut v_rx, &mut a_child);
+                        if playing {
+                            let (vc, vrx, ac) = start_children(cur_pos, &audio_tx_opt);
+                            v_child = vc;
+                            v_rx = vrx;
+                            a_child = ac;
+                            play_start_instant = Instant::now();
+                            play_start_pos = cur_pos;
+                            frame_index = 0;
+                        } else if let Some(f) =
+                            Self::decode_single_frame_ffmpeg(&ffmpeg, path, cur_pos, w, h)
+                            && let Ok(mut slot) = shared.frame.lock()
+                        {
+                            *slot = Some(f);
+                        }
+                    }
+                    Cmd::Stop => {
+                        stop_children(&mut v_child, &mut v_rx, &mut a_child);
+                        drop(audio_tx_opt);
+                        break;
+                    }
+                }
+            }
+
+            if playing {
+                if let Some(ref rx) = v_rx {
+                    let target_elapsed = Duration::from_secs_f64(frame_index as f64 / FPS);
+                    let elapsed = play_start_instant.elapsed();
+                    if elapsed < target_elapsed {
+                        std::thread::sleep((target_elapsed - elapsed).min(Duration::from_millis(12)));
+                        continue;
+                    }
+                    match rx.recv_timeout(Duration::from_millis(80)) {
+                        Ok(rgba) => {
+                            frame_index += 1;
+                            cur_pos = play_start_pos + (frame_index as f64 / FPS);
+                            shared
+                                .progress_ms
+                                .store((cur_pos * 1000.0) as u64, Ordering::SeqCst);
+                            if let Ok(mut slot) = shared.frame.lock() {
+                                *slot = Some(Arc::new(VideoFrame {
+                                    rgba,
+                                    width: w,
+                                    height: h,
+                                    pts_secs: cur_pos,
+                                }));
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            playing = false;
+                            shared.playing.store(false, Ordering::SeqCst);
+                            shared.ended.store(true, Ordering::SeqCst);
+                            stop_children(&mut v_child, &mut v_rx, &mut a_child);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                } else {
+                    playing = false;
+                    shared.playing.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+
+        stop_children(&mut v_child, &mut v_rx, &mut a_child);
+        Ok(())
     }
 
     #[cfg(windows)]
     fn pump_inner(
         path: &std::path::Path,
         shared: &Arc<Shared>,
-        cmd_rx: mpsc::Receiver<Cmd>,
-        mute_rx: mpsc::Receiver<bool>,
+        cmd_rx: &mpsc::Receiver<Cmd>,
+        mute_rx: &mpsc::Receiver<bool>,
     ) -> Result<(), String> {
         use windows::core::HSTRING;
         use windows::Win32::Media::MediaFoundation::*;
