@@ -598,15 +598,57 @@ where
 
         let line_height = px(22.0);
         let delta = event.delta.pixel_delta(line_height);
+        let delta_x: f32 = delta.x.into();
         let delta_y: f32 = delta.y.into();
 
-        if delta_y.abs() < 0.25 {
+        // Two-finger horizontal trackpad swipe for Back/Forward navigation (outside Miller Columns).
+        if matches!(event.delta, ScrollDelta::Pixels(_))
+            && !event.modifiers.control
+            && !event.modifiers.alt
+            && !event.modifiers.shift
+            && (event.touch_phase == TouchPhase::Started
+                || event.touch_phase == TouchPhase::Ended
+                || delta_x.abs() > delta_y.abs() * 1.25)
+        {
+            let v_swipe = view.clone();
+            let phase = event.touch_phase;
+            let now = std::time::Instant::now();
+            let mut consume_horizontal = false;
+            v_swipe.update(cx, |this, cx| {
+                if !matches!(
+                    this.state.active_view().view_mode,
+                    crate::config::config::ViewMode::Columns
+                ) {
+                    if let Some(go_back) = this
+                        .state
+                        .trackpad_gesture
+                        .feed_horizontal_swipe(delta_x, delta_y, phase, now)
+                    {
+                        if go_back {
+                            this.navigate_back(cx);
+                        } else {
+                            this.navigate_forward(cx);
+                        }
+                    }
+                    if delta_x.abs() > delta_y.abs() * 1.5 {
+                        consume_horizontal = true;
+                    }
+                }
+            });
+            if consume_horizontal {
+                return;
+            }
+        }
+
+        if delta_y.abs() < 0.25 && !(event.modifiers.control && event.touch_phase == TouchPhase::Ended) {
             return;
         }
 
-        // Handle Ctrl + Mouse Wheel (Zoom or Cycle View Modes per Settings > Actions)
+        // Handle Ctrl + Mouse Wheel / Trackpad Pinch-Wheel Fallback (Zoom or Cycle View Modes per Settings > Actions)
         if event.modifiers.control && !event.modifiers.alt {
             let v_zoom = view.clone();
+            let is_pixel_delta = matches!(event.delta, ScrollDelta::Pixels(_));
+            let phase = event.touch_phase;
             v_zoom.update(cx, |this, cx| {
                 let ctrl_wheel = this
                     .state
@@ -618,11 +660,25 @@ where
                     .clone();
                 match ctrl_wheel.as_str() {
                     "zoom" => {
-                        let step = if delta_y > 0.0 { 0.08 } else { -0.08 };
-                        let z = (this.state.active_view().zoom_level + step).clamp(0.0, 1.0);
-                        this.set_zoom_level(z, cx);
+                        if is_pixel_delta && phase == TouchPhase::Ended {
+                            this.commit_zoom_level(cx);
+                        } else if delta_y.abs() >= 0.25 {
+                            let step = if is_pixel_delta {
+                                (delta_y / 300.0).clamp(-0.15, 0.15)
+                            } else if delta_y > 0.0 {
+                                0.08
+                            } else {
+                                -0.08
+                            };
+                            let z = (this.state.active_view().zoom_level + step).clamp(0.0, 1.0);
+                            if is_pixel_delta && phase == TouchPhase::Moved {
+                                this.set_zoom_level_live(z, cx);
+                            } else {
+                                this.set_zoom_level(z, cx);
+                            }
+                        }
                     }
-                    "view_mode" => {
+                    "view_mode" if delta_y.abs() >= 0.25 => {
                         this.cycle_view_mode(cx);
                     }
                     _ => {}

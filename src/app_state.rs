@@ -81,10 +81,105 @@ pub fn prune_disk_thumbnail_cache(max_files: usize) {
 pub const MAX_ICON_CACHE_ENTRIES: usize = 8_192;
 
 /// Maximum number of directories retained in the stale-while-revalidate snapshot LRU.
-pub const MAX_DIR_SNAPSHOT_CACHE_ENTRIES: usize = 24;
+pub const MAX_DIR_SNAPSHOT_CACHE_ENTRIES: usize = 64;
 
 /// Maximum item count per cached directory snapshot so huge 50k+ directories don't duplicate RAM.
-pub const MAX_SNAPSHOT_ITEMS: usize = 10_000;
+pub const MAX_SNAPSHOT_ITEMS: usize = 25_000;
+
+/// Maximum item count per pinned open-tab snapshot so switching back to an open tab is instant.
+pub const MAX_OPEN_TAB_SNAPSHOT_ITEMS: usize = 50_000;
+
+/// Normalize a path for directory snapshot cache lookup (strips trailing separators
+/// while preserving drive roots, and ASCII-lowercases on Windows).
+pub fn snapshot_cache_key(path: &FilesPath) -> FilesPath {
+    let mut s = path.to_string_lossy().into_owned();
+    while (s.ends_with('\\') || s.ends_with('/')) && s.len() > 1 {
+        if cfg!(windows) && s.len() == 3 && s.as_bytes()[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+    #[cfg(windows)]
+    {
+        s.make_ascii_lowercase();
+    }
+    FilesPath::new(s)
+}
+
+/// Parent-directory index for `icon_cache` so `sync_pane_icon_paths` runs in O(dir items)
+/// instead of scanning every entry in the LRU cache.
+pub type IconDirIndex =
+    rustc_hash::FxHashMap<std::path::PathBuf, rustc_hash::FxHashSet<FilesPath>>;
+
+/// Insert `(path, png)` into `icon_cache` while keeping `dir_index` in sync (including LRU eviction).
+pub fn put_icon_cache_entry(
+    cache: &mut lru::LruCache<FilesPath, std::path::PathBuf>,
+    dir_index: &mut IconDirIndex,
+    path: FilesPath,
+    png: std::path::PathBuf,
+) {
+    if let Some((evicted_path, _)) = cache.push(path.clone(), png)
+        && evicted_path != path
+        && let Some(parent) = evicted_path.as_path().parent()
+        && let Some(set) = dir_index.get_mut(parent)
+    {
+        set.remove(&evicted_path);
+        if set.is_empty() {
+            dir_index.remove(parent);
+        }
+    }
+    if let Some(parent) = path.as_path().parent() {
+        dir_index
+            .entry(parent.to_path_buf())
+            .or_default()
+            .insert(path);
+    }
+}
+
+/// Remove `path` from both `icon_cache` and `dir_index`.
+pub fn pop_icon_cache_entry(
+    cache: &mut lru::LruCache<FilesPath, std::path::PathBuf>,
+    dir_index: &mut IconDirIndex,
+    path: &FilesPath,
+) -> Option<std::path::PathBuf> {
+    let removed = cache.pop(path);
+    if let Some(parent) = path.as_path().parent()
+        && let Some(set) = dir_index.get_mut(parent)
+    {
+        set.remove(path);
+        if set.is_empty() {
+            dir_index.remove(parent);
+        }
+    }
+    removed
+}
+
+/// Clear both `icon_cache` and `dir_index`.
+pub fn clear_icon_cache(
+    cache: &mut lru::LruCache<FilesPath, std::path::PathBuf>,
+    dir_index: &mut IconDirIndex,
+) {
+    cache.clear();
+    dir_index.clear();
+}
+
+/// Collect cached icon paths belonging to `dir` using the parent-directory index in O(dir items).
+pub fn icon_paths_for_dir_indexed(
+    cache: &lru::LruCache<FilesPath, std::path::PathBuf>,
+    dir_index: &IconDirIndex,
+    dir: &std::path::Path,
+) -> HashMap<FilesPath, std::path::PathBuf> {
+    let Some(paths) = dir_index.get(dir) else {
+        return HashMap::new();
+    };
+    let mut map = HashMap::with_capacity(paths.len());
+    for p in paths {
+        if let Some(png) = cache.peek(p) {
+            map.insert(p.clone(), png.clone());
+        }
+    }
+    map
+}
 
 /// Cached directory listing snapshot used for instant stale-while-revalidate tab switching
 /// (especially critical when a tab's folder resides on a spun-down HDD).
@@ -93,6 +188,67 @@ pub struct CachedDirSnapshot {
     pub items: Vec<crate::domain::metadata::FileItem>,
     pub folder_background: crate::ui::views::main_view::FolderBackground,
     pub git_branch: Option<String>,
+}
+
+/// Cross-platform trackpad gesture accumulator (pinch-to-zoom & two-finger horizontal swipe).
+#[derive(Debug, Default)]
+pub struct TrackpadGestureState {
+    pub pinch_active: bool,
+    pub swipe_accum_x: f32,
+    pub swipe_accum_y: f32,
+    pub swipe_triggered: bool,
+    pub last_swipe_nav: Option<std::time::Instant>,
+}
+
+impl TrackpadGestureState {
+    /// Compute the next zoom level from a pinch event delta (clamped to `0.0..=1.0`).
+    #[inline]
+    pub fn compute_pinch_zoom(current_zoom: f32, delta: f32) -> f32 {
+        (current_zoom + delta * 0.65).clamp(0.0, 1.0)
+    }
+
+    /// Feed a pixel-delta scroll event to detect a two-finger horizontal swipe gesture.
+    /// Returns `Some(true)` for Navigate Back (swipe right, `accum_x > 0`),
+    /// `Some(false)` for Navigate Forward (swipe left, `accum_x < 0`), or `None`.
+    pub fn feed_horizontal_swipe(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        phase: gpui::TouchPhase,
+        now: std::time::Instant,
+    ) -> Option<bool> {
+        match phase {
+            gpui::TouchPhase::Started => {
+                self.swipe_accum_x = 0.0;
+                self.swipe_accum_y = 0.0;
+                self.swipe_triggered = false;
+                None
+            }
+            gpui::TouchPhase::Moved => {
+                self.swipe_accum_x += dx;
+                self.swipe_accum_y += dy;
+                let cooldown_ok = self
+                    .last_swipe_nav
+                    .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_millis(450));
+                if !self.swipe_triggered
+                    && cooldown_ok
+                    && self.swipe_accum_x.abs() >= 90.0
+                    && self.swipe_accum_x.abs() > self.swipe_accum_y.abs() * 1.5
+                {
+                    self.swipe_triggered = true;
+                    self.last_swipe_nav = Some(now);
+                    return Some(self.swipe_accum_x > 0.0);
+                }
+                None
+            }
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+                self.swipe_accum_x = 0.0;
+                self.swipe_accum_y = 0.0;
+                self.swipe_triggered = false;
+                None
+            }
+        }
+    }
 }
 
 /// Collects only the cached icon paths belonging to `dir` (children whose
@@ -163,14 +319,20 @@ pub struct AppState {
     /// LRU-bounded (configured via `thumbnail_cache_size_limit`) so session-long
     /// browsing remembers many thumbnails without unbounded RAM growth.
     pub icon_cache: Arc<Mutex<lru::LruCache<FilesPath, std::path::PathBuf>>>,
+    /// Parent-directory index companion to `icon_cache` for O(dir items) lookup.
+    pub icon_dir_index: Arc<parking_lot::Mutex<IconDirIndex>>,
     /// In-flight thumbnail extractions currently queued or running (prevents duplicate work).
     pub in_flight_thumbnails: Arc<Mutex<std::collections::HashSet<FilesPath>>>,
     /// Bounded GPU image cache entity for file-view thumbnails
     pub image_cache: Option<Entity<crate::ui::components::bounded_image_cache::BoundedImageCache>>,
     /// Cache of tab folder thumbnail paths, keyed by FilesPath
     pub tab_thumbnail_cache: Arc<Mutex<HashMap<FilesPath, std::path::PathBuf>>>,
+    /// Pinned directory snapshots for currently open tabs (never evicted by LRU browsing).
+    pub open_tab_snapshots: rustc_hash::FxHashMap<FilesPath, CachedDirSnapshot>,
     /// Bounded LRU cache of directory listings for instant stale-while-revalidate tab switching
     pub dir_snapshot_cache: lru::LruCache<FilesPath, CachedDirSnapshot>,
+    /// Cross-platform trackpad gesture state (pinch-to-zoom, horizontal swipe back/forward)
+    pub trackpad_gesture: TrackpadGestureState,
     /// Undo/redo manager for file operations
     pub undo_redo: UndoRedoManager,
     /// Tab drag, scroll animation, hover preview, and cross-window docking state
@@ -290,11 +452,14 @@ impl AppState {
             icon_cache: Arc::new(Mutex::new(lru::LruCache::new(
                 NonZeroUsize::new(thumb_limit).unwrap(),
             ))),
+            icon_dir_index: Arc::new(parking_lot::Mutex::new(IconDirIndex::default())),
             in_flight_thumbnails: Arc::new(Mutex::new(std::collections::HashSet::new())),
             tab_thumbnail_cache: Arc::new(Mutex::new(HashMap::new())),
+            open_tab_snapshots: rustc_hash::FxHashMap::default(),
             dir_snapshot_cache: lru::LruCache::new(
                 NonZeroUsize::new(MAX_DIR_SNAPSHOT_CACHE_ENTRIES).unwrap(),
             ),
+            trackpad_gesture: TrackpadGestureState::default(),
             image_cache: None,
             undo_redo: UndoRedoManager::new(),
             tab_drag: TabDragState::default(),
@@ -322,6 +487,59 @@ impl AppState {
             standalone_properties: None,
             picker: None,
             picker_result_out: None,
+        }
+    }
+
+    /// Look up a cached directory snapshot, checking pinned open-tab snapshots first.
+    pub fn get_dir_snapshot(&mut self, path: &FilesPath) -> Option<CachedDirSnapshot> {
+        let key = snapshot_cache_key(path);
+        if let Some(snap) = self.open_tab_snapshots.get(&key) {
+            return Some(snap.clone());
+        }
+        self.dir_snapshot_cache.get(&key).cloned()
+    }
+
+    /// Store a directory snapshot in the LRU cache and, if `is_open_tab`, pin it in `open_tab_snapshots`.
+    pub fn put_dir_snapshot(
+        &mut self,
+        path: &FilesPath,
+        snap: CachedDirSnapshot,
+        is_open_tab: bool,
+    ) {
+        let key = snapshot_cache_key(path);
+        let len = snap.items.len();
+        if is_open_tab && len <= MAX_OPEN_TAB_SNAPSHOT_ITEMS {
+            if len <= MAX_SNAPSHOT_ITEMS {
+                self.dir_snapshot_cache.put(key.clone(), snap.clone());
+            }
+            self.open_tab_snapshots.insert(key, snap);
+        } else if len <= MAX_SNAPSHOT_ITEMS {
+            self.dir_snapshot_cache.put(key, snap);
+        }
+    }
+
+    /// Remove a directory snapshot from both the LRU cache and pinned open-tab snapshots.
+    pub fn remove_dir_snapshot(&mut self, path: &FilesPath) {
+        let key = snapshot_cache_key(path);
+        self.open_tab_snapshots.remove(&key);
+        self.dir_snapshot_cache.pop(&key);
+    }
+
+    /// Retain only pinned snapshots belonging to currently open tabs' primary or secondary paths.
+    pub fn prune_open_tab_snapshots(&mut self, open_paths: &[FilesPath]) {
+        let keep: rustc_hash::FxHashSet<FilesPath> =
+            open_paths.iter().map(snapshot_cache_key).collect();
+        self.open_tab_snapshots.retain(|k, _| keep.contains(k));
+    }
+
+    /// Update only the `git_branch` field on any existing snapshot for `path`.
+    pub fn update_dir_snapshot_git_branch(&mut self, path: &FilesPath, branch: Option<String>) {
+        let key = snapshot_cache_key(path);
+        if let Some(snap) = self.open_tab_snapshots.get_mut(&key) {
+            snap.git_branch = branch.clone();
+        }
+        if let Some(snap) = self.dir_snapshot_cache.peek_mut(&key) {
+            snap.git_branch = branch;
         }
     }
 
@@ -767,6 +985,8 @@ pub struct AppWindow {
     pub prev_submenu_kind: Option<crate::ui::components::dialogs::SubmenuKind>,
     /// Timestamp of last file-watcher-triggered directory refresh (for burst debouncing)
     pub last_watcher_refresh: Option<std::time::Instant>,
+    /// Cached signature for skipping redundant `WindowTabRegistry::upsert` calls per frame.
+    pub last_registry_sig: Option<(i32, i32, i32, i32, i32, usize, usize, usize, i32)>,
 }
 
 #[cfg(test)]
@@ -895,5 +1115,106 @@ mod tests {
             Some("120 GB free of 480 GB")
         );
         assert_eq!(cloned.position, gpui::point(gpui::px(16.0), gpui::px(96.0)));
+    }
+
+    #[test]
+    fn test_trackpad_pinch_zoom_clamping() {
+        assert!((TrackpadGestureState::compute_pinch_zoom(0.5, 0.2) - 0.63).abs() < 1e-5);
+        assert!((TrackpadGestureState::compute_pinch_zoom(0.5, -0.2) - 0.37).abs() < 1e-5);
+        assert_eq!(TrackpadGestureState::compute_pinch_zoom(0.95, 1.0), 1.0);
+        assert_eq!(TrackpadGestureState::compute_pinch_zoom(0.05, -1.0), 0.0);
+    }
+
+    #[test]
+    fn test_trackpad_horizontal_swipe_detection_and_cooldown() {
+        use std::time::{Duration, Instant};
+
+        let mut g = TrackpadGestureState::default();
+        let t0 = Instant::now();
+
+        assert_eq!(g.feed_horizontal_swipe(0.0, 0.0, gpui::TouchPhase::Started, t0), None);
+        // Below threshold
+        assert_eq!(g.feed_horizontal_swipe(40.0, 2.0, gpui::TouchPhase::Moved, t0), None);
+        // Crosses threshold -> swipe right => Navigate Back (Some(true))
+        assert_eq!(g.feed_horizontal_swipe(60.0, 2.0, gpui::TouchPhase::Moved, t0), Some(true));
+        // Duplicate move in same gesture does not re-trigger
+        assert_eq!(g.feed_horizontal_swipe(60.0, 0.0, gpui::TouchPhase::Moved, t0), None);
+        // End resets gesture accumulators
+        assert_eq!(g.feed_horizontal_swipe(0.0, 0.0, gpui::TouchPhase::Ended, t0), None);
+        assert_eq!(g.swipe_accum_x, 0.0);
+        assert!(!g.swipe_triggered);
+
+        // Cooldown suppresses immediate re-trigger
+        let t_soon = t0 + Duration::from_millis(100);
+        assert_eq!(g.feed_horizontal_swipe(-120.0, 0.0, gpui::TouchPhase::Moved, t_soon), None);
+
+        // Diagonal scroll is rejected
+        let t_later = t0 + Duration::from_millis(500);
+        assert_eq!(g.feed_horizontal_swipe(0.0, 0.0, gpui::TouchPhase::Started, t_later), None);
+        assert_eq!(g.feed_horizontal_swipe(-100.0, 90.0, gpui::TouchPhase::Moved, t_later), None);
+
+        // Swipe left after cooldown => Navigate Forward (Some(false))
+        assert_eq!(g.feed_horizontal_swipe(0.0, 0.0, gpui::TouchPhase::Started, t_later), None);
+        assert_eq!(g.feed_horizontal_swipe(-100.0, 5.0, gpui::TouchPhase::Moved, t_later), Some(false));
+    }
+
+    #[test]
+    fn test_snapshot_cache_key_normalizes_trailing_separators() {
+        let a = snapshot_cache_key(&FilesPath::new("C:\\Users\\Demo\\"));
+        let b = snapshot_cache_key(&FilesPath::new("C:\\Users\\Demo"));
+        assert_eq!(a, b);
+        #[cfg(windows)]
+        {
+            let c = snapshot_cache_key(&FilesPath::new("c:\\users\\demo\\"));
+            assert_eq!(a, c);
+            let root = snapshot_cache_key(&FilesPath::new("C:\\"));
+            assert_eq!(root.to_string_lossy(), "c:\\");
+        }
+    }
+
+    #[test]
+    fn test_icon_paths_for_dir_indexed_eviction_and_lookup() {
+        let mut cache = lru::LruCache::new(NonZeroUsize::new(3).unwrap());
+        let mut dir_index = IconDirIndex::default();
+
+        put_icon_cache_entry(
+            &mut cache,
+            &mut dir_index,
+            FilesPath::new("C:/a/1.txt"),
+            std::path::PathBuf::from("1.png"),
+        );
+        put_icon_cache_entry(
+            &mut cache,
+            &mut dir_index,
+            FilesPath::new("C:/a/2.txt"),
+            std::path::PathBuf::from("2.png"),
+        );
+        put_icon_cache_entry(
+            &mut cache,
+            &mut dir_index,
+            FilesPath::new("C:/b/3.txt"),
+            std::path::PathBuf::from("3.png"),
+        );
+        // Adding 4th entry evicts C:/a/1.txt
+        put_icon_cache_entry(
+            &mut cache,
+            &mut dir_index,
+            FilesPath::new("C:/b/4.txt"),
+            std::path::PathBuf::from("4.png"),
+        );
+
+        let a_view = icon_paths_for_dir_indexed(&cache, &dir_index, std::path::Path::new("C:/a"));
+        assert_eq!(a_view.len(), 1);
+        assert!(a_view.contains_key(&FilesPath::new("C:/a/2.txt")));
+
+        let b_view = icon_paths_for_dir_indexed(&cache, &dir_index, std::path::Path::new("C:/b"));
+        assert_eq!(b_view.len(), 2);
+
+        pop_icon_cache_entry(&mut cache, &mut dir_index, &FilesPath::new("C:/a/2.txt"));
+        assert!(!dir_index.contains_key(std::path::Path::new("C:/a")));
+
+        clear_icon_cache(&mut cache, &mut dir_index);
+        assert!(cache.is_empty());
+        assert!(dir_index.is_empty());
     }
 }

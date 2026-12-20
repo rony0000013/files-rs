@@ -1251,7 +1251,8 @@ impl AppWindow {
 
     pub fn clear_thumbnail_cache(&mut self, cx: &mut Context<Self>) {
         if let Ok(mut cache) = self.state.icon_cache.lock() {
-            cache.clear();
+            let mut idx = self.state.icon_dir_index.lock();
+            crate::app_state::clear_icon_cache(&mut cache, &mut idx);
         }
         self.state.main_view.icon_paths.clear();
         self.state.secondary_view.icon_paths.clear();

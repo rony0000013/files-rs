@@ -80,6 +80,7 @@ impl AppWindow {
             prev_context_menu_gen: 0,
             prev_submenu_kind: None,
             last_watcher_refresh: None,
+            last_registry_sig: None,
         };
         let _initial_path = window_view.state.main_view.primary_path.clone();
 
@@ -1384,7 +1385,7 @@ impl AppWindow {
     pub fn refresh_secondary_pane(&mut self, cx: &mut Context<Self>) {
         let secondary_path = self.state.secondary_view.primary_path.clone();
         if !secondary_path.as_path().as_os_str().is_empty() {
-            self.state.dir_snapshot_cache.pop(&secondary_path);
+            self.state.remove_dir_snapshot(&secondary_path);
             self.navigate_pane(
                 secondary_path,
                 crate::core::navigation_manager::PaneFocus::Secondary,
@@ -1404,7 +1405,7 @@ impl AppWindow {
             return;
         }
         let path = self.state.pane_view(pane_focus).primary_path.clone();
-        self.state.dir_snapshot_cache.pop(&path);
+        self.state.remove_dir_snapshot(&path);
         self.refresh_drives_async(cx);
         self.navigate_pane(path, pane_focus, cx);
     }
@@ -1829,7 +1830,23 @@ impl AppWindow {
         self.zoom_drag_start = None;
     }
 
-    pub fn set_zoom_level(&mut self, level: f32, cx: &mut Context<Self>) {
+    /// Coalesced async persistence for `AppConfig` so UI actions never block on disk I/O.
+    pub fn save_config_async(&self, cx: &mut Context<Self>) {
+        static CONFIG_SAVE_GEN: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let save_gen = CONFIG_SAVE_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        let cfg_snapshot = self.state.settings.read(cx).config.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if CONFIG_SAVE_GEN.load(std::sync::atomic::Ordering::Acquire) == save_gen {
+                    let _ = cfg_snapshot.save();
+                }
+            })
+            .detach();
+    }
+
+    /// Update zoom level immediately in memory (zero disk I/O) for smooth pinch/wheel gestures.
+    pub fn set_zoom_level_live(&mut self, level: f32, cx: &mut Context<Self>) {
         let level = level.clamp(0.0, 1.0);
         self.state.main_view.zoom_level = level;
         self.state.secondary_view.zoom_level = level;
@@ -1849,7 +1866,12 @@ impl AppWindow {
             tab.set_zoom_for_view(tab.view_mode, level);
         });
 
-        // Save last used zoom (always) + per-directory preferences if lock is enabled
+        cx.notify();
+    }
+
+    /// Persist the current zoom level to config and session asynchronously off the UI thread.
+    pub fn commit_zoom_level(&mut self, cx: &mut Context<Self>) {
+        let level = self.state.main_view.zoom_level.clamp(0.0, 1.0);
         let path = self.state.main_view.primary_path.clone();
         let view_mode = self.state.main_view.view_mode;
         let view_lock = self.state.main_view.view_lock_enabled;
@@ -1866,13 +1888,54 @@ impl AppWindow {
                 prefs.view_locked = true;
                 s.config.set_folder_preferences(&path, prefs);
             }
-            let _ = s.config.save();
         });
-
-        // Persist session so per-tab zoom levels are saved to disk
+        self.save_config_async(cx);
         self.save_session(cx);
+    }
 
-        cx.notify();
+    pub fn set_zoom_level(&mut self, level: f32, cx: &mut Context<Self>) {
+        self.set_zoom_level_live(level, cx);
+        self.commit_zoom_level(cx);
+    }
+
+    /// Handle native cross-platform trackpad pinch-to-zoom gestures (`PinchEvent`).
+    pub fn handle_pinch_gesture(&mut self, event: &gpui::PinchEvent, cx: &mut Context<Self>) {
+        if matches!(
+            self.state.main_view.target,
+            crate::ui::views::types::ViewTarget::Settings
+                | crate::ui::views::types::ViewTarget::Home
+        ) {
+            return;
+        }
+        let dialog_blocks = self.state.active_dialog.as_ref().is_some_and(|d| {
+            !matches!(
+                d,
+                crate::ui::components::dialogs::DialogType::ZoomSlider { .. }
+            )
+        });
+        if dialog_blocks {
+            return;
+        }
+        match event.phase {
+            gpui::TouchPhase::Started => {
+                self.state.trackpad_gesture.pinch_active = true;
+            }
+            gpui::TouchPhase::Moved => {
+                if event.delta.abs() > 1e-4 {
+                    let next = crate::app_state::TrackpadGestureState::compute_pinch_zoom(
+                        self.state.active_view().zoom_level,
+                        event.delta,
+                    );
+                    self.set_zoom_level_live(next, cx);
+                }
+            }
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+                if self.state.trackpad_gesture.pinch_active {
+                    self.state.trackpad_gesture.pinch_active = false;
+                    self.commit_zoom_level(cx);
+                }
+            }
+        }
     }
 
 }

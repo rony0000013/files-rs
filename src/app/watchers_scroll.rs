@@ -82,7 +82,7 @@ impl AppWindow {
     }
 
     /// Start watching a folder off the UI thread so `notify`'s synchronous Windows watch
-    /// acknowledgment never stalls tab or folder navigation.
+    /// acknowledgment never stalls tab or folder navigation or starves GPUI's background executor.
     pub fn start_file_watcher_async(
         &mut self,
         path: FilesPath,
@@ -92,14 +92,15 @@ impl AppWindow {
     ) {
         self.stop_file_watcher(secondary);
         let watch_path = path.as_path().to_path_buf();
-        let bg = cx
-            .background_executor()
-            .spawn(async move { Self::create_directory_watcher(&watch_path) });
+        let (tx, rx_watch) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Self::create_directory_watcher(&watch_path));
+        });
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
-                let Some((w, rx)) = bg.await else {
+                let Ok(Some((w, rx))) = rx_watch.await else {
                     return;
                 };
                 if cancel_token.is_cancelled() {
@@ -218,16 +219,14 @@ impl AppWindow {
         }
 
         if !changed_paths.is_empty() {
-            cx.background_executor()
-                .spawn(async move {
-                    for p in changed_paths {
-                        crate::storage::folder_size::invalidate_path_and_ancestors(&p);
-                        if p.is_dir() {
-                            crate::storage::folder_size::compute_and_store(&p);
-                        }
+            std::thread::spawn(move || {
+                for p in changed_paths {
+                    crate::storage::folder_size::invalidate_path_and_ancestors(&p);
+                    if p.is_dir() {
+                        crate::storage::folder_size::compute_and_store(&p);
                     }
-                })
-                .detach();
+                }
+            });
         }
 
         if !refresh_primary && !refresh_secondary {

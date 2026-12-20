@@ -40,12 +40,28 @@ impl AppWindow {
         let clamped = limit.clamp(512, 50_000);
         self.state.settings.update(cx, |s, _| {
             s.config.experimental.thumbnail_cache_size_limit = clamped;
-            let _ = s.config.save();
         });
+        self.save_config_async(cx);
         if let Ok(mut cache) = self.state.icon_cache.lock()
-            && let Some(nz) = std::num::NonZeroUsize::new(clamped as usize) {
-                cache.resize(nz);
+            && let Some(nz) = std::num::NonZeroUsize::new(clamped as usize)
+        {
+            while cache.len() > clamped as usize {
+                if let Some((evicted_path, _)) = cache.pop_lru()
+                    && let Some(parent) = evicted_path.as_path().parent()
+                {
+                    let mut idx = self.state.icon_dir_index.lock();
+                    if let Some(set) = idx.get_mut(parent) {
+                        set.remove(&evicted_path);
+                        if set.is_empty() {
+                            idx.remove(parent);
+                        }
+                    }
+                } else {
+                    break;
+                }
             }
+            cache.resize(nz);
+        }
         self.state.thumbnail_cache.set_capacity(clamped as usize);
         if let Some(img_cache) = self.state.image_cache.clone() {
             let gpu_cap =
@@ -55,11 +71,9 @@ impl AppWindow {
             });
         }
         let max_disk = clamped as usize;
-        cx.background_executor()
-            .spawn(async move {
-                crate::app_state::prune_disk_thumbnail_cache(max_disk);
-            })
-            .detach();
+        std::thread::spawn(move || {
+            crate::app_state::prune_disk_thumbnail_cache(max_disk);
+        });
         cx.notify();
     }
 
@@ -158,6 +172,7 @@ impl AppWindow {
 
             let thumbnail_service = self.state.thumbnail_service.clone();
             let icon_cache = self.state.icon_cache.clone();
+            let icon_dir_index = self.state.icon_dir_index.clone();
             let in_flight = self.state.in_flight_thumbnails.clone();
             let cancel = self.state.nav_cancel_guard.token();
             let weak_entity = cx.weak_entity();
@@ -246,11 +261,9 @@ impl AppWindow {
                         )
                         .is_ok()
                 {
-                    cx.background_executor()
-                        .spawn(async move {
-                            crate::app_state::prune_disk_thumbnail_cache(thumb_limit);
-                        })
-                        .detach();
+                    std::thread::spawn(move || {
+                        crate::app_state::prune_disk_thumbnail_cache(thumb_limit);
+                    });
                 }
             }
 
@@ -385,7 +398,7 @@ impl AppWindow {
                     drop(tx);
 
                     while let Some((first_path, first_png)) = rx.recv().await {
-                        let mut any_inserted = false;
+                        let mut inserted_pairs: Vec<(FilesPath, std::path::PathBuf)> = Vec::new();
                         let mut batch = vec![(first_path, first_png)];
                         while batch.len() < 16 {
                             match rx.try_recv() {
@@ -396,6 +409,7 @@ impl AppWindow {
                         {
                             let mut fg = in_flight.lock().ok();
                             let mut cg = icon_cache.lock().ok();
+                            let mut idx_guard = icon_dir_index.lock();
                             for (path, maybe_png) in batch {
                                 if let Some(ref mut fg) = fg {
                                     fg.remove(&path);
@@ -403,14 +417,32 @@ impl AppWindow {
                                 if let Some(png_path) = maybe_png
                                     && let Some(ref mut cg) = cg
                                 {
-                                    cg.put(path, png_path);
-                                    any_inserted = true;
+                                    crate::app_state::put_icon_cache_entry(
+                                        cg,
+                                        &mut idx_guard,
+                                        path.clone(),
+                                        png_path.clone(),
+                                    );
+                                    inserted_pairs.push((path, png_path));
                                 }
                             }
                         }
-                        if any_inserted {
+                        if !inserted_pairs.is_empty() {
                             let _ = weak_entity.update(&mut async_cx, |this, cx| {
-                                this.sync_pane_icon_paths();
+                                let main_dir = this.state.main_view.primary_path.as_path();
+                                let is_dual = this.state.main_view.pane_type
+                                    == crate::ui::views::main_view::PaneType::Dual;
+                                let sec_dir = this.state.secondary_view.primary_path.as_path();
+                                for (path, png_path) in inserted_pairs {
+                                    let parent = path.as_path().parent();
+                                    if parent == Some(main_dir) {
+                                        this.state.main_view.icon_paths.insert(path.clone(), png_path.clone());
+                                    }
+                                    if is_dual && parent == Some(sec_dir) {
+                                        this.state.secondary_view.icon_paths.insert(path.clone(), png_path.clone());
+                                        this.state.main_view.icon_paths.insert(path, png_path);
+                                    }
+                                }
                                 cx.notify();
                             });
                         }
@@ -1031,6 +1063,7 @@ impl AppWindow {
                     let this_weak = cx.weak_entity();
                     let mut async_cx = cx.to_async();
                     let icon_cache = self.state.icon_cache.clone();
+                    let icon_dir_index = self.state.icon_dir_index.clone();
                     cx.foreground_executor()
                         .spawn(async move {
                             let (ok_cnt, err_msg) = async_cx
@@ -1044,7 +1077,10 @@ impl AppWindow {
                                             Ok(_) => {
                                                 ok += 1;
                                                 if let Ok(mut c) = icon_cache.lock() {
-                                                    c.pop(p);
+                                                    let mut idx = icon_dir_index.lock();
+                                                    crate::app_state::pop_icon_cache_entry(
+                                                        &mut c, &mut idx, p,
+                                                    );
                                                 }
                                             }
                                             Err(e) => last_err = Some(e.to_string()),

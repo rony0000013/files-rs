@@ -5,11 +5,20 @@ use std::sync::Arc;
 
 pub struct TagService {
     db: Arc<Database>,
+    all_tags_cache: parking_lot::RwLock<Option<Arc<HashMap<String, Vec<String>>>>>,
 }
 
 impl TagService {
     pub fn new(db: Arc<Database>) -> Self {
-        Self { db }
+        Self {
+            db,
+            all_tags_cache: parking_lot::RwLock::new(None),
+        }
+    }
+
+    #[inline]
+    fn invalidate_cache(&self) {
+        *self.all_tags_cache.write() = None;
     }
 
     pub fn add_tag(&self, path: &str, tag: &str) -> anyhow::Result<()> {
@@ -21,6 +30,8 @@ impl TagService {
             "INSERT OR IGNORE INTO file_tags (path, tag) VALUES (?1, ?2)",
             params![path, tag],
         )?;
+        drop(conn);
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -33,6 +44,8 @@ impl TagService {
             "DELETE FROM file_tags WHERE path = ?1 AND tag = ?2",
             params![path, tag],
         )?;
+        drop(conn);
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -49,6 +62,9 @@ impl TagService {
     }
 
     pub fn get_all_file_tags_map(&self) -> anyhow::Result<HashMap<String, Vec<String>>> {
+        if let Some(cached) = self.all_tags_cache.read().as_ref() {
+            return Ok((**cached).clone());
+        }
         let conn = self.db.get_conn();
         let conn = conn
             .lock()
@@ -61,7 +77,23 @@ impl TagService {
             let tag: String = row.get(1)?;
             map.entry(path).or_default().push(tag);
         }
+        drop(rows);
+        drop(stmt);
+        drop(conn);
+        let arc = Arc::new(map.clone());
+        *self.all_tags_cache.write() = Some(arc);
         Ok(map)
+    }
+
+    pub fn get_all_file_tags_map_arc(&self) -> anyhow::Result<Arc<HashMap<String, Vec<String>>>> {
+        if let Some(cached) = self.all_tags_cache.read().as_ref() {
+            return Ok(Arc::clone(cached));
+        }
+        let map = self.get_all_file_tags_map()?;
+        if let Some(cached) = self.all_tags_cache.read().as_ref() {
+            return Ok(Arc::clone(cached));
+        }
+        Ok(Arc::new(map))
     }
 
     pub fn get_files_with_tag(&self, tag: &str) -> anyhow::Result<Vec<String>> {
@@ -82,6 +114,8 @@ impl TagService {
             .lock()
             .map_err(|e| anyhow::anyhow!("Lock error: {}", e))?;
         conn.execute("DELETE FROM file_tags WHERE tag = ?1", params![tag])?;
+        drop(conn);
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -98,6 +132,8 @@ impl TagService {
             params![old_tag, new_tag],
         )?;
         conn.execute("DELETE FROM file_tags WHERE tag = ?1", params![old_tag])?;
+        drop(conn);
+        self.invalidate_cache();
         Ok(())
     }
 
@@ -351,5 +387,28 @@ mod tests {
                 _ => panic!("Unexpected tag: {}", tag_name),
             }
         }
+    }
+
+    #[test]
+    fn test_all_file_tags_map_cache_invalidation() {
+        let db = Arc::new(Database::new(std::path::PathBuf::from(":memory:")).unwrap());
+        let svc = TagService::new(db);
+
+        assert!(svc.get_all_file_tags_map().unwrap().is_empty());
+        svc.add_tag("a.txt", "work").unwrap();
+        assert_eq!(
+            svc.get_all_file_tags_map_arc().unwrap().get("a.txt"),
+            Some(&vec!["work".to_string()])
+        );
+        svc.rename_tag("work", "office").unwrap();
+        assert_eq!(
+            svc.get_all_file_tags_map().unwrap().get("a.txt"),
+            Some(&vec!["office".to_string()])
+        );
+        svc.remove_tag("a.txt", "office").unwrap();
+        assert!(svc.get_all_file_tags_map().unwrap().is_empty());
+        svc.add_tag("b.txt", "temp").unwrap();
+        svc.delete_tag("temp").unwrap();
+        assert!(svc.get_all_file_tags_map().unwrap().is_empty());
     }
 }

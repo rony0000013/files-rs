@@ -508,56 +508,79 @@ impl AppWindow {
         self.save_session(cx);
         self.save_session_path(cx);
 
-        // Stale-while-revalidate: if we have a recent directory snapshot in RAM,
-        // paint it immediately (< 0.5ms) so tab switching never stalls on spun-down HDDs.
+        // Stale-while-revalidate: if we have a recent directory snapshot in RAM (checking pinned
+        // open-tab snapshots first), paint it immediately (< 0.5ms) so tab switching never stalls.
         let mut used_snapshot = false;
-        if !is_home && !is_recycle_bin && !same_path_refresh
-            && let Some(snap) = self.state.dir_snapshot_cache.get(&path).cloned()
-        {
-            used_snapshot = true;
-            let snap_len = snap.items.len();
-            let folder_count = snap
-                .items
-                .iter()
-                .filter(|i| matches!(i.file_type, FileType::Directory))
-                .count();
-            let file_count = snap_len - folder_count;
-            let file_items = if is_secondary {
-                self.state.secondary_file_items.clone()
+        if !is_home && !is_recycle_bin && !same_path_refresh {
+            if let Some(snap) = self.state.get_dir_snapshot(&path) {
+                used_snapshot = true;
+                let snap_len = snap.items.len();
+                let folder_count = snap
+                    .items
+                    .iter()
+                    .filter(|i| matches!(i.file_type, FileType::Directory))
+                    .count();
+                let file_count = snap_len - folder_count;
+                let file_items = if is_secondary {
+                    self.state.secondary_file_items.clone()
+                } else {
+                    self.state.file_items.clone()
+                };
+                {
+                    let view = if is_secondary {
+                        &mut self.state.secondary_view
+                    } else {
+                        &mut self.state.main_view
+                    };
+                    if matches!(view.view_mode, crate::config::config::ViewMode::Tree) {
+                        view.tree_top_items = snap.items.clone();
+                        view.items = snap.items;
+                        view.rebuild_tree_items();
+                    } else {
+                        view.tree_top_items.clear();
+                        view.tree_depths.clear();
+                        view.items = snap.items;
+                        view.bump_items_revision();
+                    }
+                    view.folder_background = snap.folder_background;
+                    let updated_items = view.items.clone();
+                    let updated_sel = view.selected_indices.clone();
+                    file_items.update(cx, |m, _| {
+                        m.items = updated_items;
+                        m.selected_indices = updated_sel;
+                    });
+                }
+                if is_focused_pane {
+                    self.state.status_bar.sync(snap_len, folder_count, file_count);
+                    self.state.status_bar.show_git_actions = snap.git_branch.is_some();
+                    self.state.status_bar.git_branch = snap.git_branch;
+                }
+                self.sync_pane_icon_paths();
+                cx.notify();
             } else {
-                self.state.file_items.clone()
-            };
-            {
+                // Cold cache miss: clear stale items from the previous tab immediately so the UI
+                // never appears frozen on the old folder while Phase 1 enumerates disk.
+                let file_items = if is_secondary {
+                    self.state.secondary_file_items.clone()
+                } else {
+                    self.state.file_items.clone()
+                };
                 let view = if is_secondary {
                     &mut self.state.secondary_view
                 } else {
                     &mut self.state.main_view
                 };
-                if matches!(view.view_mode, crate::config::config::ViewMode::Tree) {
-                    view.tree_top_items = snap.items.clone();
-                    view.items = snap.items;
-                    view.rebuild_tree_items();
-                } else {
-                    view.tree_top_items.clear();
-                    view.tree_depths.clear();
-                    view.items = snap.items;
-                    view.bump_items_revision();
-                }
-                view.folder_background = snap.folder_background;
-                let updated_items = view.items.clone();
-                let updated_sel = view.selected_indices.clone();
+                view.tree_top_items.clear();
+                view.tree_depths.clear();
+                view.items.clear();
+                view.bump_items_revision();
                 file_items.update(cx, |m, _| {
-                    m.items = updated_items;
-                    m.selected_indices = updated_sel;
+                    m.items.clear();
+                    m.selected_indices.clear();
                 });
+                self.sync_pane_icon_paths();
+                cx.notify();
             }
-            if is_focused_pane {
-                self.state.status_bar.sync(snap_len, folder_count, file_count);
-                self.state.status_bar.show_git_actions = snap.git_branch.is_some();
-                self.state.status_bar.git_branch = snap.git_branch;
-            }
-            self.sync_pane_icon_paths();
-            cx.notify();
         }
 
         // Virtual non-directory targets (Home / Recycle Bin) do not read disk directories or git repos
@@ -858,21 +881,36 @@ impl AppWindow {
                                 crate::ui::views::main_view::FolderBackground::default()
                             };
 
-                            if fast_items.len() <= crate::app_state::MAX_SNAPSHOT_ITEMS {
-                                let prev_branch = this
-                                    .state
-                                    .dir_snapshot_cache
-                                    .peek(&p1)
-                                    .and_then(|s| s.git_branch.clone());
-                                this.state.dir_snapshot_cache.put(
-                                    p1.clone(),
-                                    crate::app_state::CachedDirSnapshot {
-                                        items: fast_items.clone(),
-                                        folder_background: new_bg.clone(),
-                                        git_branch: prev_branch,
-                                    },
-                                );
-                            }
+                            let prev_branch = this
+                                .state
+                                .dir_snapshot_cache
+                                .peek(&crate::app_state::snapshot_cache_key(&p1))
+                                .and_then(|s| s.git_branch.clone())
+                                .or_else(|| {
+                                    this.state
+                                        .open_tab_snapshots
+                                        .get(&crate::app_state::snapshot_cache_key(&p1))
+                                        .and_then(|s| s.git_branch.clone())
+                                });
+                            let is_open_tab = {
+                                let p1_key = crate::app_state::snapshot_cache_key(&p1);
+                                let nav = this.state.navigation.read(cx);
+                                nav.tabs.tabs.iter().any(|t| {
+                                    crate::app_state::snapshot_cache_key(&t.path) == p1_key
+                                        || t.secondary_pane_path.as_ref().is_some_and(|sp| {
+                                            crate::app_state::snapshot_cache_key(sp) == p1_key
+                                        })
+                                })
+                            };
+                            this.state.put_dir_snapshot(
+                                &p1,
+                                crate::app_state::CachedDirSnapshot {
+                                    items: fast_items.clone(),
+                                    folder_background: new_bg.clone(),
+                                    git_branch: prev_branch,
+                                },
+                                is_open_tab,
+                            );
 
                             let current_items = if is_secondary {
                                 &this.state.secondary_view.items
@@ -1083,11 +1121,10 @@ impl AppWindow {
                         }
                         git_weak
                             .update(&mut git_cx, |this, cx| {
-                                if let Some(snap) =
-                                    this.state.dir_snapshot_cache.peek_mut(&git_path_apply)
-                                {
-                                    snap.git_branch = branch.clone();
-                                }
+                                this.state.update_dir_snapshot_git_branch(
+                                    &git_path_apply,
+                                    branch.clone(),
+                                );
                                 if this.state.active_pane_focus() == pane_focus {
                                     this.state.status_bar.show_git_actions = branch.is_some();
                                     this.state.status_bar.git_branch = branch;
@@ -1124,7 +1161,6 @@ impl AppWindow {
                     let token_sz = cancel_token.clone();
                     let token_sz_outer = cancel_token.clone();
                     let fg = sz_cx.foreground_executor().clone();
-                    let bg = sz_cx.background_executor().clone();
                     let uncached_dirs: Vec<(usize, FilesPath)> = sz_weak
                         .update(&mut sz_cx, |this, _| {
                             let items_ref = if is_secondary {
@@ -1149,22 +1185,24 @@ impl AppWindow {
                         .unwrap_or_default();
 
                     if !uncached_dirs.is_empty() {
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        std::thread::spawn(move || {
+                            let mut out = Vec::with_capacity(uncached_dirs.len());
+                            for (idx, fp) in uncached_dirs {
+                                if token_sz.is_cancelled() {
+                                    break;
+                                }
+                                let sz = crate::storage::folder_size::compute_and_store(
+                                    fp.as_path(),
+                                );
+                                out.push((idx, fp, sz));
+                            }
+                            let _ = tx.send(out);
+                        });
                         fg.spawn(async move {
-                            let computed = bg
-                                .spawn(async move {
-                                    let mut out = Vec::with_capacity(uncached_dirs.len());
-                                    for (idx, fp) in uncached_dirs {
-                                        if token_sz.is_cancelled() {
-                                            break;
-                                        }
-                                        let sz = crate::storage::folder_size::compute_and_store(
-                                            fp.as_path(),
-                                        );
-                                        out.push((idx, fp, sz));
-                                    }
-                                    out
-                                })
-                                .await;
+                            let Ok(computed) = rx.await else {
+                                return;
+                            };
                             if token_sz_outer.is_cancelled() || computed.is_empty() {
                                 return;
                             }
@@ -1209,16 +1247,20 @@ impl AppWindow {
             .detach();
     }
 
-    /// Synchronize `icon_paths` for both Primary and Secondary panes from the shared LRU cache.
+    /// Synchronize `icon_paths` for both Primary and Secondary panes from the shared LRU cache
+    /// using the parent-directory index in O(dir items).
     pub fn sync_pane_icon_paths(&mut self) {
         if let Ok(cache) = self.state.icon_cache.lock() {
-            let mut map = crate::app_state::icon_paths_for_dir(
+            let dir_index = self.state.icon_dir_index.lock();
+            let mut map = crate::app_state::icon_paths_for_dir_indexed(
                 &cache,
+                &dir_index,
                 self.state.main_view.primary_path.as_path(),
             );
             if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
-                let sec_map = crate::app_state::icon_paths_for_dir(
+                let sec_map = crate::app_state::icon_paths_for_dir_indexed(
                     &cache,
+                    &dir_index,
                     self.state.secondary_view.primary_path.as_path(),
                 );
                 self.state.secondary_view.icon_paths = sec_map.clone();

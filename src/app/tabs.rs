@@ -99,6 +99,48 @@ impl AppWindow {
         self.close_tab(index, cx);
     }
 
+    /// Save the outgoing tab's scroll offset and pin its directory snapshot(s) in memory
+    /// so switching back to this tab later is instant (< 1ms) even after heavy browsing elsewhere.
+    pub(crate) fn save_outgoing_tab_state(&mut self, cx: &mut Context<Self>) {
+        let scroll_offset = self.state.main_view.bouncy_scroll.offset;
+        self.state.navigation.update(cx, |nav, _cx| {
+            nav.tabs.active_tab_mut().scroll_offset_px = scroll_offset;
+        });
+
+        let primary_path = self.state.main_view.primary_path.clone();
+        if matches!(
+            self.state.main_view.target,
+            crate::ui::views::types::ViewTarget::Directory(_)
+        ) && !self.state.main_view.items.is_empty()
+            && self.state.main_view.items.len() <= crate::app_state::MAX_OPEN_TAB_SNAPSHOT_ITEMS
+        {
+            let snap = crate::app_state::CachedDirSnapshot {
+                items: self.state.main_view.items.clone(),
+                folder_background: self.state.main_view.folder_background.clone(),
+                git_branch: self.state.status_bar.git_branch.clone(),
+            };
+            self.state.put_dir_snapshot(&primary_path, snap, true);
+        }
+
+        if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+            let sec_path = self.state.secondary_view.primary_path.clone();
+            if matches!(
+                self.state.secondary_view.target,
+                crate::ui::views::types::ViewTarget::Directory(_)
+            ) && !self.state.secondary_view.items.is_empty()
+                && self.state.secondary_view.items.len()
+                    <= crate::app_state::MAX_OPEN_TAB_SNAPSHOT_ITEMS
+            {
+                let snap = crate::app_state::CachedDirSnapshot {
+                    items: self.state.secondary_view.items.clone(),
+                    folder_background: self.state.secondary_view.folder_background.clone(),
+                    git_branch: None,
+                };
+                self.state.put_dir_snapshot(&sec_path, snap, true);
+            }
+        }
+    }
+
     pub fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         let tab_count = self.state.navigation.read(cx).tabs.tabs.len();
         if tab_count <= 1 {
@@ -109,9 +151,19 @@ impl AppWindow {
             }
             return;
         }
-        self.state.navigation.update(cx, |nav, _cx| {
+        self.save_outgoing_tab_state(cx);
+        let open_paths: Vec<FilesPath> = self.state.navigation.update(cx, |nav, _cx| {
             nav.tabs.close_tab(index);
+            let mut paths = Vec::with_capacity(nav.tabs.tabs.len() * 2);
+            for t in &nav.tabs.tabs {
+                paths.push(t.path.clone());
+                if let Some(ref sp) = t.secondary_pane_path {
+                    paths.push(sp.clone());
+                }
+            }
+            paths
         });
+        self.state.prune_open_tab_snapshots(&open_paths);
         self.clear_tab_hover(cx);
         self.save_session(cx);
         self.clamp_scroll_offset(cx);
@@ -147,6 +199,7 @@ impl AppWindow {
         if already_active {
             return;
         }
+        self.save_outgoing_tab_state(cx);
         let is_settings_tab = self.state.navigation.update(cx, |nav, _cx| {
             nav.tabs.switch_tab(index);
             matches!(
@@ -179,7 +232,7 @@ impl AppWindow {
 
     /// Synchronize the newly active tab's target, primary path, view mode, zoom, and secondary pane.
     pub(crate) fn sync_active_tab_to_views(&mut self, cx: &mut Context<Self>) {
-        let (new_path, tab_target, view_mode, zoom, sec_path) = {
+        let (new_path, tab_target, view_mode, zoom, sec_path, saved_scroll) = {
             let nav = self.state.navigation.read(cx);
             let tab = nav.tabs.active_tab();
             (
@@ -188,6 +241,7 @@ impl AppWindow {
                 tab.view_mode,
                 tab.zoom_level,
                 tab.secondary_pane_path.clone(),
+                tab.scroll_offset_px,
             )
         };
         let same_primary = new_path == self.state.main_view.primary_path
@@ -225,6 +279,19 @@ impl AppWindow {
                     crate::core::navigation_manager::PaneFocus::Primary,
                     cx,
                 );
+                if saved_scroll < -0.5 && !self.state.main_view.items.is_empty() {
+                    self.state
+                        .main_view
+                        .bouncy_scroll
+                        .set_immediate_offset(saved_scroll);
+                    self.state
+                        .main_view
+                        .uniform_list_scroll_handle
+                        .0
+                        .borrow()
+                        .base_handle
+                        .set_offset(gpui::point(gpui::px(0.0), gpui::px(saved_scroll)));
+                }
                 if self.state.main_view.pane_type
                     == crate::ui::views::main_view::PaneType::Dual
                     && let Some(sp) = sec_path {
@@ -246,6 +313,7 @@ impl AppWindow {
             .config
             .session
             .mru_tab_cycle;
+        self.save_outgoing_tab_state(cx);
         self.state.navigation.update(cx, |nav, _cx| {
             if use_mru {
                 nav.tabs.next_tab_mru();
@@ -266,6 +334,7 @@ impl AppWindow {
             .config
             .session
             .mru_tab_cycle;
+        self.save_outgoing_tab_state(cx);
         self.state.navigation.update(cx, |nav, _cx| {
             if use_mru {
                 nav.tabs.previous_tab_mru();

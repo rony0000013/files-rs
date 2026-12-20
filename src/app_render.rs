@@ -91,29 +91,44 @@ impl Render for AppWindow {
             let nav_read = self.state.navigation.read(cx);
             let tc = nav_read.tabs.tabs.len();
             let pc = nav_read.tabs.tabs.iter().filter(|t| t.pinned).count();
-            let active_title = nav_read
-                .tabs
-                .tabs
-                .get(nav_read.tabs.active_tab_index)
-                .map(crate::ui::components::tab_bar::tab_display_label)
-                .unwrap_or_else(|| "Files".to_string());
-            crate::ui::components::tab_interactions::WindowTabRegistry::upsert(
-                crate::ui::components::tab_interactions::RegisteredWindowInfo {
-                    window_id: self.state.window_id,
-                    weak_view: cx.weak_entity(),
-                    hwnd: self.state.window_hwnd,
-                    screen_x: f32::from(win_bounds.origin.x),
-                    screen_y: f32::from(win_bounds.origin.y),
-                    width: f32::from(live_size.width),
-                    height: f32::from(live_size.height),
-                    scale_factor: self.state.last_scale_factor,
-                    tab_count: tc,
-                    pinned_count: pc,
-                    scroll_offset: self.state.tab_drag.scroll_offset,
-                    active_tab_title: active_title,
-                    last_updated: std::time::Instant::now(),
-                },
+            let active_idx = nav_read.tabs.active_tab_index;
+            let sig = (
+                f32::from(win_bounds.origin.x).round() as i32,
+                f32::from(win_bounds.origin.y).round() as i32,
+                f32::from(live_size.width).round() as i32,
+                f32::from(live_size.height).round() as i32,
+                (self.state.last_scale_factor * 100.0).round() as i32,
+                tc,
+                pc,
+                active_idx,
+                (self.state.tab_drag.scroll_offset * 10.0).round() as i32,
             );
+            if self.last_registry_sig != Some(sig) || self.state.tab_drag.is_dragging {
+                let active_title = nav_read
+                    .tabs
+                    .tabs
+                    .get(active_idx)
+                    .map(crate::ui::components::tab_bar::tab_display_label)
+                    .unwrap_or_else(|| "Files".to_string());
+                self.last_registry_sig = Some(sig);
+                crate::ui::components::tab_interactions::WindowTabRegistry::upsert(
+                    crate::ui::components::tab_interactions::RegisteredWindowInfo {
+                        window_id: self.state.window_id,
+                        weak_view: cx.weak_entity(),
+                        hwnd: self.state.window_hwnd,
+                        screen_x: f32::from(win_bounds.origin.x),
+                        screen_y: f32::from(win_bounds.origin.y),
+                        width: f32::from(live_size.width),
+                        height: f32::from(live_size.height),
+                        scale_factor: self.state.last_scale_factor,
+                        tab_count: tc,
+                        pinned_count: pc,
+                        scroll_offset: self.state.tab_drag.scroll_offset,
+                        active_tab_title: active_title,
+                        last_updated: std::time::Instant::now(),
+                    },
+                );
+            }
         }
         {
             let ch = crate::ui::components::sidebar::compute_sidebar_content_height(&self.state.sidebar);
@@ -335,6 +350,26 @@ impl Render for AppWindow {
                                     view.update(cx, |this, cx| {
                                         this.handle_key_event(event, window, cx);
                                     });
+                                }
+                            })
+                            .on_pinch({
+                                let view = cx.entity().clone();
+                                move |event: &gpui::PinchEvent, _window: &mut Window, cx: &mut App| {
+                                    view.update(cx, |this, cx| {
+                                        this.handle_pinch_gesture(event, cx);
+                                    });
+                                }
+                            })
+                            .on_back_gesture({
+                                let view = cx.entity().clone();
+                                move |event: &gpui::BackGestureEvent,
+                                      _window: &mut Window,
+                                      cx: &mut App| {
+                                    if event.phase == gpui::BackGesturePhase::Committed {
+                                        view.update(cx, |this, cx| {
+                                            this.navigate_back(cx);
+                                        });
+                                    }
                                 }
                             })
                             .border(px(0.0))
