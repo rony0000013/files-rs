@@ -1632,6 +1632,15 @@ impl Render for AppWindow {
             base = base.child(peek_modal);
         }
 
+        if let Some(ref dial) = state.radial_dial {
+            base = base.child(crate::ui::components::radial_dial::render_radial_dial(
+                dial,
+                f32::from(live_size.width),
+                f32::from(live_size.height),
+                cx.entity(),
+            ));
+        }
+
         if state.show_shortcut_overlay {
             base = base.child(self.build_shortcut_overlay(cx));
         }

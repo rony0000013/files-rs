@@ -398,6 +398,45 @@ impl crate::ui::components::dialogs::DialogsView {
                 items_acc_h += 32.0;
             }
 
+            // Tools & Convert › (Filee-style local offline converter & tools)
+            if crate::core::file_tools::context_submenu_enabled()
+                && !crate::core::file_tools::compatible_actions_for_paths(&selected_paths).is_empty()
+            {
+                let row_y = items_acc_h;
+                submenu_offsets.insert(SubmenuKind::FileTools, row_y);
+                let v_fire = v_sub.clone();
+                items.push(Self::submenu_row(
+                    "\u{E90F}",
+                    "Tools & Convert",
+                    SubmenuKind::FileTools,
+                    v_sub.clone(),
+                    move |_, _, cx| {
+                        v_fire.update(cx, |this, cx| {
+                            this.set_open_submenu(Some(SubmenuKind::FileTools), cx);
+                        });
+                    },
+                ).into_any_element());
+                items_acc_h += 32.0;
+            }
+
+            // Analyze Disk Usage (WizTree-style 2D squarified treemap) for folders
+            if is_dir && let Some(ref p) = selected_path {
+                let target_dir = p.as_path().to_path_buf();
+                let v_du = v_sub.clone();
+                items.push(Self::context_menu_item(
+                    "\u{E9D2}",
+                    "Analyze Disk Usage",
+                    move |_, _, cx| {
+                        let d = target_dir.clone();
+                        v_du.update(cx, |this, cx| {
+                            this.state.active_dialog = None;
+                            this.open_disk_usage_analyzer(d, cx);
+                        });
+                    },
+                ).into_any_element());
+                items_acc_h += 32.0;
+            }
+
             // Compress › (ZIP creation + conditional Extract Here)
             {
                 let row_y = items_acc_h;
@@ -876,6 +915,19 @@ impl crate::ui::components::dialogs::DialogsView {
                                 selected_path.clone(),
                                 sel_paths.clone(),
                                 cur_dir.clone(),
+                                view.clone(),
+                                flip,
+                                menu_top,
+                                menu_left,
+                                row_card_y,
+                                win_w,
+                                win_h,
+                                mica_geo.as_ref(),
+                            ))
+                        }
+                        SubmenuKind::FileTools => {
+                            Some(Self::file_tools_submenu(
+                                selected_paths.clone(),
                                 view.clone(),
                                 flip,
                                 menu_top,
@@ -3284,6 +3336,55 @@ impl crate::ui::components::dialogs::DialogsView {
             rows,
             SubmenuKind::Compress,
             view.clone(),
+            flip,
+            menu_top,
+            menu_left,
+            row_card_y,
+            win_w,
+            win_h,
+            mica_geo,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn file_tools_submenu(
+        sel_paths: Vec<std::path::PathBuf>,
+        view: Entity<crate::app::AppWindow>,
+        flip: bool,
+        menu_top: f32,
+        menu_left: f32,
+        row_card_y: f32,
+        win_w: f32,
+        win_h: f32,
+        mica_geo: Option<&crate::wallpaper_mica::MicaGeo>,
+    ) -> gpui::Stateful<Div> {
+        let entries = crate::core::file_tools::compatible_actions_for_paths(&sel_paths);
+        let mut rows: Vec<AnyElement> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let v = view.clone();
+            let paths = sel_paths.clone();
+            let action = entry.action;
+            let needs_dialog = entry.needs_dialog;
+            rows.push(
+                Self::context_menu_item(entry.icon, &entry.label, move |_, _, cx| {
+                    let p = paths.clone();
+                    let a = action.clone();
+                    v.update(cx, |this, cx| {
+                        this.state.active_dialog = None;
+                        if needs_dialog {
+                            this.open_file_tools_dialog(p, a, cx);
+                        } else {
+                            this.run_file_tool_action(p, a, cx);
+                        }
+                    });
+                })
+                .into_any_element(),
+            );
+        }
+        Self::submenu_panel(
+            rows,
+            SubmenuKind::FileTools,
+            view,
             flip,
             menu_top,
             menu_left,

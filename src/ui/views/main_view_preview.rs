@@ -711,11 +711,38 @@ impl MainView {
         } else {
             None
         };
+        let route = crate::storage::preview_adapters::resolve_preview_route(item.path.as_path());
+        let adapter_badge = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .px(px(2.0))
+            .child(
+                div()
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(0xFFFFFF0Cu32))
+                    .border(px(1.0))
+                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                    .text_size(px(10.0))
+                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                    .child(format!("{} · {}", route.adapter_name, route.tier.label())),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                    .child(route.detail),
+            );
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
             .w_full()
+            .child(adapter_badge)
             .child(main_preview)
             .children(progressive_footer)
             .children(if is_pdf || is_peek {
@@ -4278,6 +4305,125 @@ impl MainView {
         let total_size = state.details_cache.folder_total_size;
         let folder_path = folder_item.path.clone();
         let v_open_folder = view.clone();
+        let v_analyze = view.clone();
+        let folder_path_analyze = folder_path.clone();
+
+        let size_breakdown_card: Option<AnyElement> = if !state.folder_usage_top.is_empty() {
+            let max_sz = state
+                .folder_usage_top
+                .first()
+                .map(|n| n.size)
+                .unwrap_or(1)
+                .max(1);
+            let mut rows = div().flex().flex_col().gap(px(5.0)).w_full();
+            for n in state.folder_usage_top.iter().take(6) {
+                let pct = (n.size as f32 / max_sz as f32).clamp(0.03, 1.0);
+                let bar_col = if n.is_dir { 0xFCCB45CCu32 } else { 0x60CDFFCCu32 };
+                rows = rows.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.0))
+                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(n.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(10.5))
+                                        .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                                        .child(format!(
+                                            "{} ({:.0}%)",
+                                            format_size(n.size),
+                                            n.share * 100.0
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded(px(2.0))
+                                .bg(rgba(0xFFFFFF12u32))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(pct))
+                                        .rounded(px(2.0))
+                                        .bg(rgba(bar_col)),
+                                ),
+                        ),
+                );
+            }
+            let v_du_btn = view.clone();
+            let p_du_btn = folder_path.clone();
+            Some(
+                div()
+                    .w_full()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(0xFFFFFF07u32))
+                    .border(px(1.0))
+                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .child("Size Breakdown"),
+                            )
+                            .child(
+                                div()
+                                    .id("folder-preview-analyze-du")
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgba(0x60CDFF1Fu32))
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(0x60CDFF))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let p = p_du_btn.as_path().to_path_buf();
+                                        v_du_btn.update(cx, |this, cx| {
+                                            this.open_disk_usage_analyzer(p, cx);
+                                        });
+                                    })
+                                    .child("Treemap"),
+                            ),
+                    )
+                    .child(rows)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
         let mut list_rows = div().flex().flex_col().w_full();
         if items.is_empty() {
@@ -4434,25 +4580,56 @@ impl MainView {
                     )
                     .child(
                         div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(rgba(UiConstants::ACCENT_RGBA))
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight(600.0))
-                            .text_color(rgb(0xFFFFFF))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                cx.stop_propagation();
-                                let p = folder_path.clone();
-                                v_open_folder.update(cx, |this, cx| {
-                                    this.close_peek_modal(cx);
-                                    this.navigate(p, cx);
-                                });
-                            })
-                            .child("Open"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("folder-preview-treemap-top")
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0xFFFFFF12u32))
+                                    .border(px(1.0))
+                                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let p = folder_path_analyze.as_path().to_path_buf();
+                                        v_analyze.update(cx, |this, cx| {
+                                            this.close_peek_modal(cx);
+                                            this.open_disk_usage_analyzer(p, cx);
+                                        });
+                                    })
+                                    .child("Analyze"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(UiConstants::ACCENT_RGBA))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let p = folder_path.clone();
+                                        v_open_folder.update(cx, |this, cx| {
+                                            this.close_peek_modal(cx);
+                                            this.navigate(p, cx);
+                                        });
+                                    })
+                                    .child("Open"),
+                            ),
                     ),
             )
+            // dust-style Size Breakdown Card
+            .children(size_breakdown_card)
             // Folder Contents Table Card
             .child(
                 div()

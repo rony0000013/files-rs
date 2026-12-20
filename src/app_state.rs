@@ -304,6 +304,8 @@ pub struct AppState {
     pub cached_tag_counts: Arc<Mutex<(bool, Option<std::time::Instant>, HashMap<String, i64>)>>,
     pub clipboard: ClipboardState,
     pub active_dialog: Option<DialogType>,
+    /// Filee-style cursor-centered Radial "Donut" Dial overlay state.
+    pub radial_dial: Option<crate::ui::components::radial_dial::RadialDialState>,
     pub active_settings_tab: SettingsTab,
     pub settings_ui: crate::ui::components::dialogs::SettingsUiState,
     pub is_fullscreen: bool,
@@ -432,6 +434,7 @@ impl AppState {
             cached_tag_counts: Arc::new(Mutex::new((false, None, HashMap::new()))),
             clipboard: ClipboardState::default(),
             active_dialog: None,
+            radial_dial: None,
             active_settings_tab: SettingsTab::General,
             settings_ui: crate::ui::components::dialogs::SettingsUiState::default(),
             is_fullscreen: false,

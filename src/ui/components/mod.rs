@@ -14,6 +14,7 @@ pub mod file_picker;
 pub mod icon_renderer;
 pub mod navigation_bar;
 pub mod quick_jump_dialog;
+pub mod radial_dial;
 pub mod relative_date_formatter;
 pub mod rich_preview;
 pub mod sidebar;

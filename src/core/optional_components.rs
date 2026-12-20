@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionalComponent {
     Ffmpeg,
+    Pdfium,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +44,7 @@ impl ComponentStatus {
 pub fn managed_tools_dir(component: OptionalComponent) -> PathBuf {
     let sub = match component {
         OptionalComponent::Ffmpeg => "ffmpeg",
+        OptionalComponent::Pdfium => "pdfium",
     };
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -196,6 +198,148 @@ pub fn uninstall_ffmpeg() -> Result<()> {
     Ok(())
 }
 
+#[inline]
+fn pdfium_lib_name() -> &'static str {
+    if cfg!(windows) {
+        "pdfium.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else {
+        "libpdfium.so"
+    }
+}
+
+/// Resolve the optional PDFium dynamic library (managed tools dir first, then executable dir).
+pub fn resolve_pdfium_library() -> Option<PathBuf> {
+    let lib_name = pdfium_lib_name();
+    let managed = managed_tools_dir(OptionalComponent::Pdfium).join(lib_name);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let beside = dir.join(lib_name);
+        if beside.is_file() {
+            return Some(beside);
+        }
+    }
+    None
+}
+
+/// Detect current PDFium installation status without blocking.
+pub fn detect_pdfium_status() -> ComponentStatus {
+    let lib_name = pdfium_lib_name();
+    let managed = managed_tools_dir(OptionalComponent::Pdfium).join(lib_name);
+    if managed.is_file() {
+        return ComponentStatus::InstalledManaged(managed);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let beside = dir.join(lib_name);
+        if beside.is_file() {
+            return ComponentStatus::InstalledSystem(beside);
+        }
+    }
+    ComponentStatus::NotInstalled
+}
+
+/// Minimal pure-Rust POSIX ustar `.tgz` extractor targeting a single filename (e.g. `pdfium.dll`).
+pub fn extract_file_from_tgz(tgz_path: &Path, target_basename: &str, out_path: &Path) -> Result<PathBuf> {
+    use std::io::Read;
+    let file = std::fs::File::open(tgz_path).context("Failed to open downloaded .tgz archive")?;
+    let mut gz = flate2::read::GzDecoder::new(file);
+    let mut header = [0u8; 512];
+
+    while gz.read_exact(&mut header).is_ok() {
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
+        let name = String::from_utf8_lossy(&header[..name_end]);
+        let size_end = header[124..136].iter().position(|&b| b == 0 || b == b' ').unwrap_or(12);
+        let size_str = std::str::from_utf8(&header[124..124 + size_end]).unwrap_or("0").trim();
+        let file_size = u64::from_str_radix(size_str, 8).unwrap_or(0);
+        let padded_size = file_size.div_ceil(512) * 512;
+
+        let base = Path::new(name.as_ref())
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if base.eq_ignore_ascii_case(target_basename) && file_size > 0 {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = std::fs::File::create(out_path)?;
+            let mut limited = (&mut gz).take(file_size);
+            std::io::copy(&mut limited, &mut out)?;
+            return Ok(out_path.to_path_buf());
+        } else if padded_size > 0 {
+            let mut skip = (&mut gz).take(padded_size);
+            let _ = std::io::copy(&mut skip, &mut std::io::sink());
+        }
+    }
+
+    anyhow::bail!("Archive did not contain {target_basename}")
+}
+
+/// Download and install PDFium into `managed_tools_dir(OptionalComponent::Pdfium)` (blocking).
+pub fn install_pdfium_blocking(on_progress: impl Fn(f32, &str)) -> Result<PathBuf> {
+    let dest_dir = managed_tools_dir(OptionalComponent::Pdfium);
+    let tmp_dir = dest_dir.join("_tmp");
+    std::fs::create_dir_all(&tmp_dir).context("Failed to create temp download directory")?;
+
+    let result = (|| -> Result<PathBuf> {
+        #[cfg(windows)]
+        {
+            let url = "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz";
+            let tgz_path = tmp_dir.join("pdfium.tgz");
+            on_progress(0.15, "Downloading PDFium binary…");
+            let status = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{url}' -OutFile '{}'",
+                        tgz_path.to_string_lossy().replace('\'', "''")
+                    ),
+                ])
+                .status()
+                .context("Failed to launch PowerShell download")?;
+            if !status.success() || !tgz_path.is_file() {
+                anyhow::bail!("PDFium download failed");
+            }
+            on_progress(0.75, "Extracting pdfium.dll…");
+            let out_path = dest_dir.join(pdfium_lib_name());
+            let bin = extract_file_from_tgz(&tgz_path, pdfium_lib_name(), &out_path)?;
+            on_progress(1.0, "PDFium installed");
+            Ok(bin)
+        }
+        #[cfg(not(windows))]
+        {
+            on_progress(0.1, "Checking platform support…");
+            anyhow::bail!(
+                "On macOS/Linux, place {} inside `{}` (or use the built-in pure-Rust pdf-render engine).",
+                pdfium_lib_name(),
+                dest_dir.display()
+            );
+        }
+    })();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    result
+}
+
+/// Remove the managed PDFium installation directory.
+pub fn uninstall_pdfium() -> Result<()> {
+    let dir = managed_tools_dir(OptionalComponent::Pdfium);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).context("Failed to remove managed PDFium directory")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,5 +364,18 @@ mod tests {
         let mgr = ComponentStatus::InstalledManaged(PathBuf::from("ffmpeg"));
         assert!(mgr.is_installed());
         assert!(mgr.is_managed());
+    }
+
+    #[test]
+    fn test_managed_tools_dir_contains_pdfium_segment() {
+        let dir = managed_tools_dir(OptionalComponent::Pdfium);
+        assert!(dir.ends_with("pdfium"));
+        assert!(dir.to_string_lossy().contains("files-rs"));
+    }
+
+    #[test]
+    fn test_detect_pdfium_status_returns_valid_variant() {
+        let status = detect_pdfium_status();
+        assert!(!status.badge_label().is_empty());
     }
 }

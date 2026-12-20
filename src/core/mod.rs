@@ -9,6 +9,7 @@ pub mod dialog_replacement_service;
 pub mod disk_usage;
 pub mod duplicates;
 pub mod file_actions;
+pub mod file_tools;
 pub use files_core::file_diff;
 pub mod file_lock_service;
 pub use files_core::flatten;

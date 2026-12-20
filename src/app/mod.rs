@@ -134,6 +134,9 @@ impl AppWindow {
         }
         let restored = {
             let config = window_view.state.settings.read(cx);
+            crate::core::file_tools::set_trigger_mode(
+                &config.config.experimental.file_tools_trigger_mode,
+            );
             let session = &config.config.session;
             if is_primary_launch_window && !session.open_tabs.is_empty() {
                 let new_tabs: Vec<crate::core::navigation_manager::TabState> = session

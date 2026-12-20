@@ -1701,12 +1701,23 @@ impl AppWindow {
                 .unwrap_or_else(|| {
                     crate::storage::folder_size::compute_and_store(path_clone.as_path())
                 });
-            (items, subfolders, files, recursive_total.max(total_size))
+            let usage_top: Vec<crate::core::disk_usage::TreemapNode> =
+                crate::core::disk_usage::collect_directory_usage(path_clone.as_path())
+                    .into_iter()
+                    .take(6)
+                    .collect();
+            (
+                items,
+                subfolders,
+                files,
+                recursive_total.max(total_size),
+                usage_top,
+            )
         });
 
         cx.foreground_executor()
             .spawn(async move {
-                let (items, subfolders, files, total_size) = bg.await;
+                let (items, subfolders, files, total_size, usage_top) = bg.await;
                 this_weak
                     .update(&mut async_cx, |this, cx| {
                         if this.state.main_view.preview_request_id != req_id {
@@ -1715,6 +1726,7 @@ impl AppWindow {
                         this.state.main_view.details_cache.folder_subfolders = subfolders;
                         this.state.main_view.details_cache.folder_files = files;
                         this.state.main_view.details_cache.folder_total_size = total_size;
+                        this.state.main_view.folder_usage_top = usage_top;
                         this.state.main_view.preview_content = PreviewContent::Folder(items);
                         this.state.main_view.preview_text = Some(format!(
                             "{} folders, {} files",

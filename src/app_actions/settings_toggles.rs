@@ -857,6 +857,91 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Download and install PDFium into the managed tools directory with Status Center progress.
+    pub fn install_optional_pdfium(&mut self, cx: &mut Context<Self>) {
+        let progress_engine = self.state.progress_engine.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                use crate::core::progress::OpKind;
+                let job_id = progress_engine
+                    .start_job("Installing PDFium (optional component)".to_string(), OpKind::Copy)
+                    .await;
+                let engine_cb = progress_engine.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
+                    let rt = crate::core::transfer::io_handle();
+                    let res = crate::core::optional_components::install_pdfium_blocking(
+                        |pct, msg| {
+                            let done = (pct.clamp(0.0, 1.0) * 100.0) as u64;
+                            rt.block_on(engine_cb.report_with_items(
+                                job_id, done, 100, done, 100, msg,
+                            ));
+                        },
+                    );
+                    let _ = tx.send(res);
+                });
+                let result = rx.await;
+                match result {
+                    Ok(Ok(_path)) => {
+                        progress_engine.complete_job(job_id).await;
+                        let _ = weak.update(&mut async_cx, |this, cx| {
+                            this.state.status_center.push_notification(
+                                "PDFium Installed".to_string(),
+                                "High-fidelity PDFium engine is now ready.".to_string(),
+                                crate::ui::components::status_center::ToastSeverity::Success,
+                                None,
+                            );
+                            cx.notify();
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        let msg = e.to_string();
+                        progress_engine.fail_job(job_id, msg.clone()).await;
+                        let _ = weak.update(&mut async_cx, |this, cx| {
+                            this.state.status_center.push_notification(
+                                "PDFium Install Failed".to_string(),
+                                msg,
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                None,
+                            );
+                            cx.notify();
+                        });
+                    }
+                    Err(_) => {
+                        progress_engine
+                            .fail_job(job_id, "Installer worker exited unexpectedly".to_string())
+                            .await;
+                    }
+                }
+            })
+            .detach();
+    }
+
+    /// Remove the managed PDFium installation.
+    pub fn uninstall_optional_pdfium(&mut self, cx: &mut Context<Self>) {
+        match crate::core::optional_components::uninstall_pdfium() {
+            Ok(()) => {
+                self.state.status_center.push_notification(
+                    "PDFium Removed".to_string(),
+                    "Reverted to built-in pure-Rust pdf-render engine.".to_string(),
+                    crate::ui::components::status_center::ToastSeverity::Info,
+                    None,
+                );
+            }
+            Err(e) => {
+                self.state.status_center.push_notification(
+                    "Uninstall Failed".to_string(),
+                    e.to_string(),
+                    crate::ui::components::status_center::ToastSeverity::Warning,
+                    None,
+                );
+            }
+        }
+        cx.notify();
+    }
+
     /// Clear the persistent & in-memory folder size cache.
     pub fn clear_folder_size_cache(&mut self, cx: &mut Context<Self>) {
         crate::storage::folder_size::clear_cache();
@@ -908,6 +993,10 @@ impl AppWindow {
                 "render_backend" => {
                     s.config.experimental.render_backend = value.clone();
                     new_render_backend = Some(value);
+                }
+                "file_tools_trigger_mode" => {
+                    crate::core::file_tools::set_trigger_mode(&value);
+                    s.config.experimental.file_tools_trigger_mode = value;
                 }
                 "sort_priority" => {
                     s.config.view.folder_on_top = value == "folders_first";

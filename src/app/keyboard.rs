@@ -14,7 +14,35 @@ impl AppWindow {
 
         use crate::ui::components::dialogs::DialogType;
 
-        // Escape closes any open floating text-field context menu first
+        // Escape closes any open floating text-field context menu or radial dial first
+        if self.state.radial_dial.is_some()
+            && keystroke.key.as_str().eq_ignore_ascii_case("escape")
+        {
+            self.state.radial_dial = None;
+            cx.notify();
+            return;
+        }
+        // Ctrl+Shift+T opens Filee-style Radial "Donut" Dial for selected files
+        if keystroke.modifiers.control
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && keystroke.key.as_str().eq_ignore_ascii_case("t")
+            && crate::core::file_tools::radial_dial_enabled()
+        {
+            let pv = self.state.active_view();
+            let paths: Vec<std::path::PathBuf> = pv
+                .selected_indices
+                .iter()
+                .filter_map(|&i| pv.items.get(i))
+                .map(|it| it.path.as_path().to_path_buf())
+                .collect();
+            let center = gpui::point(
+                px(f32::from(self.state.last_window_size.width) * 0.5),
+                px(f32::from(self.state.last_window_size.height) * 0.5),
+            );
+            self.open_radial_dial(center, paths, cx);
+            return;
+        }
         if self.state.text_context_menu.is_some()
             && keystroke.key.as_str().eq_ignore_ascii_case("escape")
         {
@@ -860,11 +888,62 @@ impl AppWindow {
 
         if matches!(
             self.state.active_dialog,
-            Some(DialogType::RenameConflict { .. })
+            Some(DialogType::RenameConflict { .. } | DialogType::DiskUsage { .. })
         ) {
             let key = keystroke.key.as_str();
             if key.eq_ignore_ascii_case("escape") {
                 self.close_dialog(cx);
+            }
+            return;
+        }
+
+        if matches!(self.state.active_dialog, Some(DialogType::FileTools { .. })) {
+            let opts = crate::ui::components::text_input::TextInputKeyOptions {
+                allow_copy: true,
+                ..Default::default()
+            };
+            let outcome = match self.state.active_dialog {
+                Some(DialogType::FileTools { ref mut state }) => {
+                    let o = state.text_param.handle_keystroke(keystroke, cx, &opts);
+                    if matches!(
+                        o,
+                        crate::ui::components::text_input::TextInputKeyOutcome::Changed
+                    ) && matches!(
+                        state.action,
+                        crate::core::file_tools::FileToolAction::ResizeImage { .. }
+                    ) {
+                        state.resize_percent = None;
+                    }
+                    o
+                }
+                _ => crate::ui::components::text_input::TextInputKeyOutcome::Ignored,
+            };
+            match outcome {
+                crate::ui::components::text_input::TextInputKeyOutcome::Cancelled => {
+                    self.close_dialog(cx);
+                }
+                crate::ui::components::text_input::TextInputKeyOutcome::Submitted => {
+                    let run_info = match self.state.active_dialog.take() {
+                        Some(DialogType::FileTools { state }) => {
+                            Some((state.paths.clone(), state.resolved_action()))
+                        }
+                        other => {
+                            self.state.active_dialog = other;
+                            None
+                        }
+                    };
+                    if let Some((paths, action)) = run_info {
+                        self.run_file_tool_action(paths, action, cx);
+                    }
+                    cx.notify();
+                }
+                crate::ui::components::text_input::TextInputKeyOutcome::Changed
+                | crate::ui::components::text_input::TextInputKeyOutcome::AutocompleteAccepted
+                | crate::ui::components::text_input::TextInputKeyOutcome::AutocompleteCycle { .. }
+                | crate::ui::components::text_input::TextInputKeyOutcome::Handled => {
+                    cx.notify();
+                }
+                _ => {}
             }
             return;
         }

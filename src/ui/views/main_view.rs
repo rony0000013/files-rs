@@ -52,6 +52,7 @@ impl MainViewState {
             preview_byte_limit: crate::storage::preview_service::INITIAL_PREVIEW_READ_BYTES,
             preview_total_bytes: 0,
             preview_truncated: false,
+            folder_usage_top: Vec::new(),
             column_widths: ColumnWidths::default(),
             column_visibility: ColumnVisibility::default(),
             group_by: GroupColumn::None,

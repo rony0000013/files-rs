@@ -6,7 +6,9 @@ use gpui::*;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub mod disk_usage_dialog;
 mod file_dialogs;
+pub mod file_tools_dialog;
 mod status_center;
 mod utility_dialogs;
 
@@ -34,6 +36,7 @@ pub enum SubmenuKind {
     New,
     OpenWith,
     Compress,
+    FileTools,
     SendTo,
     FileTags,
     ShowMore,
@@ -61,6 +64,14 @@ pub enum DialogType {
     CommandPalette,
     BulkRename {
         item_indices: Vec<usize>,
+    },
+    /// WizTree-style 2D Squarified Treemap & Disk Usage Analyzer dialog.
+    DiskUsage {
+        state: Box<disk_usage_dialog::DiskUsageDialogState>,
+    },
+    /// Filee-style parameter popover for Resize / Target-Size / PDF / GIF / Archive tools.
+    FileTools {
+        state: Box<file_tools_dialog::FileToolsDialogState>,
     },
     ContextMenu {
         item_index: Option<usize>,
@@ -569,6 +580,13 @@ impl DialogsView {
             }
             DialogType::BulkRename { item_indices } => {
                 Self::build_bulk_rename_dialog(item_indices, view.clone()).into_any_element()
+            }
+            DialogType::DiskUsage { state } => {
+                Self::build_disk_usage_dialog(state, view.clone(), state.win_w, state.win_h)
+                    .into_any_element()
+            }
+            DialogType::FileTools { state } => {
+                Self::build_file_tools_dialog(state, view.clone()).into_any_element()
             }
             DialogType::ContextMenu {
                 item_index,

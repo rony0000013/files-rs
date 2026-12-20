@@ -878,6 +878,13 @@ pub struct ExperimentalConfig {
     /// Optional copy speed limit in MB/s (0 = unlimited)
     #[serde(default)]
     pub copy_speed_limit_mbps: u32,
+    /// Trigger mode for Filee-style local file tools: "both", "radial", or "context"
+    #[serde(default = "default_file_tools_trigger_mode")]
+    pub file_tools_trigger_mode: String,
+}
+
+fn default_file_tools_trigger_mode() -> String {
+    "both".to_string()
 }
 
 impl Default for ExperimentalConfig {
@@ -896,6 +903,7 @@ impl Default for ExperimentalConfig {
             render_backend: default_render_backend(),
             verify_copied_files: false,
             copy_speed_limit_mbps: 0,
+            file_tools_trigger_mode: default_file_tools_trigger_mode(),
         }
     }
 }

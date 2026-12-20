@@ -1027,6 +1027,9 @@ pub struct MainViewState {
     pub preview_total_bytes: u64,
     /// Whether the currently active text/code preview was truncated at `preview_byte_limit`.
     pub preview_truncated: bool,
+    /// Top immediate children sorted by size for the `dust`-style Folder Preview card.
+    #[serde(skip)]
+    pub folder_usage_top: Vec<crate::core::disk_usage::TreemapNode>,
     /// Column widths for Details view
     pub column_widths: ColumnWidths,
     /// Column visibility for Details view (Name is always visible)

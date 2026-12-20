@@ -1,0 +1,1301 @@
+//! Filee-style Local File Converter & "Online Tools" Engine.
+//!
+//! Offline, private, cross-platform batch tools for:
+//! - **Images:** Convert (`PNG`/`JPG`/`WebP`/`BMP`/`ICO`/`TIFF`), Resize, Target-Size KB compress,
+//!   Optimize PNG (lossless best compression), Sanitize Copy (strip EXIF/GPS/XMP), Rotate/Flip, Images → PDF.
+//! - **PDFs:** Merge (reorderable), Split / Extract page range, Rotate, PDF → PNG pages.
+//! - **Video / Audio (optional FFmpeg):** Convert format, Extract Audio, Video → GIF, Compress Video.
+//! - **Archives:** Repack / convert (`ZIP` ↔ `TAR.GZ` ↔ `TAR.ZST` ↔ `7Z`).
+
+use anyhow::{anyhow, Context, Result};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat};
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+/// Cached runtime trigger mode (0 = "both", 1 = "radial", 2 = "context") for lock-free render reads.
+static TRIGGER_MODE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_trigger_mode(mode: &str) {
+    let val = match mode {
+        "radial" => 1,
+        "context" => 2,
+        _ => 0,
+    };
+    TRIGGER_MODE.store(val, Ordering::Relaxed);
+}
+
+pub fn context_submenu_enabled() -> bool {
+    matches!(TRIGGER_MODE.load(Ordering::Relaxed), 0 | 2)
+}
+
+pub fn radial_dial_enabled() -> bool {
+    matches!(TRIGGER_MODE.load(Ordering::Relaxed), 0 | 1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageTargetFormat {
+    Png,
+    Jpg,
+    Webp,
+    Bmp,
+    Ico,
+    Tiff,
+}
+
+impl ImageTargetFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpg => "jpg",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+            Self::Ico => "ico",
+            Self::Tiff => "tiff",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpg => "JPG",
+            Self::Webp => "WebP",
+            Self::Bmp => "BMP",
+            Self::Ico => "ICO",
+            Self::Tiff => "TIFF",
+        }
+    }
+
+    fn to_image_format(self) -> ImageFormat {
+        match self {
+            Self::Png => ImageFormat::Png,
+            Self::Jpg => ImageFormat::Jpeg,
+            Self::Webp => ImageFormat::WebP,
+            Self::Bmp => ImageFormat::Bmp,
+            Self::Ico => ImageFormat::Ico,
+            Self::Tiff => ImageFormat::Tiff,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileToolAction {
+    // Images
+    ConvertImage { format: ImageTargetFormat },
+    ResizeImage {
+        width: Option<u32>,
+        height: Option<u32>,
+        percent: Option<u32>,
+    },
+    CompressImageTargetKb { target_kb: u32 },
+    OptimizePng,
+    SanitizeImageCopy,
+    RotateImage { degrees: u16 },
+    FlipImage { horizontal: bool },
+    ImagesToPdf,
+    // PDF
+    PdfMerge,
+    PdfSplit { range: String },
+    PdfRotate { degrees: u16 },
+    PdfToPng,
+    // Video / Audio (FFmpeg)
+    ConvertMedia { target_ext: String },
+    ExtractAudio { format: String },
+    VideoToGif { fps: u32, width: u32 },
+    CompressVideo { crf: u8 },
+    // Archives
+    RepackArchive { target_format: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolMenuEntry {
+    pub label: String,
+    pub short_label: String,
+    pub icon: &'static str,
+    pub action: FileToolAction,
+    pub needs_dialog: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileToolCategory {
+    Image,
+    Pdf,
+    Video,
+    Audio,
+    Archive,
+    Mixed,
+}
+
+pub fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "bmp"
+            | "gif"
+            | "ico"
+            | "tiff"
+            | "tif"
+            | "tga"
+            | "pnm"
+            | "pbm"
+            | "pgm"
+            | "ppm"
+    )
+}
+
+pub fn is_video_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "m4v" | "mpg" | "mpeg" | "flv" | "ogv"
+    )
+}
+
+pub fn is_audio_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "wma" | "aiff"
+    )
+}
+
+pub fn is_archive_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "zip" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "rar"
+    )
+}
+
+fn lower_ext(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+pub fn classify_paths(paths: &[PathBuf]) -> Option<FileToolCategory> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut has_img = false;
+    let mut has_pdf = false;
+    let mut has_vid = false;
+    let mut has_aud = false;
+    let mut has_arc = false;
+
+    for p in paths {
+        if p.is_dir() {
+            return None;
+        }
+        let ext = lower_ext(p);
+        if is_image_ext(&ext) {
+            has_img = true;
+        } else if ext == "pdf" {
+            has_pdf = true;
+        } else if is_video_ext(&ext) {
+            has_vid = true;
+        } else if is_audio_ext(&ext) {
+            has_aud = true;
+        } else if is_archive_ext(&ext) {
+            has_arc = true;
+        }
+    }
+
+    let kinds = [has_img, has_pdf, has_vid, has_aud, has_arc]
+        .iter()
+        .filter(|&&b| b)
+        .count();
+    if kinds == 0 {
+        return None;
+    }
+    if kinds > 1 {
+        return Some(FileToolCategory::Mixed);
+    }
+    if has_img {
+        Some(FileToolCategory::Image)
+    } else if has_pdf {
+        Some(FileToolCategory::Pdf)
+    } else if has_vid {
+        Some(FileToolCategory::Video)
+    } else if has_aud {
+        Some(FileToolCategory::Audio)
+    } else {
+        Some(FileToolCategory::Archive)
+    }
+}
+
+/// Return all context-aware local tools compatible with `paths`.
+pub fn compatible_actions_for_paths(paths: &[PathBuf]) -> Vec<ToolMenuEntry> {
+    let Some(cat) = classify_paths(paths) else {
+        return Vec::new();
+    };
+    let single_ext = if paths.len() == 1 {
+        lower_ext(&paths[0])
+    } else {
+        String::new()
+    };
+    let mut out = Vec::new();
+
+    match cat {
+        FileToolCategory::Image => {
+            for fmt in [
+                ImageTargetFormat::Png,
+                ImageTargetFormat::Jpg,
+                ImageTargetFormat::Webp,
+                ImageTargetFormat::Bmp,
+                ImageTargetFormat::Ico,
+                ImageTargetFormat::Tiff,
+            ] {
+                if paths.len() == 1
+                    && (single_ext == fmt.ext()
+                        || (single_ext == "jpeg" && fmt == ImageTargetFormat::Jpg))
+                {
+                    continue;
+                }
+                out.push(ToolMenuEntry {
+                    label: format!("Convert to {}", fmt.label()),
+                    short_label: format!("→ {}", fmt.label()),
+                    icon: "\u{E8AB}",
+                    action: FileToolAction::ConvertImage { format: fmt },
+                    needs_dialog: false,
+                });
+            }
+            out.push(ToolMenuEntry {
+                label: "Resize Image…".to_string(),
+                short_label: "Resize".to_string(),
+                icon: "\u{E7A8}",
+                action: FileToolAction::ResizeImage {
+                    width: None,
+                    height: None,
+                    percent: Some(50),
+                },
+                needs_dialog: true,
+            });
+            out.push(ToolMenuEntry {
+                label: "Compress to Target Size…".to_string(),
+                short_label: "Compress".to_string(),
+                icon: "\u{E74E}",
+                action: FileToolAction::CompressImageTargetKb { target_kb: 500 },
+                needs_dialog: true,
+            });
+            if paths.iter().any(|p| lower_ext(p) == "png") {
+                out.push(ToolMenuEntry {
+                    label: "Optimize PNG (Lossless)".to_string(),
+                    short_label: "Optimize".to_string(),
+                    icon: "\u{E945}",
+                    action: FileToolAction::OptimizePng,
+                    needs_dialog: false,
+                });
+            }
+            out.push(ToolMenuEntry {
+                label: "Sanitize Copy (Strip EXIF)".to_string(),
+                short_label: "Strip EXIF".to_string(),
+                icon: "\u{E72E}",
+                action: FileToolAction::SanitizeImageCopy,
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Rotate 90° Right".to_string(),
+                short_label: "Rotate 90°".to_string(),
+                icon: "\u{E7AD}",
+                action: FileToolAction::RotateImage { degrees: 90 },
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Flip Horizontal".to_string(),
+                short_label: "Flip H".to_string(),
+                icon: "\u{E8AB}",
+                action: FileToolAction::FlipImage { horizontal: true },
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Convert to PDF".to_string(),
+                short_label: "→ PDF".to_string(),
+                icon: "\u{EA90}",
+                action: FileToolAction::ImagesToPdf,
+                needs_dialog: false,
+            });
+        }
+        FileToolCategory::Pdf => {
+            if paths.len() >= 2 {
+                out.push(ToolMenuEntry {
+                    label: "Merge PDFs…".to_string(),
+                    short_label: "Merge".to_string(),
+                    icon: "\u{EA90}",
+                    action: FileToolAction::PdfMerge,
+                    needs_dialog: true,
+                });
+            }
+            out.push(ToolMenuEntry {
+                label: "Split / Extract Pages…".to_string(),
+                short_label: "Split".to_string(),
+                icon: "\u{E8C6}",
+                action: FileToolAction::PdfSplit {
+                    range: "1".to_string(),
+                },
+                needs_dialog: true,
+            });
+            out.push(ToolMenuEntry {
+                label: "Rotate Pages 90°".to_string(),
+                short_label: "Rotate 90°".to_string(),
+                icon: "\u{E7AD}",
+                action: FileToolAction::PdfRotate { degrees: 90 },
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Export Pages to PNG".to_string(),
+                short_label: "→ PNG".to_string(),
+                icon: "\u{EB9F}",
+                action: FileToolAction::PdfToPng,
+                needs_dialog: false,
+            });
+        }
+        FileToolCategory::Video => {
+            for ext in ["mp4", "mkv", "webm"] {
+                if paths.len() == 1 && single_ext == ext {
+                    continue;
+                }
+                out.push(ToolMenuEntry {
+                    label: format!("Convert to {}", ext.to_uppercase()),
+                    short_label: format!("→ {}", ext.to_uppercase()),
+                    icon: "\u{E714}",
+                    action: FileToolAction::ConvertMedia {
+                        target_ext: ext.to_string(),
+                    },
+                    needs_dialog: false,
+                });
+            }
+            out.push(ToolMenuEntry {
+                label: "Extract Audio (MP3)".to_string(),
+                short_label: "→ MP3".to_string(),
+                icon: "\u{E8D6}",
+                action: FileToolAction::ExtractAudio {
+                    format: "mp3".to_string(),
+                },
+                needs_dialog: false,
+            });
+            out.push(ToolMenuEntry {
+                label: "Convert to GIF…".to_string(),
+                short_label: "→ GIF".to_string(),
+                icon: "\u{F4A9}",
+                action: FileToolAction::VideoToGif { fps: 12, width: 480 },
+                needs_dialog: true,
+            });
+            out.push(ToolMenuEntry {
+                label: "Compress Video (H.264)".to_string(),
+                short_label: "Compress".to_string(),
+                icon: "\u{E74E}",
+                action: FileToolAction::CompressVideo { crf: 26 },
+                needs_dialog: false,
+            });
+        }
+        FileToolCategory::Audio => {
+            for ext in ["mp3", "flac", "wav", "m4a", "ogg"] {
+                if paths.len() == 1 && single_ext == ext {
+                    continue;
+                }
+                out.push(ToolMenuEntry {
+                    label: format!("Convert to {}", ext.to_uppercase()),
+                    short_label: format!("→ {}", ext.to_uppercase()),
+                    icon: "\u{E8D6}",
+                    action: FileToolAction::ConvertMedia {
+                        target_ext: ext.to_string(),
+                    },
+                    needs_dialog: false,
+                });
+            }
+        }
+        FileToolCategory::Archive => {
+            out.push(ToolMenuEntry {
+                label: "Repack Archive…".to_string(),
+                short_label: "Repack".to_string(),
+                icon: "\u{F012}",
+                action: FileToolAction::RepackArchive {
+                    target_format: "zip".to_string(),
+                },
+                needs_dialog: true,
+            });
+            for fmt in ["zip", "tar.gz", "tar.zst"] {
+                out.push(ToolMenuEntry {
+                    label: format!("Convert to {}", fmt.to_uppercase()),
+                    short_label: format!("→ {}", fmt.to_uppercase()),
+                    icon: "\u{F012}",
+                    action: FileToolAction::RepackArchive {
+                        target_format: fmt.to_string(),
+                    },
+                    needs_dialog: false,
+                });
+            }
+        }
+        FileToolCategory::Mixed => {
+            // If all items are images + pdfs we don't mix blindly, just return empty or safe subset.
+        }
+    }
+
+    out
+}
+
+/// Top up-to-8 actions for the cursor-centered Filee Radial "Donut" Dial.
+pub fn radial_actions_for_paths(paths: &[PathBuf]) -> Vec<ToolMenuEntry> {
+    compatible_actions_for_paths(paths).into_iter().take(8).collect()
+}
+
+/// Return a non-clobbering output path inside `dir` (appends `_1`, `_2`, ... if needed).
+pub fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let clean_ext = ext.trim_start_matches('.');
+    let first = dir.join(format!("{stem}.{clean_ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 1..10_000u32 {
+        let candidate = dir.join(format!("{stem}_{n}.{clean_ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}_{}.{clean_ext}", uuid::Uuid::new_v4()))
+}
+
+/// Parse a 1-based page range spec like `"1-3, 5, 8-10"` into sorted unique page numbers.
+pub fn parse_page_range(spec: &str, max_pages: u32) -> Result<Vec<u32>> {
+    if max_pages == 0 {
+        anyhow::bail!("Document has no pages");
+    }
+    let mut pages = Vec::new();
+    for part in spec.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((a, b)) = trimmed.split_once('-') {
+            let start: u32 = a
+                .trim()
+                .parse()
+                .with_context(|| format!("Invalid page number: '{a}'"))?;
+            let end: u32 = b
+                .trim()
+                .parse()
+                .with_context(|| format!("Invalid page number: '{b}'"))?;
+            if start == 0 || end == 0 || start > end || end > max_pages {
+                anyhow::bail!("Page range '{trimmed}' out of bounds (1..={max_pages})");
+            }
+            for p in start..=end {
+                if !pages.contains(&p) {
+                    pages.push(p);
+                }
+            }
+        } else {
+            let p: u32 = trimmed
+                .parse()
+                .with_context(|| format!("Invalid page number: '{trimmed}'"))?;
+            if p == 0 || p > max_pages {
+                anyhow::bail!("Page {p} out of bounds (1..={max_pages})");
+            }
+            if !pages.contains(&p) {
+                pages.push(p);
+            }
+        }
+    }
+    if pages.is_empty() {
+        anyhow::bail!("No valid pages specified");
+    }
+    Ok(pages)
+}
+
+/// Execute any `FileToolAction` on `paths` synchronously (call from a background thread).
+pub fn execute_tool_action(paths: &[PathBuf], action: &FileToolAction) -> Result<Vec<PathBuf>> {
+    if paths.is_empty() {
+        anyhow::bail!("No files selected");
+    }
+    match action {
+        FileToolAction::ConvertImage { format } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let img = image::open(src)
+                    .with_context(|| format!("Failed to open image: {}", src.display()))?;
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("image");
+                let out = unique_output_path(dir, stem, format.ext());
+                save_image_format(&img, &out, *format)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::ResizeImage {
+            width,
+            height,
+            percent,
+        } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let img = image::open(src)?;
+                let (ow, oh) = (img.width().max(1), img.height().max(1));
+                let (nw, nh) = if let Some(pct) = percent {
+                    let s = (*pct as f32 / 100.0).clamp(0.05, 4.0);
+                    (((ow as f32 * s).round() as u32).max(1), ((oh as f32 * s).round() as u32).max(1))
+                } else {
+                    match (*width, *height) {
+                        (Some(w), Some(h)) => (w.max(1), h.max(1)),
+                        (Some(w), None) => {
+                            let h = ((oh as f64 * w as f64) / ow as f64).round() as u32;
+                            (w.max(1), h.max(1))
+                        }
+                        (None, Some(h)) => {
+                            let w = ((ow as f64 * h as f64) / oh as f64).round() as u32;
+                            (w.max(1), h.max(1))
+                        }
+                        (None, None) => (ow, oh),
+                    }
+                };
+                let resized = img.resize_exact(nw, nh, FilterType::Lanczos3);
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+                let ext = lower_ext(src);
+                let out_ext = if is_image_ext(&ext) && ext != "gif" {
+                    ext.as_str()
+                } else {
+                    "png"
+                };
+                let out = unique_output_path(dir, &format!("{stem}_{nw}x{nh}"), out_ext);
+                resized.save(&out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::CompressImageTargetKb { target_kb } => {
+            let target_bytes = (*target_kb as usize).max(10) * 1024;
+            let mut outputs = Vec::new();
+            for src in paths {
+                let mut img = image::open(src)?;
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+                let out = unique_output_path(dir, &format!("{stem}_compressed"), "jpg");
+                let best = compress_jpeg_to_target(&mut img, target_bytes)?;
+                std::fs::write(&out, best)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::OptimizePng => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let img = image::open(src)?.to_rgba8();
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+                let out = unique_output_path(dir, &format!("{stem}_opt"), "png");
+                let file = std::fs::File::create(&out)?;
+                let enc = PngEncoder::new_with_quality(
+                    file,
+                    CompressionType::Best,
+                    PngFilterType::Adaptive,
+                );
+                image::ImageEncoder::write_image(
+                    enc,
+                    img.as_raw(),
+                    img.width(),
+                    img.height(),
+                    image::ExtendedColorType::Rgba8,
+                )?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::SanitizeImageCopy => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let img = image::open(src)?;
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+                let ext = lower_ext(src);
+                let target_fmt = if ext == "jpg" || ext == "jpeg" {
+                    ImageTargetFormat::Jpg
+                } else if ext == "webp" {
+                    ImageTargetFormat::Webp
+                } else {
+                    ImageTargetFormat::Png
+                };
+                let out = unique_output_path(dir, &format!("{stem}_clean"), target_fmt.ext());
+                save_image_format(&img, &out, target_fmt)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::RotateImage { degrees } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let img = image::open(src)?;
+                let rotated = match degrees % 360 {
+                    90 => img.rotate90(),
+                    180 => img.rotate180(),
+                    270 => img.rotate270(),
+                    _ => img,
+                };
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+                let ext = lower_ext(src);
+                let out_ext = if is_image_ext(&ext) && ext != "gif" {
+                    ext.as_str()
+                } else {
+                    "png"
+                };
+                let out = unique_output_path(dir, &format!("{stem}_rot{degrees}"), out_ext);
+                rotated.save(&out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::FlipImage { horizontal } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let img = image::open(src)?;
+                let flipped = if *horizontal {
+                    img.fliph()
+                } else {
+                    img.flipv()
+                };
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+                let ext = lower_ext(src);
+                let out_ext = if is_image_ext(&ext) && ext != "gif" {
+                    ext.as_str()
+                } else {
+                    "png"
+                };
+                let suffix = if *horizontal { "fliph" } else { "flipv" };
+                let out = unique_output_path(dir, &format!("{stem}_{suffix}"), out_ext);
+                flipped.save(&out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::ImagesToPdf => {
+            let first = &paths[0];
+            let dir = first.parent().unwrap_or_else(|| Path::new("."));
+            let stem = if paths.len() == 1 {
+                first.file_stem().and_then(|s| s.to_str()).unwrap_or("images")
+            } else {
+                "combined_images"
+            };
+            let out = unique_output_path(dir, stem, "pdf");
+            images_to_pdf(paths, &out)?;
+            Ok(vec![out])
+        }
+        FileToolAction::PdfMerge => {
+            let first = &paths[0];
+            let dir = first.parent().unwrap_or_else(|| Path::new("."));
+            let out = unique_output_path(dir, "merged", "pdf");
+            pdf_merge(paths, &out)?;
+            Ok(vec![out])
+        }
+        FileToolAction::PdfSplit { range } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let doc = lopdf::Document::load(src)?;
+                let max_pages = doc.get_pages().len() as u32;
+                let keep = parse_page_range(range, max_pages)?;
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let out = unique_output_path(dir, &format!("{stem}_split"), "pdf");
+                pdf_extract_pages(src, &keep, &out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::PdfRotate { degrees } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let out = unique_output_path(dir, &format!("{stem}_rot{degrees}"), "pdf");
+                pdf_rotate_all(src, *degrees, &out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::PdfToPng => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let out_dir = dir.join(format!("{stem}_pages"));
+                std::fs::create_dir_all(&out_dir)?;
+                let fp = crate::core::path_util::FilesPath::new(src);
+                let pages = crate::storage::preview_service::render_pdf_page_range(
+                    &fp, &out_dir, stem, 0, 100, 1440,
+                )?;
+                outputs.extend(pages);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::ConvertMedia { target_ext } => {
+            let ffmpeg = require_ffmpeg()?;
+            let mut outputs = Vec::new();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("media");
+                let out = unique_output_path(dir, stem, target_ext);
+                run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &[], &out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::ExtractAudio { format } => {
+            let ffmpeg = require_ffmpeg()?;
+            let mut outputs = Vec::new();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
+                let out = unique_output_path(dir, &format!("{stem}_audio"), format);
+                run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-vn"], &out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::VideoToGif { fps, width } => {
+            let ffmpeg = require_ffmpeg()?;
+            let mut outputs = Vec::new();
+            let vf = format!("fps={fps},scale={width}:-1:flags=lanczos");
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
+                let out = unique_output_path(dir, stem, "gif");
+                run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-vf", &vf], &out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::CompressVideo { crf } => {
+            let ffmpeg = require_ffmpeg()?;
+            let mut outputs = Vec::new();
+            let crf_str = crf.to_string();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("video");
+                let out = unique_output_path(dir, &format!("{stem}_compressed"), "mp4");
+                run_ffmpeg(
+                    &ffmpeg,
+                    &["-y", "-i"],
+                    src,
+                    &["-c:v", "libx264", "-crf", &crf_str, "-preset", "medium", "-c:a", "aac"],
+                    &out,
+                )?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::RepackArchive { target_format } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let out = repack_archive(src, target_format)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+    }
+}
+
+fn save_image_format(img: &DynamicImage, out: &Path, fmt: ImageTargetFormat) -> Result<()> {
+    match fmt {
+        ImageTargetFormat::Jpg => {
+            let rgb = img.to_rgb8();
+            let mut file = std::fs::File::create(out)?;
+            let enc = JpegEncoder::new_with_quality(&mut file, 90);
+            image::ImageEncoder::write_image(
+                enc,
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )?;
+            Ok(())
+        }
+        ImageTargetFormat::Ico => {
+            let resized = if img.width() > 256 || img.height() > 256 {
+                img.thumbnail(256, 256)
+            } else {
+                img.clone()
+            };
+            resized.save_with_format(out, ImageFormat::Ico)?;
+            Ok(())
+        }
+        other => {
+            img.save_with_format(out, other.to_image_format())?;
+            Ok(())
+        }
+    }
+}
+
+fn compress_jpeg_to_target(img: &mut DynamicImage, target_bytes: usize) -> Result<Vec<u8>> {
+    for _scale_pass in 0..4 {
+        let rgb = img.to_rgb8();
+        let (w, h) = (rgb.width(), rgb.height());
+        let mut lo = 10u8;
+        let mut hi = 95u8;
+        let mut best: Option<Vec<u8>> = None;
+
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let mut buf = Vec::new();
+            {
+                let mut cur = Cursor::new(&mut buf);
+                let enc = JpegEncoder::new_with_quality(&mut cur, mid);
+                image::ImageEncoder::write_image(
+                    enc,
+                    rgb.as_raw(),
+                    w,
+                    h,
+                    image::ExtendedColorType::Rgb8,
+                )?;
+            }
+            if buf.len() <= target_bytes {
+                best = Some(buf);
+                lo = mid.saturating_add(1);
+                if mid == 95 {
+                    break;
+                }
+            } else {
+                if mid == 10 {
+                    break;
+                }
+                hi = mid.saturating_sub(1);
+            }
+        }
+        if let Some(b) = best {
+            return Ok(b);
+        }
+        let nw = (w * 3 / 4).max(64);
+        let nh = (h * 3 / 4).max(64);
+        *img = img.resize_exact(nw, nh, FilterType::Lanczos3);
+    }
+    let rgb = img.to_rgb8();
+    let mut buf = Vec::new();
+    let mut cur = Cursor::new(&mut buf);
+    let enc = JpegEncoder::new_with_quality(&mut cur, 15);
+    image::ImageEncoder::write_image(
+        enc,
+        rgb.as_raw(),
+        rgb.width(),
+        rgb.height(),
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(buf)
+}
+
+fn require_ffmpeg() -> Result<PathBuf> {
+    crate::core::optional_components::resolve_ffmpeg_binary().ok_or_else(|| {
+        anyhow!(
+            "FFmpeg is not installed. Open Settings → Advanced → FFmpeg Video Engine and click Download & Install."
+        )
+    })
+}
+
+fn run_ffmpeg(
+    ffmpeg: &Path,
+    pre: &[&str],
+    input: &Path,
+    extra: &[&str],
+    output: &Path,
+) -> Result<()> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args(pre).arg(input).args(extra).arg(output);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().context("Failed to execute FFmpeg")?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let tail: String = stderr
+            .lines()
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        anyhow::bail!("FFmpeg failed: {tail}");
+    }
+    Ok(())
+}
+
+/// Convert one or more images into a clean multi-page PDF via `lopdf`.
+pub fn images_to_pdf(paths: &[PathBuf], out_path: &Path) -> Result<()> {
+    use lopdf::{dictionary, Document, Object, Stream};
+
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let mut page_ids = Vec::new();
+
+    for src in paths {
+        let img = image::open(src)?;
+        let rgb = img.to_rgb8();
+        let (w, h) = (rgb.width(), rgb.height());
+        let mut jpeg_bytes = Vec::new();
+        {
+            let mut cur = Cursor::new(&mut jpeg_bytes);
+            let enc = JpegEncoder::new_with_quality(&mut cur, 88);
+            image::ImageEncoder::write_image(
+                enc,
+                rgb.as_raw(),
+                w,
+                h,
+                image::ExtendedColorType::Rgb8,
+            )?;
+        }
+
+        let img_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => w as i64,
+                "Height" => h as i64,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "DCTDecode",
+            },
+            jpeg_bytes,
+        );
+        let img_id = doc.add_object(img_stream);
+
+        let content_bytes = format!("q\n{w} 0 0 {h} 0 0 cm\n/Im0 Do\nQ\n").into_bytes();
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content_bytes));
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "Im0" => img_id },
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), (w as i64).into(), (h as i64).into()],
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        page_ids.push(Object::Reference(page_id));
+    }
+
+    let pages = dictionary! {
+        "Type" => "Pages",
+        "Kids" => page_ids,
+        "Count" => paths.len() as i64,
+    };
+    doc.objects.insert(pages_id, Object::Dictionary(pages));
+
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.compress();
+    doc.save(out_path)?;
+    Ok(())
+}
+
+/// Merge multiple PDF files into `out_path` using `lopdf`.
+pub fn pdf_merge(paths: &[PathBuf], out_path: &Path) -> Result<()> {
+    use lopdf::{dictionary, Document, Object, ObjectId};
+    use std::collections::BTreeMap;
+
+    let mut max_id = 1;
+    let mut documents_pages: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    let mut documents_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
+
+    for path in paths {
+        let mut doc = Document::load(path)
+            .with_context(|| format!("Failed to load PDF: {}", path.display()))?;
+        doc.renumber_objects_with(max_id);
+        max_id = doc.max_id + 1;
+        for (_, object_id) in doc.get_pages() {
+            if let Ok(obj) = doc.get_object(object_id) {
+                documents_pages.insert(object_id, obj.clone());
+            }
+        }
+        documents_objects.extend(doc.objects);
+    }
+
+    let mut out_doc = Document::with_version("1.5");
+    out_doc.objects = documents_objects;
+    let pages_id = out_doc.new_object_id();
+    let mut kids = Vec::new();
+    for (page_id, mut obj) in documents_pages {
+        if let Ok(dict) = obj.as_dict_mut() {
+            dict.set("Parent", pages_id);
+        }
+        out_doc.objects.insert(page_id, obj);
+        kids.push(Object::Reference(page_id));
+    }
+    let count = kids.len() as i64;
+    out_doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => count,
+        }),
+    );
+    let catalog_id = out_doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    out_doc.trailer.set("Root", catalog_id);
+    out_doc.compress();
+    out_doc.save(out_path)?;
+    Ok(())
+}
+
+/// Extract specified 1-based pages from a PDF into `out_path`.
+pub fn pdf_extract_pages(src: &Path, keep_pages: &[u32], out_path: &Path) -> Result<()> {
+    let mut doc = Document::load(src)?;
+    let all_pages = doc.get_pages();
+    let to_delete: Vec<u32> = all_pages
+        .keys()
+        .copied()
+        .filter(|p| !keep_pages.contains(p))
+        .collect();
+    doc.delete_pages(&to_delete);
+    doc.prune_objects();
+    doc.save(out_path)?;
+    Ok(())
+}
+
+use lopdf::Document;
+
+/// Rotate every page in a PDF by `degrees` (multiple of 90).
+pub fn pdf_rotate_all(src: &Path, degrees: u16, out_path: &Path) -> Result<()> {
+    let mut doc = Document::load(src)?;
+    let delta = (degrees % 360) as i64;
+    for (_, page_id) in doc.get_pages() {
+        if let Ok(dict) = doc.get_object_mut(page_id).and_then(|o| o.as_dict_mut()) {
+            let cur = dict.get(b"Rotate").ok().and_then(|o| o.as_i64().ok()).unwrap_or(0);
+            dict.set("Rotate", (cur + delta) % 360);
+        }
+    }
+    doc.save(out_path)?;
+    Ok(())
+}
+
+fn repack_archive(src: &Path, target_format: &str) -> Result<PathBuf> {
+    let tmp_dir = std::env::temp_dir().join(format!("files_rs_repack_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir)?;
+    let res = repack_archive_in_dir(src, target_format, &tmp_dir);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    res
+}
+
+fn repack_archive_in_dir(src: &Path, target_format: &str, tmp_dir: &Path) -> Result<PathBuf> {
+    let cancel = AtomicBool::new(false);
+    let opts = crate::storage::archive_service::ExtractOptions {
+        archive_path: src.to_path_buf(),
+        destination: tmp_dir.to_path_buf(),
+        selected_entries: None,
+        create_subfolder: false,
+        overwrite: true,
+        password: None,
+        policy: Default::default(),
+    };
+    crate::storage::archive_service::ArchiveService::extract_archive_with_options(
+        &opts,
+        |_| {},
+        &cancel,
+    )?;
+
+    let dir = src.parent().unwrap_or_else(|| Path::new("."));
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("archive")
+        .trim_end_matches(".tar");
+    let fmt = target_format.to_ascii_lowercase();
+    let out = unique_output_path(dir, &format!("{stem}_repacked"), &fmt);
+
+    match fmt.as_str() {
+        "zip" => {
+            let file = std::fs::File::create(&out)?;
+            let mut zw = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for entry in walkdir::WalkDir::new(tmp_dir)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                let rel = entry.path().strip_prefix(tmp_dir)?;
+                if rel.as_os_str().is_empty() {
+                    continue;
+                }
+                let name = rel.to_string_lossy().replace('\\', "/");
+                if entry.file_type().is_dir() {
+                    zw.add_directory(name, options)?;
+                } else {
+                    zw.start_file(name, options)?;
+                    let mut f = std::fs::File::open(entry.path())?;
+                    std::io::copy(&mut f, &mut zw)?;
+                }
+            }
+            zw.finish()?;
+            Ok(out)
+        }
+        "tar.gz" | "tgz" => {
+            let file = std::fs::File::create(&out)?;
+            let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            write_ustar_tar(tmp_dir, &mut gz)?;
+            gz.finish()?;
+            Ok(out)
+        }
+        "tar.zst" => {
+            let file = std::fs::File::create(&out)?;
+            let mut zst = zstd::stream::Encoder::new(file, 3)?;
+            write_ustar_tar(tmp_dir, &mut zst)?;
+            zst.finish()?;
+            Ok(out)
+        }
+        other => anyhow::bail!("Unsupported repack target format: {other}"),
+    }
+}
+
+fn write_ustar_tar<W: Write>(root: &Path, writer: &mut W) -> Result<()> {
+    for entry in walkdir::WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let rel = entry.path().strip_prefix(root)?;
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let name_bytes = rel_str.as_bytes();
+        let meta = entry.metadata()?;
+        let size = meta.len();
+
+        let mut header = [0u8; 512];
+        let copy_len = name_bytes.len().min(100);
+        header[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size_oct = format!("{size:011o}\0");
+        header[124..136].copy_from_slice(size_oct.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let chksum: u32 = header.iter().map(|&b| b as u32).sum();
+        let chksum_oct = format!("{chksum:06o}\0 ");
+        header[148..156].copy_from_slice(chksum_oct.as_bytes());
+
+        writer.write_all(&header)?;
+        let mut f = std::fs::File::open(entry.path())?;
+        let copied = std::io::copy(&mut f, writer)?;
+        let rem = (copied % 512) as usize;
+        if rem != 0 {
+            writer.write_all(&vec![0u8; 512 - rem])?;
+        }
+    }
+    writer.write_all(&[0u8; 1024])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_test_png(path: &Path, w: u32, h: u32) {
+        let mut img = image::RgbImage::new(w, h);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 7) as u8, (y * 11) as u8, ((x + y) * 3) as u8]);
+        }
+        img.save(path).unwrap();
+    }
+
+    #[test]
+    fn test_compatible_actions_for_paths() {
+        let img = vec![PathBuf::from("photo.png")];
+        let actions = compatible_actions_for_paths(&img);
+        assert!(actions.iter().any(|a| a.label.contains("JPG")));
+        assert!(!actions.iter().any(|a| a.label == "Convert to PNG"));
+        assert!(actions.iter().any(|a| a.label.contains("Optimize PNG")));
+
+        let pdfs = vec![PathBuf::from("a.pdf"), PathBuf::from("b.pdf")];
+        let pdf_actions = compatible_actions_for_paths(&pdfs);
+        assert!(pdf_actions.iter().any(|a| a.label.contains("Merge PDFs")));
+    }
+
+    #[test]
+    fn test_parse_page_range() {
+        assert_eq!(parse_page_range("1-3, 5", 10).unwrap(), vec![1, 2, 3, 5]);
+        assert_eq!(parse_page_range("2, 2, 4-5", 5).unwrap(), vec![2, 4, 5]);
+        assert!(parse_page_range("0", 5).is_err());
+        assert!(parse_page_range("6", 5).is_err());
+    }
+
+    #[test]
+    fn test_image_convert_resize_rotate_sanitize_and_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("sample.png");
+        make_test_png(&src, 64, 48);
+
+        let jpg = execute_tool_action(
+            std::slice::from_ref(&src),
+            &FileToolAction::ConvertImage {
+                format: ImageTargetFormat::Jpg,
+            },
+        )
+        .unwrap();
+        assert!(jpg[0].exists());
+
+        let resized = execute_tool_action(
+            std::slice::from_ref(&src),
+            &FileToolAction::ResizeImage {
+                width: Some(32),
+                height: None,
+                percent: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(image::image_dimensions(&resized[0]).unwrap(), (32, 24));
+
+        let rotated = execute_tool_action(
+            std::slice::from_ref(&src),
+            &FileToolAction::RotateImage { degrees: 90 },
+        )
+        .unwrap();
+        assert_eq!(image::image_dimensions(&rotated[0]).unwrap(), (48, 64));
+
+        let clean =
+            execute_tool_action(std::slice::from_ref(&src), &FileToolAction::SanitizeImageCopy)
+                .unwrap();
+        assert!(clean[0].exists());
+
+        let opt =
+            execute_tool_action(std::slice::from_ref(&src), &FileToolAction::OptimizePng).unwrap();
+        assert!(opt[0].exists());
+
+        let pdf =
+            execute_tool_action(std::slice::from_ref(&src), &FileToolAction::ImagesToPdf).unwrap();
+        assert!(pdf[0].exists());
+
+        let pdf2 = execute_tool_action(&[src], &FileToolAction::ImagesToPdf).unwrap();
+        let merged = execute_tool_action(&[pdf[0].clone(), pdf2[0].clone()], &FileToolAction::PdfMerge).unwrap();
+        assert_eq!(lopdf::Document::load(&merged[0]).unwrap().get_pages().len(), 2);
+
+        let split = execute_tool_action(
+            &[merged[0].clone()],
+            &FileToolAction::PdfSplit {
+                range: "2".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(lopdf::Document::load(&split[0]).unwrap().get_pages().len(), 1);
+
+        let rot_pdf = execute_tool_action(
+            &[split[0].clone()],
+            &FileToolAction::PdfRotate { degrees: 90 },
+        )
+        .unwrap();
+        assert!(rot_pdf[0].exists());
+    }
+}

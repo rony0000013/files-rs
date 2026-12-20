@@ -391,9 +391,98 @@ impl crate::ui::components::dialogs::DialogsView {
                     Some("\u{E714}"),
                     "FFmpeg Video Engine (Optional)",
                     Some(&format!(
-                        "Status: {badge} • Enables fast keyframe video scrubbing, thumbnails, and future media tools"
+                        "Status: {badge} • Enables fast keyframe video scrubbing, thumbnails, and media conversion tools"
                     )),
                     action_btn,
+                )
+            })
+            .child({
+                let pdfium_status = crate::core::optional_components::detect_pdfium_status();
+                let is_installed = pdfium_status.is_installed();
+                let is_managed = pdfium_status.is_managed();
+                let badge = pdfium_status.badge_label();
+                let v_pdf = view.clone();
+                let action_btn = if is_managed {
+                    div()
+                        .id("settings-uninstall-pdfium")
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(rgba(0xFFFFFF12u32))
+                        .border(px(1.0))
+                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            v_pdf.update(cx, |this, cx| this.uninstall_optional_pdfium(cx));
+                        })
+                        .child("Uninstall")
+                        .into_any_element()
+                } else if is_installed {
+                    div()
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(rgba(0x107C1033u32))
+                        .text_size(px(11.5))
+                        .text_color(rgb(0x6CCB5F))
+                        .child("System Ready")
+                        .into_any_element()
+                } else {
+                    div()
+                        .id("settings-install-pdfium")
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .bg(rgba(UiConstants::ACCENT_RGBA))
+                        .cursor_pointer()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(rgb(0xFFFFFF))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            v_pdf.update(cx, |this, cx| this.install_optional_pdfium(cx));
+                        })
+                        .child("Download & Install")
+                        .into_any_element()
+                };
+                Self::settings_card(
+                    Some("\u{EA90}"),
+                    "PDFium High-Fidelity PDF Engine (Optional)",
+                    Some(&format!(
+                        "Status: {badge} • Chrome-grade CJK/form PDF rendering alongside built-in pure-Rust pdf-render"
+                    )),
+                    action_btn,
+                )
+            })
+            .child({
+                let modes = [
+                    ("both", "Both"),
+                    ("radial", "Radial Dial"),
+                    ("context", "Context Menu"),
+                ];
+                let mut pills = div().flex().flex_row().items_center().gap(px(4.0)).flex_wrap();
+                for (code, label) in modes {
+                    let v = view.clone();
+                    let c_str = code.to_string();
+                    let is_sel = config.experimental.file_tools_trigger_mode == code;
+                    pills = pills.child(Self::build_compact_btn(
+                        label,
+                        is_sel,
+                        move |_, _, cx| {
+                            v.update(cx, |this, cx| {
+                                this.set_string_setting("file_tools_trigger_mode", c_str.clone(), cx);
+                            });
+                        },
+                    ));
+                }
+                Self::settings_card(
+                    Some("\u{E90F}"),
+                    "File Tools & Converter Trigger",
+                    Some("Choose how Filee-style local convert/resize/PDF/archive tools open (Ctrl+Drag or Ctrl+Shift+T for Radial Dial)"),
+                    pills,
                 )
             })
             .child(Self::settings_section_heading("Graphics & Rendering"))

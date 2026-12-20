@@ -773,6 +773,32 @@ impl AppWindow {
                         (idxs, ps)
                     };
                     if !paths.is_empty() {
+                        // Filee-style Radial Dial trigger: Ctrl+Drag (Win/Linux) or Alt+Drag (macOS)
+                        let trigger_mod = if cfg!(target_os = "macos") {
+                            modifiers.alt
+                        } else {
+                            modifiers.control
+                        };
+                        let mode = self
+                            .state
+                            .settings
+                            .read(cx)
+                            .config
+                            .experimental
+                            .file_tools_trigger_mode
+                            .as_str();
+                        if trigger_mod && matches!(mode, "both" | "radial") {
+                            let std_paths: Vec<std::path::PathBuf> =
+                                paths.iter().map(|p| p.as_path().to_path_buf()).collect();
+                            if !crate::core::file_tools::radial_actions_for_paths(&std_paths)
+                                .is_empty()
+                            {
+                                self.state.main_view.drag_state =
+                                    crate::ui::views::types::DragState::default();
+                                self.open_radial_dial(gpui::point(px(pos.x), px(pos.y)), std_paths, cx);
+                                return;
+                            }
+                        }
                         self.state.main_view.drag_state = crate::ui::views::types::DragState {
                             indices,
                             paths,

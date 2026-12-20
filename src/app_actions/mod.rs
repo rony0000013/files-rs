@@ -13,6 +13,7 @@ mod context_menu_recycle;
 mod file_ops_rename;
 mod preview;
 mod settings_toggles;
+mod tools_and_usage;
 
 impl AppWindow {
     pub(crate) fn push_toast(
