@@ -81,6 +81,20 @@ impl ImageTargetFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfCompressLevel {
+    Light,
+    Balanced,
+    Aggressive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveCompressLevel {
+    Fast,
+    Balanced,
+    Maximum,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileToolAction {
     // Images
@@ -96,10 +110,27 @@ pub enum FileToolAction {
     RotateImage { degrees: u16 },
     FlipImage { horizontal: bool },
     ImagesToPdf,
+    ImagePipeline {
+        target_format: Option<ImageTargetFormat>,
+        quality: u8,
+        target_kb: Option<u32>,
+        resize_percent: Option<u32>,
+        max_width: Option<u32>,
+        rotate_degrees: u16,
+        flip_h: bool,
+        flip_v: bool,
+        strip_metadata: bool,
+        lossless_png_opt: bool,
+    },
     // PDF
     PdfMerge,
     PdfSplit { range: String },
     PdfRotate { degrees: u16 },
+    PdfCompress {
+        level: PdfCompressLevel,
+        strip_metadata: bool,
+        target_kb: Option<u32>,
+    },
     PdfToPng,
     PdfToJpg,
     PdfToText,
@@ -110,8 +141,21 @@ pub enum FileToolAction {
     ExtractAudio { format: String },
     VideoToGif { fps: u32, width: u32 },
     CompressVideo { crf: u8 },
+    MediaPipeline {
+        target_ext: String,
+        crf: u8,
+        max_height: Option<u32>,
+        audio_bitrate_kbps: u32,
+        strip_audio: bool,
+        gif_fps: u32,
+        gif_width: u32,
+    },
     // Archives
     RepackArchive { target_format: String },
+    ArchivePipeline {
+        target_format: String,
+        level: ArchiveCompressLevel,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +301,24 @@ pub fn compatible_actions_for_paths(paths: &[PathBuf]) -> Vec<ToolMenuEntry> {
 
     match cat {
         FileToolCategory::Image => {
+            out.push(ToolMenuEntry {
+                label: "Compress & Edit Studio…".to_string(),
+                short_label: "Studio".to_string(),
+                icon: "\u{E90F}",
+                action: FileToolAction::ImagePipeline {
+                    target_format: None,
+                    quality: 82,
+                    target_kb: None,
+                    resize_percent: None,
+                    max_width: None,
+                    rotate_degrees: 0,
+                    flip_h: false,
+                    flip_v: false,
+                    strip_metadata: true,
+                    lossless_png_opt: false,
+                },
+                needs_dialog: true,
+            });
             for fmt in [
                 ImageTargetFormat::Png,
                 ImageTargetFormat::Jpg,
@@ -336,6 +398,17 @@ pub fn compatible_actions_for_paths(paths: &[PathBuf]) -> Vec<ToolMenuEntry> {
             });
         }
         FileToolCategory::Pdf => {
+            out.push(ToolMenuEntry {
+                label: "Compress / Reduce Size…".to_string(),
+                short_label: "Compress".to_string(),
+                icon: "\u{E74E}",
+                action: FileToolAction::PdfCompress {
+                    level: PdfCompressLevel::Balanced,
+                    strip_metadata: true,
+                    target_kb: None,
+                },
+                needs_dialog: true,
+            });
             if paths.len() >= 2 {
                 out.push(ToolMenuEntry {
                     label: "Merge PDFs…".to_string(),
@@ -544,6 +617,17 @@ pub fn radial_menu_for_paths(paths: &[PathBuf]) -> Vec<RadialNode> {
                         },
                     ],
                 },
+                RadialNode::Action(ToolMenuEntry {
+                    label: "Compress / Reduce Size…".to_string(),
+                    short_label: "Compress".to_string(),
+                    icon: "\u{E74E}",
+                    action: FileToolAction::PdfCompress {
+                        level: PdfCompressLevel::Balanced,
+                        strip_metadata: true,
+                        target_kb: None,
+                    },
+                    needs_dialog: true,
+                }),
                 RadialNode::Action(ToolMenuEntry {
                     label: "Split / Extract Pages…".to_string(),
                     short_label: "Split".to_string(),
@@ -1269,12 +1353,290 @@ pub fn execute_tool_action(paths: &[PathBuf], action: &FileToolAction) -> Result
         FileToolAction::RepackArchive { target_format } => {
             let mut outputs = Vec::new();
             for src in paths {
-                let out = repack_archive(src, target_format)?;
+                let out = repack_archive_with_level(src, target_format, ArchiveCompressLevel::Balanced)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::ArchivePipeline {
+            target_format,
+            level,
+        } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let out = repack_archive_with_level(src, target_format, *level)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::PdfCompress {
+            level,
+            strip_metadata,
+            target_kb,
+        } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("doc");
+                let out = unique_output_path(dir, &format!("{stem}_compressed"), "pdf");
+                pdf_compress(src, *level, *strip_metadata, *target_kb, &out)?;
+                outputs.push(out);
+            }
+            Ok(outputs)
+        }
+        FileToolAction::ImagePipeline {
+            target_format,
+            quality,
+            target_kb,
+            resize_percent,
+            max_width,
+            rotate_degrees,
+            flip_h,
+            flip_v,
+            strip_metadata,
+            lossless_png_opt,
+        } => {
+            let mut outputs = Vec::new();
+            for src in paths {
+                let mut img = image::open(src)
+                    .with_context(|| format!("Failed to open image: {}", src.display()))?;
+                if let Some(pct) = resize_percent {
+                    if *pct != 100 {
+                        let s = (*pct as f32 / 100.0).clamp(0.05, 4.0);
+                        let nw = ((img.width() as f32 * s).round() as u32).max(1);
+                        let nh = ((img.height() as f32 * s).round() as u32).max(1);
+                        img = img.resize_exact(nw, nh, FilterType::Lanczos3);
+                    }
+                } else if let Some(mw) = max_width
+                    && img.width() > *mw
+                {
+                    let nh = ((img.height() as f64 * *mw as f64) / img.width().max(1) as f64)
+                        .round() as u32;
+                    img = img.resize_exact((*mw).max(1), nh.max(1), FilterType::Lanczos3);
+                }
+                match rotate_degrees % 360 {
+                    90 => img = img.rotate90(),
+                    180 => img = img.rotate180(),
+                    270 => img = img.rotate270(),
+                    _ => {}
+                }
+                if *flip_h {
+                    img = img.fliph();
+                }
+                if *flip_v {
+                    img = img.flipv();
+                }
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+                let src_ext = lower_ext(src);
+                let fmt = target_format.unwrap_or_else(|| match src_ext.as_str() {
+                    "jpg" | "jpeg" => ImageTargetFormat::Jpg,
+                    "webp" => ImageTargetFormat::Webp,
+                    "bmp" => ImageTargetFormat::Bmp,
+                    "ico" => ImageTargetFormat::Ico,
+                    "tiff" | "tif" => ImageTargetFormat::Tiff,
+                    _ => ImageTargetFormat::Png,
+                });
+                let suffix = if *strip_metadata { "_edited" } else { "_out" };
+                let out = unique_output_path(dir, &format!("{stem}{suffix}"), fmt.ext());
+
+                if let Some(kb) = target_kb {
+                    let target_bytes = (*kb as usize).max(10) * 1024;
+                    let out_jpg = unique_output_path(dir, &format!("{stem}_compressed"), "jpg");
+                    let best = compress_jpeg_to_target(&mut img, target_bytes)?;
+                    std::fs::write(&out_jpg, best)?;
+                    outputs.push(out_jpg);
+                } else if fmt == ImageTargetFormat::Jpg {
+                    let rgb = img.to_rgb8();
+                    let mut file = std::fs::File::create(&out)?;
+                    let enc = JpegEncoder::new_with_quality(&mut file, (*quality).clamp(10, 100));
+                    image::ImageEncoder::write_image(
+                        enc,
+                        rgb.as_raw(),
+                        rgb.width(),
+                        rgb.height(),
+                        image::ExtendedColorType::Rgb8,
+                    )?;
+                    outputs.push(out);
+                } else if fmt == ImageTargetFormat::Png && *lossless_png_opt {
+                    let rgba = img.to_rgba8();
+                    let file = std::fs::File::create(&out)?;
+                    let enc = PngEncoder::new_with_quality(
+                        file,
+                        CompressionType::Best,
+                        PngFilterType::Adaptive,
+                    );
+                    image::ImageEncoder::write_image(
+                        enc,
+                        rgba.as_raw(),
+                        rgba.width(),
+                        rgba.height(),
+                        image::ExtendedColorType::Rgba8,
+                    )?;
+                    outputs.push(out);
+                } else {
+                    save_image_format(&img, &out, fmt)?;
+                    outputs.push(out);
+                }
+            }
+            Ok(outputs)
+        }
+        FileToolAction::MediaPipeline {
+            target_ext,
+            crf,
+            max_height,
+            audio_bitrate_kbps,
+            strip_audio,
+            gif_fps,
+            gif_width,
+        } => {
+            let ffmpeg = require_ffmpeg()?;
+            let mut outputs = Vec::new();
+            let ext_lower = target_ext.to_ascii_lowercase();
+            for src in paths {
+                let dir = src.parent().unwrap_or_else(|| Path::new("."));
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("media");
+                let out = unique_output_path(dir, &format!("{stem}_out"), &ext_lower);
+                if ext_lower == "gif" {
+                    let vf = format!("fps={gif_fps},scale={gif_width}:-1:flags=lanczos");
+                    run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-vf", &vf], &out)?;
+                } else if is_audio_ext(&ext_lower) {
+                    let br = format!("{}k", (*audio_bitrate_kbps).clamp(64, 320));
+                    run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-vn", "-b:a", &br], &out)?;
+                } else {
+                    let crf_str = (*crf).clamp(16, 42).to_string();
+                    let mut extra: Vec<String> = vec![
+                        "-c:v".to_string(),
+                        "libx264".to_string(),
+                        "-crf".to_string(),
+                        crf_str,
+                        "-preset".to_string(),
+                        "medium".to_string(),
+                    ];
+                    if let Some(mh) = max_height {
+                        extra.push("-vf".to_string());
+                        extra.push(format!("scale=-2:min({mh}\\,ih)"));
+                    }
+                    if *strip_audio {
+                        extra.push("-an".to_string());
+                    } else {
+                        extra.push("-c:a".to_string());
+                        extra.push("aac".to_string());
+                        extra.push("-b:a".to_string());
+                        extra.push(format!("{}k", (*audio_bitrate_kbps).clamp(64, 320)));
+                    }
+                    let refs: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
+                    run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &refs, &out)?;
+                }
                 outputs.push(out);
             }
             Ok(outputs)
         }
     }
+}
+
+/// Real pure-Rust PDF size reducer: strips optional metadata, recompresses/downscales
+/// embedded JPEG (`/DCTDecode`) image streams when strictly smaller, prunes unused
+/// objects, and compresses content streams.
+pub fn pdf_compress(
+    src: &Path,
+    level: PdfCompressLevel,
+    strip_metadata: bool,
+    target_kb: Option<u32>,
+    out_path: &Path,
+) -> Result<()> {
+    let pass = |max_px: u32, quality: u8, dest: &Path| -> Result<u64> {
+        let mut doc = Document::load(src)
+            .with_context(|| format!("Failed to load PDF: {}", src.display()))?;
+
+        if strip_metadata {
+            doc.trailer.remove(b"Info");
+            if let Ok(root_id) = doc.trailer.get(b"Root").and_then(|o| o.as_reference())
+                && let Ok(cat) = doc.get_object_mut(root_id).and_then(|o| o.as_dict_mut())
+            {
+                cat.remove(b"Metadata");
+            }
+        }
+
+        for obj in doc.objects.values_mut() {
+            if let lopdf::Object::Stream(stream) = obj {
+                let is_image = stream
+                    .dict
+                    .get(b"Subtype")
+                    .and_then(|o| o.as_name())
+                    .map(|n| n == b"Image")
+                    .unwrap_or(false);
+                let is_jpeg = stream
+                    .dict
+                    .get(b"Filter")
+                    .and_then(|o| o.as_name())
+                    .map(|n| n == b"DCTDecode")
+                    .unwrap_or(false);
+                if !(is_image && is_jpeg) || stream.content.len() < 4096 {
+                    continue;
+                }
+                if let Ok(img) =
+                    image::load_from_memory_with_format(&stream.content, ImageFormat::Jpeg)
+                {
+                    let scaled = if img.width() > max_px || img.height() > max_px {
+                        img.thumbnail(max_px, max_px)
+                    } else {
+                        img
+                    };
+                    let rgb = scaled.to_rgb8();
+                    let (nw, nh) = (rgb.width(), rgb.height());
+                    let mut buf = Vec::new();
+                    {
+                        let mut cur = Cursor::new(&mut buf);
+                        let enc = JpegEncoder::new_with_quality(&mut cur, quality);
+                        if image::ImageEncoder::write_image(
+                            enc,
+                            rgb.as_raw(),
+                            nw,
+                            nh,
+                            image::ExtendedColorType::Rgb8,
+                        )
+                        .is_err()
+                        {
+                            continue;
+                        }
+                    }
+                    if buf.len() < stream.content.len() {
+                        stream.dict.set("Width", nw as i64);
+                        stream.dict.set("Height", nh as i64);
+                        stream.dict.set("Length", buf.len() as i64);
+                        stream.content = buf;
+                    }
+                }
+            }
+        }
+
+        doc.prune_objects();
+        doc.compress();
+        doc.save(dest)?;
+        Ok(std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0))
+    };
+
+    let (max_px, quality) = match level {
+        PdfCompressLevel::Light => (2400, 82),
+        PdfCompressLevel::Balanced => (1600, 68),
+        PdfCompressLevel::Aggressive => (1100, 50),
+    };
+    let size1 = pass(max_px, quality, out_path)?;
+    if let Some(kb) = target_kb {
+        let target_bytes = (kb as u64).max(10) * 1024;
+        if size1 > target_bytes {
+            let tmp = std::env::temp_dir().join(format!("files_rs_pdfc_{}.pdf", uuid::Uuid::new_v4()));
+            if let Ok(size2) = pass(960, 38, &tmp)
+                && size2 > 0
+                && size2 < size1
+            {
+                let _ = std::fs::copy(&tmp, out_path);
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    Ok(())
 }
 
 fn save_image_format(img: &DynamicImage, out: &Path, fmt: ImageTargetFormat) -> Result<()> {
@@ -1557,15 +1919,24 @@ pub fn pdf_rotate_all(src: &Path, degrees: u16, out_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn repack_archive(src: &Path, target_format: &str) -> Result<PathBuf> {
+fn repack_archive_with_level(
+    src: &Path,
+    target_format: &str,
+    level: ArchiveCompressLevel,
+) -> Result<PathBuf> {
     let tmp_dir = std::env::temp_dir().join(format!("files_rs_repack_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp_dir)?;
-    let res = repack_archive_in_dir(src, target_format, &tmp_dir);
+    let res = repack_archive_in_dir(src, target_format, level, &tmp_dir);
     let _ = std::fs::remove_dir_all(&tmp_dir);
     res
 }
 
-fn repack_archive_in_dir(src: &Path, target_format: &str, tmp_dir: &Path) -> Result<PathBuf> {
+fn repack_archive_in_dir(
+    src: &Path,
+    target_format: &str,
+    level: ArchiveCompressLevel,
+    tmp_dir: &Path,
+) -> Result<PathBuf> {
     let cancel = AtomicBool::new(false);
     let opts = crate::storage::archive_service::ExtractOptions {
         archive_path: src.to_path_buf(),
@@ -1593,10 +1964,16 @@ fn repack_archive_in_dir(src: &Path, target_format: &str, tmp_dir: &Path) -> Res
 
     match fmt.as_str() {
         "zip" => {
+            let z_level: i64 = match level {
+                ArchiveCompressLevel::Fast => 1,
+                ArchiveCompressLevel::Balanced => 6,
+                ArchiveCompressLevel::Maximum => 9,
+            };
             let file = std::fs::File::create(&out)?;
             let mut zw = zip::ZipWriter::new(file);
             let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
+                .compression_method(zip::CompressionMethod::Deflated)
+                .compression_level(Some(z_level));
             for entry in walkdir::WalkDir::new(tmp_dir)
                 .into_iter()
                 .filter_map(|e| e.ok())
@@ -1618,15 +1995,25 @@ fn repack_archive_in_dir(src: &Path, target_format: &str, tmp_dir: &Path) -> Res
             Ok(out)
         }
         "tar.gz" | "tgz" => {
+            let gz_level = match level {
+                ArchiveCompressLevel::Fast => flate2::Compression::fast(),
+                ArchiveCompressLevel::Balanced => flate2::Compression::default(),
+                ArchiveCompressLevel::Maximum => flate2::Compression::best(),
+            };
             let file = std::fs::File::create(&out)?;
-            let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut gz = flate2::write::GzEncoder::new(file, gz_level);
             write_ustar_tar(tmp_dir, &mut gz)?;
             gz.finish()?;
             Ok(out)
         }
         "tar.zst" => {
+            let zst_level = match level {
+                ArchiveCompressLevel::Fast => 1,
+                ArchiveCompressLevel::Balanced => 3,
+                ArchiveCompressLevel::Maximum => 12,
+            };
             let file = std::fs::File::create(&out)?;
-            let mut zst = zstd::stream::Encoder::new(file, 3)?;
+            let mut zst = zstd::stream::Encoder::new(file, zst_level)?;
             write_ustar_tar(tmp_dir, &mut zst)?;
             zst.finish()?;
             Ok(out)
@@ -1737,6 +2124,64 @@ mod tests {
         assert!(std::fs::read_to_string(&md[0]).unwrap().contains("## Page 1"));
         let html = execute_tool_action(std::slice::from_ref(&pdf[0]), &FileToolAction::PdfToHtml).unwrap();
         assert!(std::fs::read_to_string(&html[0]).unwrap().contains("<article>"));
+    }
+
+    #[test]
+    fn test_pdf_compress_reduces_or_preserves_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("noisy.png");
+        let mut img = image::RgbImage::new(256, 256);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let v = ((x.wrapping_mul(73) ^ y.wrapping_mul(151)) & 0xFF) as u8;
+            *px = image::Rgb([v, v.wrapping_mul(3), 255 - v]);
+        }
+        img.save(&img_path).unwrap();
+
+        let pdf = execute_tool_action(
+            std::slice::from_ref(&img_path),
+            &FileToolAction::ImagesToPdf,
+        )
+        .unwrap();
+        let orig_len = std::fs::metadata(&pdf[0]).unwrap().len();
+        let compressed = execute_tool_action(
+            std::slice::from_ref(&pdf[0]),
+            &FileToolAction::PdfCompress {
+                level: PdfCompressLevel::Aggressive,
+                strip_metadata: true,
+                target_kb: None,
+            },
+        )
+        .unwrap();
+        let new_len = std::fs::metadata(&compressed[0]).unwrap().len();
+        assert!(compressed[0].exists());
+        assert_eq!(lopdf::Document::load(&compressed[0]).unwrap().get_pages().len(), 1);
+        assert!(new_len <= orig_len, "expected {new_len} <= {orig_len}");
+    }
+
+    #[test]
+    fn test_image_pipeline_combined() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pipe.png");
+        make_test_png(&src, 80, 40);
+        let out = execute_tool_action(
+            std::slice::from_ref(&src),
+            &FileToolAction::ImagePipeline {
+                target_format: Some(ImageTargetFormat::Jpg),
+                quality: 75,
+                target_kb: None,
+                resize_percent: Some(50),
+                max_width: None,
+                rotate_degrees: 90,
+                flip_h: true,
+                flip_v: false,
+                strip_metadata: true,
+                lossless_png_opt: false,
+            },
+        )
+        .unwrap();
+        assert!(out[0].exists());
+        assert_eq!(out[0].extension().and_then(|e| e.to_str()), Some("jpg"));
+        assert_eq!(image::image_dimensions(&out[0]).unwrap(), (20, 40));
     }
 
     #[test]

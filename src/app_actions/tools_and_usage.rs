@@ -274,6 +274,11 @@ impl AppWindow {
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
 
+        let input_bytes: u64 = paths
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+            .sum();
+
         cx.foreground_executor()
             .spawn(async move {
                 use crate::core::progress::OpKind;
@@ -290,7 +295,11 @@ impl AppWindow {
                 match bg_res {
                     Ok(outputs) => {
                         progress_engine.complete_job(job_id).await;
-                        let summary = if outputs.len() == 1 {
+                        let out_bytes: u64 = outputs
+                            .iter()
+                            .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+                            .sum();
+                        let base = if outputs.len() == 1 {
                             let name = outputs[0]
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
@@ -298,6 +307,18 @@ impl AppWindow {
                             format!("Created {name}")
                         } else {
                             format!("Created {} output files", outputs.len())
+                        };
+                        let summary = if input_bytes > 0 && out_bytes > 0 && out_bytes < input_bytes
+                        {
+                            let pct = ((1.0 - (out_bytes as f64 / input_bytes as f64)) * 100.0)
+                                .round() as u32;
+                            format!(
+                                "{base} ({} → {}, -{pct}%)",
+                                crate::ui::views::helpers::format_size(input_bytes),
+                                crate::ui::views::helpers::format_size(out_bytes),
+                            )
+                        } else {
+                            base
                         };
                         let _ = weak.update(&mut async_cx, |this, cx| {
                             this.push_toast(summary, ToastSeverity::Success, cx);
