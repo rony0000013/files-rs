@@ -82,10 +82,17 @@ fn main() {
         files_rs::ui::views::helpers::set_date_format_mode(&config.preferences.date_format);
         files_rs::ui::components::status_bar::set_size_unit_mode(&config.preferences.size_unit_format);
         #[cfg(windows)]
-        if let Err(e) = files_rs::platform::windows::gpu_preference_service::apply_render_backend(
-            &config.experimental.render_backend,
-        ) {
-            tracing::warn!("apply_render_backend failed: {:?}", e);
+        {
+            let backend_bg = config.experimental.render_backend.clone();
+            std::thread::spawn(move || {
+                if let Err(e) =
+                    files_rs::platform::windows::gpu_preference_service::apply_render_backend(
+                        &backend_bg,
+                    )
+                {
+                    tracing::warn!("apply_render_backend failed: {:?}", e);
+                }
+            });
         }
         let initial_view_mode = if picker_config_app.is_some() {
             files_rs::config::config::ViewMode::Grid

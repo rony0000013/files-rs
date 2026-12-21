@@ -219,10 +219,107 @@ pub fn diff_files(left_path: &Path, right_path: &Path) -> anyhow::Result<DiffRes
     Ok(res)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffToken {
+    pub text: String,
+    pub changed: bool,
+}
+
+fn tokenize_structural(line: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = line[i..].chars().next().unwrap();
+        if ch.is_alphanumeric() || ch == '_' {
+            let start = i;
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_alphanumeric() || c == '_' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(&line[start..i]);
+        } else if ch.is_whitespace() {
+            let start = i;
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_whitespace() {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            tokens.push(&line[start..i]);
+        } else {
+            let end = i + ch.len_utf8();
+            tokens.push(&line[i..end]);
+            i = end;
+        }
+    }
+    tokens
+}
+
+/// `difftastic`-inspired inline token-level diff highlighting exact changed
+/// identifiers/literals/symbols on modified lines.
+pub fn diff_tokens(left: &str, right: &str) -> (Vec<DiffToken>, Vec<DiffToken>) {
+    let a = tokenize_structural(left);
+    let b = tokenize_structural(right);
+    let m = a.len();
+    let n = b.len();
+    let mut dp = vec![vec![0u32; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut l_out = Vec::with_capacity(m);
+    let mut r_out = Vec::with_capacity(n);
+    let (mut i, mut j) = (0, 0);
+    while i < m && j < n {
+        if a[i] == b[j] {
+            l_out.push(DiffToken { text: a[i].to_string(), changed: false });
+            r_out.push(DiffToken { text: b[j].to_string(), changed: false });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            l_out.push(DiffToken { text: a[i].to_string(), changed: true });
+            i += 1;
+        } else {
+            r_out.push(DiffToken { text: b[j].to_string(), changed: true });
+            j += 1;
+        }
+    }
+    while i < m {
+        l_out.push(DiffToken { text: a[i].to_string(), changed: true });
+        i += 1;
+    }
+    while j < n {
+        r_out.push(DiffToken { text: b[j].to_string(), changed: true });
+        j += 1;
+    }
+    (l_out, r_out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_diff_tokens_highlights_changed_identifiers_only() {
+        let (l, r) = diff_tokens("fn foo(a: i32)", "fn bar(a: u64)");
+        let l_changed: Vec<&str> = l.iter().filter(|t| t.changed).map(|t| t.text.as_str()).collect();
+        let r_changed: Vec<&str> = r.iter().filter(|t| t.changed).map(|t| t.text.as_str()).collect();
+        assert_eq!(l_changed, vec!["foo", "i32"]);
+        assert_eq!(r_changed, vec!["bar", "u64"]);
+    }
 
     #[test]
     fn test_diff_lines_equal_added_removed_modified() {

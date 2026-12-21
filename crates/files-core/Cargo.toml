@@ -14,6 +14,7 @@ notify.workspace = true
 nucleo.workspace = true
 parking_lot.workspace = true
 rayon.workspace = true
+regex = "1.11"
 rexif.workspace = true
 rusqlite.workspace = true
 rustc-hash.workspace = true

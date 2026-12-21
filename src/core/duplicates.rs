@@ -166,11 +166,128 @@ pub fn find_duplicates(
     }
 }
 
+/// Group of perceptually similar images (`czkawka`-style 64-bit dHash clustering).
+#[derive(Debug, Clone)]
+pub struct SimilarImageGroup {
+    pub representative_hash: u64,
+    /// `(path, dhash64, hamming_distance_from_rep)`
+    pub files: Vec<(PathBuf, u64, u32)>,
+}
+
+/// Compute a 64-bit perceptual difference hash (`dHash`) by resizing to `9×8` grayscale.
+pub fn compute_dhash64(path: &Path) -> Option<u64> {
+    let img = image::open(path).ok()?;
+    let gray = img
+        .resize_exact(9, 8, image::imageops::FilterType::Triangle)
+        .to_luma8();
+    let mut hash = 0u64;
+    let mut bit = 0u32;
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            let left = gray.get_pixel(x, y)[0];
+            let right = gray.get_pixel(x + 1, y)[0];
+            if left > right {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    Some(hash)
+}
+
+#[inline]
+pub fn hamming_distance(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+/// Scan `root` in parallel (`rayon`) for visually similar images within `max_distance` bits.
+pub fn find_similar_images(
+    root: &Path,
+    max_distance: u32,
+    cancel: &CancellationToken,
+) -> Vec<SimilarImageGroup> {
+    use rayon::prelude::*;
+    let candidates: Vec<PathBuf> = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.path().to_path_buf())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|s| crate::core::file_tools::is_image_ext(&s.to_ascii_lowercase()))
+                .unwrap_or(false)
+        })
+        .collect();
+
+    let hashed: Vec<(PathBuf, u64)> = candidates
+        .par_iter()
+        .filter_map(|p| {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            compute_dhash64(p).map(|h| (p.clone(), h))
+        })
+        .collect();
+
+    let mut groups: Vec<SimilarImageGroup> = Vec::new();
+    for (p, h) in hashed {
+        if let Some(g) = groups
+            .iter_mut()
+            .find(|g| hamming_distance(g.representative_hash, h) <= max_distance)
+        {
+            let dist = hamming_distance(g.representative_hash, h);
+            g.files.push((p, h, dist));
+        } else {
+            groups.push(SimilarImageGroup {
+                representative_hash: h,
+                files: vec![(p, h, 0)],
+            });
+        }
+    }
+    groups.retain(|g| g.files.len() >= 2);
+    groups
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::perf::cancellable_load::CancelGuard;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_dhash64_similar_vs_distinct() {
+        let dir = TempDir::new().unwrap();
+        let a = dir.path().join("a.png");
+        let a_small = dir.path().join("a_small.png");
+        let b = dir.path().join("b.png");
+
+        let mut img_a = image::RgbImage::new(128, 128);
+        let mut img_b = image::RgbImage::new(128, 128);
+        for (x, y, px) in img_a.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 2) as u8, (y * 2) as u8, 80]);
+        }
+        for (x, y, px) in img_b.enumerate_pixels_mut() {
+            *px = image::Rgb([(255 - x * 2) as u8, (x ^ y) as u8, ((x * 5) % 255) as u8]);
+        }
+        img_a.save(&a).unwrap();
+        image::DynamicImage::ImageRgb8(img_a)
+            .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+            .save(&a_small)
+            .unwrap();
+        img_b.save(&b).unwrap();
+
+        let ha = compute_dhash64(&a).unwrap();
+        let hs = compute_dhash64(&a_small).unwrap();
+        let hb = compute_dhash64(&b).unwrap();
+        assert!(hamming_distance(ha, hs) <= 4);
+        assert!(hamming_distance(ha, hb) > 10);
+
+        let guard = CancelGuard::new();
+        let groups = find_similar_images(dir.path(), 6, &guard.token());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].files.len(), 2);
+    }
 
     #[test]
     fn test_find_duplicates_identifies_exact_dupes_and_rejects_same_size_diff_content() {

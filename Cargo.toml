@@ -85,6 +85,12 @@ lopdf = "0.47"           # PDF metadata extraction
 pdfium-render = { version = "0.9", optional = true }    # PDF page rasterization (optional feature)
 pdf-render = "2.0.2"     # Pure-Rust PDF rasterizer fallback (no native DLL)
 jxl-oxide = "0.12"       # Pure-Rust JPEG XL (.jxl) decoder (no native C/nasm deps)
+oxipng = { version = "9", default-features = false, features = ["parallel"] }
+sha2 = "0.10"
+blake3 = "1.8"
+md-5 = "0.10"
+crc32fast = "1.4"
+regex = "1.11"
 rodio = "0.23"             # Preview video audio output (pure-Rust decode chain via MF PCM)
 betteroffice-docx = { version = "0.5", features = ["raster"] } # WYSIWYG DOCX pages: layout + raster to PNG
 betteroffice-xlsx = "0.5" # WYSIWYG XLSX sheets: formatted grid + raster to PNG

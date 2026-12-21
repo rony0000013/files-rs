@@ -632,11 +632,39 @@ fn maybe_persist_cache_throttled() {
     }
 }
 
+/// Returns `true` if `size_cache()` already has a clean root entry for `root`
+/// OR at least 25 cached subdirectories under `root`'s normalized prefix.
+/// Prevents redundant 5–10 min re-walks after restarts or binary updates.
+pub fn drive_has_cached_entries(root: &Path) -> bool {
+    let norm_root = normalize_key(root);
+    let prefix = {
+        let mut s = norm_root.to_string_lossy().to_ascii_lowercase();
+        if !s.ends_with(['\\', '/']) {
+            s.push(std::path::MAIN_SEPARATOR);
+        }
+        s
+    };
+    let guard = size_cache().read();
+    if guard.get(&norm_root).is_some_and(|e| !e.dirty) {
+        return true;
+    }
+    let mut hits = 0usize;
+    for k in guard.keys() {
+        let ks = k.to_string_lossy().to_ascii_lowercase();
+        if ks.starts_with(&prefix) {
+            hits += 1;
+            if hits >= 25 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns the subset of `roots` that exist, are non-rotational (SSD/NVMe), and are not
 /// already cleanly cached in `size_cache()`.
 pub fn uncached_non_rotational_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
     ensure_persistent_cache_loaded();
-    let guard = size_cache().read();
     roots
         .iter()
         .filter(|root| {
@@ -646,9 +674,7 @@ pub fn uncached_non_rotational_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
             if crate::platform::drives::is_rotational_drive(root) {
                 return false;
             }
-            let norm_root = normalize_key(root);
-            let is_cached = guard.get(&norm_root).is_some_and(|e| !e.dirty);
-            !is_cached
+            !drive_has_cached_entries(root)
         })
         .cloned()
         .collect()
@@ -693,11 +719,7 @@ pub fn index_all_drives_background_with_progress(
                 if !force_full && sequential {
                     return None;
                 }
-                let norm_root = normalize_key(&root);
-                if !force_full
-                    && cached_folder_count() > 0
-                    && size_cache().read().get(&norm_root).is_some_and(|e| !e.dirty)
-                {
+                if !force_full && cached_folder_count() > 0 && drive_has_cached_entries(&root) {
                     return None;
                 }
                 Some((root, sequential))

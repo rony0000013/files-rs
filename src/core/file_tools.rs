@@ -1053,24 +1053,20 @@ pub fn execute_tool_action(paths: &[PathBuf], action: &FileToolAction) -> Result
         }
         FileToolAction::OptimizePng => {
             let mut outputs = Vec::new();
+            let opts = oxipng::Options::from_preset(3);
             for src in paths {
-                let img = image::open(src)?.to_rgba8();
+                let raw_bytes = std::fs::read(src)?;
+                let optimized = oxipng::optimize_from_memory(&raw_bytes, &opts)
+                    .unwrap_or_else(|_| raw_bytes.clone());
                 let dir = src.parent().unwrap_or_else(|| Path::new("."));
                 let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
                 let out = unique_output_path(dir, &format!("{stem}_opt"), "png");
-                let file = std::fs::File::create(&out)?;
-                let enc = PngEncoder::new_with_quality(
-                    file,
-                    CompressionType::Best,
-                    PngFilterType::Adaptive,
-                );
-                image::ImageEncoder::write_image(
-                    enc,
-                    img.as_raw(),
-                    img.width(),
-                    img.height(),
-                    image::ExtendedColorType::Rgba8,
-                )?;
+                let to_write = if optimized.len() < raw_bytes.len() {
+                    &optimized
+                } else {
+                    &raw_bytes
+                };
+                std::fs::write(&out, to_write)?;
                 outputs.push(out);
             }
             Ok(outputs)
@@ -1321,12 +1317,15 @@ pub fn execute_tool_action(paths: &[PathBuf], action: &FileToolAction) -> Result
         FileToolAction::VideoToGif { fps, width } => {
             let ffmpeg = require_ffmpeg()?;
             let mut outputs = Vec::new();
-            let vf = format!("fps={fps},scale={width}:-1:flags=lanczos");
+            // 2-pass adaptive palette for gifski-class color fidelity & clean dithering
+            let fc = format!(
+                "fps={fps},scale={width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=floyd_steinberg"
+            );
             for src in paths {
                 let dir = src.parent().unwrap_or_else(|| Path::new("."));
                 let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
                 let out = unique_output_path(dir, stem, "gif");
-                run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-vf", &vf], &out)?;
+                run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-filter_complex", &fc], &out)?;
                 outputs.push(out);
             }
             Ok(outputs)
@@ -1460,19 +1459,27 @@ pub fn execute_tool_action(paths: &[PathBuf], action: &FileToolAction) -> Result
                     outputs.push(out);
                 } else if fmt == ImageTargetFormat::Png && *lossless_png_opt {
                     let rgba = img.to_rgba8();
-                    let file = std::fs::File::create(&out)?;
-                    let enc = PngEncoder::new_with_quality(
-                        file,
-                        CompressionType::Best,
-                        PngFilterType::Adaptive,
-                    );
-                    image::ImageEncoder::write_image(
-                        enc,
-                        rgba.as_raw(),
-                        rgba.width(),
-                        rgba.height(),
-                        image::ExtendedColorType::Rgba8,
-                    )?;
+                    let mut raw_png = Vec::new();
+                    {
+                        let enc = PngEncoder::new_with_quality(
+                            &mut raw_png,
+                            CompressionType::Best,
+                            PngFilterType::Adaptive,
+                        );
+                        image::ImageEncoder::write_image(
+                            enc,
+                            rgba.as_raw(),
+                            rgba.width(),
+                            rgba.height(),
+                            image::ExtendedColorType::Rgba8,
+                        )?;
+                    }
+                    let opts = oxipng::Options::from_preset(3);
+                    let final_bytes = oxipng::optimize_from_memory(&raw_png, &opts)
+                        .ok()
+                        .filter(|b| b.len() < raw_png.len())
+                        .unwrap_or(raw_png);
+                    std::fs::write(&out, final_bytes)?;
                     outputs.push(out);
                 } else {
                     save_image_format(&img, &out, fmt)?;
@@ -1498,8 +1505,10 @@ pub fn execute_tool_action(paths: &[PathBuf], action: &FileToolAction) -> Result
                 let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("media");
                 let out = unique_output_path(dir, &format!("{stem}_out"), &ext_lower);
                 if ext_lower == "gif" {
-                    let vf = format!("fps={gif_fps},scale={gif_width}:-1:flags=lanczos");
-                    run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-vf", &vf], &out)?;
+                    let fc = format!(
+                        "fps={gif_fps},scale={gif_width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=floyd_steinberg"
+                    );
+                    run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-filter_complex", &fc], &out)?;
                 } else if is_audio_ext(&ext_lower) {
                     let br = format!("{}k", (*audio_bitrate_kbps).clamp(64, 320));
                     run_ffmpeg(&ffmpeg, &["-y", "-i"], src, &["-vn", "-b:a", &br], &out)?;

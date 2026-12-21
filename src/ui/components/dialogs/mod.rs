@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub mod disk_usage_dialog;
 mod file_dialogs;
 pub mod file_tools_dialog;
+pub mod hash_checker_dialog;
 mod status_center;
 mod utility_dialogs;
 
@@ -72,6 +73,10 @@ pub enum DialogType {
     /// Filee-style parameter popover for Resize / Target-Size / PDF / GIF / Archive tools.
     FileTools {
         state: Box<file_tools_dialog::FileToolsDialogState>,
+    },
+    /// `hash-checker`-style single-pass multi-digest checksum verifier.
+    HashChecker {
+        state: Box<hash_checker_dialog::HashCheckerDialogState>,
     },
     ContextMenu {
         item_index: Option<usize>,
@@ -588,6 +593,9 @@ impl DialogsView {
             DialogType::FileTools { state } => {
                 Self::build_file_tools_dialog(state, view.clone()).into_any_element()
             }
+            DialogType::HashChecker { state } => {
+                Self::build_hash_checker_dialog(state, view.clone()).into_any_element()
+            }
             DialogType::ContextMenu {
                 item_index,
                 position,
@@ -766,7 +774,9 @@ impl DialogsView {
         let is_zoom = matches!(dialog, DialogType::ZoomSlider { .. });
         let is_self_framed = matches!(
             dialog,
-            DialogType::DiskUsage { .. } | DialogType::FileTools { .. }
+            DialogType::DiskUsage { .. }
+                | DialogType::FileTools { .. }
+                | DialogType::HashChecker { .. }
         );
         let is_popup_menu = matches!(
             dialog,
@@ -905,7 +915,9 @@ impl DialogsView {
         container = container.child(content);
 
         match dialog {
-            DialogType::DiskUsage { .. } | DialogType::FileTools { .. } => {
+            DialogType::DiskUsage { .. }
+            | DialogType::FileTools { .. }
+            | DialogType::HashChecker { .. } => {
                 // Self-framed full-viewport Fluent modals (avoid 400px default squish).
             }
             DialogType::ContextMenu { position, .. } => {

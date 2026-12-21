@@ -115,6 +115,25 @@ impl BulkRenameService {
         }
         results
     }
+
+    /// `nomino`-style regex capture-group batch rename preview (`$1`, `$2`, `${name}`).
+    pub fn preview_regex_rename(
+        items: &[String],
+        pattern: &str,
+        replacement: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let re = regex::Regex::new(pattern)?;
+        let mut out = Vec::new();
+        for name in items {
+            if re.is_match(name) {
+                let next = re.replace_all(name, replacement).into_owned();
+                if next != *name {
+                    out.push((name.clone(), next));
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +266,24 @@ mod tests {
         assert!(file3.exists());
 
         Ok(())
+    }
+
+    #[test]
+    fn test_preview_regex_capture_groups() {
+        let items = vec![
+            "IMG_2026_01.jpg".to_string(),
+            "IMG_2026_02.jpg".to_string(),
+            "notes.txt".to_string(),
+        ];
+        let out = BulkRenameService::preview_regex_rename(
+            &items,
+            r"IMG_(?P<year>\d{4})_(\d{2})\.jpg",
+            "${year}-photo-$2.jpg",
+        )
+        .unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], ("IMG_2026_01.jpg".to_string(), "2026-photo-01.jpg".to_string()));
+        assert_eq!(out[1], ("IMG_2026_02.jpg".to_string(), "2026-photo-02.jpg".to_string()));
     }
 
     #[test]

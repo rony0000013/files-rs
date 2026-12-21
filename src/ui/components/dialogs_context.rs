@@ -419,6 +419,24 @@ impl crate::ui::components::dialogs::DialogsView {
                 items_acc_h += 32.0;
             }
 
+            // Verify Checksums (SHA-256, BLAKE3, MD5, CRC32, SHA-512) for single files
+            if !is_dir && let Some(ref p) = selected_path {
+                let target_file = p.as_path().to_path_buf();
+                let v_hc = v_sub.clone();
+                items.push(Self::context_menu_item(
+                    "\u{E72E}",
+                    "Verify Checksums…",
+                    move |_, _, cx| {
+                        let f = target_file.clone();
+                        v_hc.update(cx, |this, cx| {
+                            this.state.active_dialog = None;
+                            this.open_hash_checker(f, cx);
+                        });
+                    },
+                ).into_any_element());
+                items_acc_h += 32.0;
+            }
+
             // Analyze Disk Usage (WizTree-style 2D squarified treemap) for folders
             if is_dir && let Some(ref p) = selected_path {
                 let target_dir = p.as_path().to_path_buf();

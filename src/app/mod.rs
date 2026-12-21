@@ -378,10 +378,20 @@ impl AppWindow {
             .iter()
             .cloned()
             .collect();
-        for p in expanded_on_start {
-            window_view.load_sidebar_tree_children(p, cx);
+        {
+            let weak_init = cx.weak_entity();
+            let mut async_cx = cx.to_async();
+            cx.foreground_executor()
+                .spawn(async move {
+                    let _ = weak_init.update(&mut async_cx, |this, cx| {
+                        for p in expanded_on_start {
+                            this.load_sidebar_tree_children(p, cx);
+                        }
+                        this.load_sidebar_shell_icons(cx);
+                    });
+                })
+                .detach();
         }
-        window_view.load_sidebar_shell_icons(cx);
 
         // Background 10s drive capacity & hot-plug refresh so Home drive bars stay live
         {

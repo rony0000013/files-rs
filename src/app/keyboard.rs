@@ -897,6 +897,30 @@ impl AppWindow {
             return;
         }
 
+        if matches!(self.state.active_dialog, Some(DialogType::HashChecker { .. })) {
+            let opts = crate::ui::components::text_input::TextInputKeyOptions {
+                allow_copy: true,
+                ..Default::default()
+            };
+            let outcome = match self.state.active_dialog {
+                Some(DialogType::HashChecker { ref mut state }) => {
+                    state.expected_input.handle_keystroke(keystroke, cx, &opts)
+                }
+                _ => crate::ui::components::text_input::TextInputKeyOutcome::Ignored,
+            };
+            match outcome {
+                crate::ui::components::text_input::TextInputKeyOutcome::Cancelled => {
+                    self.close_dialog(cx);
+                }
+                crate::ui::components::text_input::TextInputKeyOutcome::Changed
+                | crate::ui::components::text_input::TextInputKeyOutcome::Handled => {
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+
         if matches!(self.state.active_dialog, Some(DialogType::FileTools { .. })) {
             let opts = crate::ui::components::text_input::TextInputKeyOptions {
                 allow_copy: true,

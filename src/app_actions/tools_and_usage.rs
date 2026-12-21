@@ -263,6 +263,44 @@ impl AppWindow {
         }
     }
 
+    /// Open the `hash-checker`-style multi-digest checksum verifier for `path`.
+    pub fn open_hash_checker(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        use crate::ui::components::dialogs::hash_checker_dialog::HashCheckerDialogState;
+        let next_req_id = match &self.state.active_dialog {
+            Some(DialogType::HashChecker { state }) => state.request_id.wrapping_add(1),
+            _ => 1u64,
+        };
+        self.state.active_dialog = Some(DialogType::HashChecker {
+            state: Box::new(HashCheckerDialogState::new(path.clone(), next_req_id)),
+        });
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            crate::core::hash_checker::compute_all_hashes(&path, &cancel)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Some(DialogType::HashChecker { ref mut state }) =
+                        this.state.active_dialog
+                        && state.request_id == next_req_id
+                    {
+                        state.loading = false;
+                        match res {
+                            Ok(report) => state.report = Some(report),
+                            Err(e) => state.error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
+
     /// Execute a Filee-style local file tool action off the UI thread with Status Center feedback.
     pub fn run_file_tool_action(
         &mut self,
