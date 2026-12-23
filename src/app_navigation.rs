@@ -362,6 +362,74 @@ impl AppWindow {
         }
         cx.notify();
 
+        let path_raw = path.as_path().to_string_lossy().into_owned();
+        if crate::storage::remote_vfs::is_remote_uri(&path_raw) {
+            self.stop_file_watcher(is_secondary);
+            let target_view = self.state.pane_view_mut(pane_focus);
+            target_view.target = crate::ui::views::main_view::ViewTarget::Directory(path.clone());
+            target_view.primary_path = path.clone();
+            target_view.loading = true;
+            let weak = cx.weak_entity();
+            let mut async_cx = cx.to_async();
+            let cancel_tok = cancel_token.clone();
+            let bg = cx.background_executor().spawn(async move {
+                let parsed = crate::storage::remote_vfs::parse_remote_uri(&path_raw)?;
+                crate::storage::remote_vfs::list_remote_dir(&parsed)
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    let res = bg.await;
+                    if cancel_tok.is_cancelled() {
+                        return;
+                    }
+                    let _ = weak.update(&mut async_cx, |this, cx| {
+                        match res {
+                            Ok(entries) => {
+                                let items: Vec<crate::domain::metadata::FileItem> = entries
+                                    .into_iter()
+                                    .map(|e| crate::domain::metadata::FileItem {
+                                        name: e.name,
+                                        path: FilesPath::from(std::path::PathBuf::from(e.uri)),
+                                        file_type: if e.is_dir {
+                                            crate::storage::storage::FileType::Directory
+                                        } else {
+                                            crate::storage::storage::FileType::File
+                                        },
+                                        size: e.size,
+                                        is_hidden: false,
+                                        is_system: false,
+                                        modified: None,
+                                        created: None,
+                                        tags: Vec::new(),
+                                        cloud_status: Default::default(),
+                                    })
+                                    .collect();
+                                let tv = this.state.pane_view_mut(pane_focus);
+                                tv.items = items.clone();
+                                tv.loading = false;
+                                tv.bump_items_revision();
+                                this.state.pane_file_items(pane_focus).update(cx, |m, _| {
+                                    m.items = items;
+                                    m.selected_indices.clear();
+                                });
+                            }
+                            Err(err) => {
+                                this.state.pane_view_mut(pane_focus).loading = false;
+                                this.state.status_center.push_notification(
+                                    "Remote VFS Error",
+                                    err.to_string(),
+                                    crate::ui::components::status_center::NotificationSeverity::Error,
+                                    None,
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            return;
+        }
+
         let maybe_archive = !is_home
             && !is_recycle_bin
             && crate::storage::archive_service::ArchiveService::has_archive_ancestor(

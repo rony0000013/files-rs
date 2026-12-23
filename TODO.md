@@ -107,4 +107,5 @@
 - [x] **Arbitrary N-Depth Miller Ancestor Column Strip** — Compact clickable ancestor columns to the left of Col 1 (`src/ui/views/columns_view.rs`).
 - [x] **Cloud Storage Per-File Hydration Actions** — `"Always keep on this device"` (`FILE_ATTRIBUTE_PINNED`) & `"Free up space"` (`FILE_ATTRIBUTE_UNPINNED`) in item context menu (`cloud_filter_service.rs`, `context_menu_recycle.rs`, `dialogs_context.rs`).
 - [x] **Full Interactive Git Workflow UI** — Stage/unstage/stage-all/commit, branch create/checkout, commit history, and `Fetch`/`Pull`/`Push` inside the 3-tab StatusBar Git popover (`git_service.rs`, `status_bar.rs`, `tools_and_usage.rs`, `keyboard.rs`).
-- [ ] **Remaining Optional Gaps** — FTP / SFTP / WebDAV / S3 remote VFS, GitHub OAuth flow, and Spec 05 feature-gated `semantic-gguf` / `semantic-onnx` inference adapters.
+- [x] **Remote VFS Protocols (`FTP` / `FTPS` / `SFTP` / `WebDAV` / `WebDAVS` / `S3`)** — `src/storage/remote_vfs.rs` URI & listing parsers (`quick-xml` PROPFIND, Unix `ls -l`, `aws s3 ls`), off-thread listing/download, wired into `AppWindow::navigate_pane`.
+- [ ] **Remaining Optional Gap** — Spec 05 feature-gated `semantic-gguf` / `semantic-onnx` inference adapters (plus optional GitHub OAuth flow).
