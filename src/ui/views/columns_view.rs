@@ -538,6 +538,74 @@ impl MainViewState {
             .w_full()
             .h_full()
             .overflow_hidden()
+            // ── Arbitrary N-Depth Miller Ancestor Column Strip (directories above Col 1 parent)
+            .children({
+                let mut ancestors: Vec<FilesPath> = Vec::new();
+                if let Some(parent) = self.primary_path.as_path().parent() {
+                    let mut cur = parent.parent();
+                    while let Some(a) = cur {
+                        ancestors.push(FilesPath::from(a.to_path_buf()));
+                        cur = a.parent();
+                    }
+                }
+                ancestors.reverse();
+                ancestors.into_iter().enumerate().map(|(depth, anc_path)| {
+                    let label = anc_path
+                        .as_path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| anc_path.as_path().to_string_lossy().into_owned());
+                    let v_nav = view.clone();
+                    let nav_target = anc_path.clone();
+                    div()
+                        .id(("miller-ancestor-col", depth))
+                        .w(px(34.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_between()
+                        .py(px(8.0))
+                        .cursor_pointer()
+                        .bg(rgba(0xFFFFFF04u32))
+                        .border_r(px(1.0))
+                        .border_color(rgba(UiConstants::DIVIDER_RGBA))
+                        .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            let t = nav_target.clone();
+                            v_nav.update(cx, |this, cx| {
+                                this.focus_pane(pane_focus, cx);
+                                this.navigate_pane(t, pane_focus, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_family(UiConstants::FONT_MDL2)
+                                .text_color(rgb(0xF5B942u32))
+                                .child("\u{E8B7}"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                .overflow_hidden()
+                                .w(px(28.0))
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .font_family(UiConstants::FONT_MDL2)
+                                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                .child("\u{E76C}"),
+                        )
+                })
+            })
             // ── Column 1: Parent directory Miller column (resizable + zoom-scaled + draggable)
             .child(
                 div()

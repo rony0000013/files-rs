@@ -796,6 +796,123 @@ impl AppWindow {
                     self.update_search(q, cx);
                     return;
                 }
+                if raw.starts_with('~') {
+                    let enabled = self.state.settings.read(cx).config().search_indexing.enabled;
+                    self.state.nav_bar.exit_search_or_palette();
+                    if !enabled {
+                        self.state.status_center.push_notification(
+                            "Semantic / X-Ray Search",
+                            "Enable Semantic Search & IMDb X-Ray in Settings → Advanced to use `~` queries.".to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Info,
+                            None,
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    let parsed = crate::core::semantic_db::parse_semantic_query(&raw);
+                    let raw_query = raw.clone();
+                    let db_path = dirs::data_dir()
+                        .unwrap_or_else(|| std::path::PathBuf::from("."))
+                        .join("files-rs")
+                        .join("semantic.db");
+                    let this_weak = cx.entity().downgrade();
+                    let mut async_cx = cx.to_async();
+                    let bg = cx.background_executor().spawn(async move {
+                        if !db_path.is_file() {
+                            return None;
+                        }
+                        let db = crate::core::semantic_db::SemanticDb::open(&db_path).ok()?;
+                        let hits = db.search_fts(&parsed, 30).ok()?;
+                        if hits.is_empty() {
+                            return Some((hits, Vec::new()));
+                        }
+                        let matched_items: Vec<FileItem> = hits
+                            .iter()
+                            .filter_map(|h| {
+                                let p = std::path::PathBuf::from(&h.path);
+                                let md = std::fs::metadata(&p).ok()?;
+                                let name = p
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| h.title.clone());
+                                Some(FileItem {
+                                    name,
+                                    path: FilesPath::from(p),
+                                    file_type: FileType::File,
+                                    size: md.len(),
+                                    is_hidden: false,
+                                    is_system: false,
+                                    modified: md.modified().ok(),
+                                    created: md.created().ok(),
+                                    tags: h.matched_characters.clone(),
+                                    cloud_status: Default::default(),
+                                })
+                            })
+                            .collect();
+                        Some((hits, matched_items))
+                    });
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            let res = bg.await;
+                            let _ = this_weak.update(&mut async_cx, |this, cx| {
+                                if let Some((hits, matched_items)) = res
+                                    && !hits.is_empty()
+                                {
+                                    let summary: Vec<String> = hits
+                                        .iter()
+                                        .take(3)
+                                        .map(|h| {
+                                            let ts = crate::core::semantic_db::format_timestamp_ms(h.start_ms);
+                                            let who = if h.matched_characters.is_empty() {
+                                                String::new()
+                                            } else {
+                                                format!(" [{}]", h.matched_characters.join(", "))
+                                            };
+                                            format!("{}{} @ {ts}", h.title, who)
+                                        })
+                                        .collect();
+                                    let first = &hits[0];
+                                    let target = FilesPath::from(std::path::PathBuf::from(&first.path));
+                                    this.state.status_center.push_notification(
+                                        format!("DigUp / X-Ray: {} match(es)", hits.len()),
+                                        summary.join(" • "),
+                                        crate::ui::components::status_center::NotificationSeverity::Info,
+                                        Some(target.clone()),
+                                    );
+                                    if matched_items.len() > 1 {
+                                        this.state.main_view.search_state.is_searching = true;
+                                        this.state.main_view.search_state.query = raw_query;
+                                        if this.state.main_view.search_state.pre_search_items.is_none() {
+                                            this.state.main_view.search_state.pre_search_items =
+                                                Some(this.state.main_view.items.clone());
+                                        }
+                                        this.state.main_view.items = matched_items.clone();
+                                        this.state.main_view.bump_items_revision();
+                                        this.state.file_items.update(cx, |m, _| {
+                                            m.items = matched_items;
+                                            m.selected_indices.clear();
+                                        });
+                                        cx.notify();
+                                        return;
+                                    }
+                                    execute_path_action(this, target, ctrl, shift, alt, cx);
+                                    if first.start_ms > 0 {
+                                        this.seek_preview_video_ms(first.start_ms, cx);
+                                    }
+                                    return;
+                                }
+                                this.state.status_center.push_notification(
+                                    "Semantic / X-Ray Search",
+                                    format!("No indexed matches for \"{raw_query}\""),
+                                    crate::ui::components::status_center::NotificationSeverity::Info,
+                                    None,
+                                );
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    return;
+                }
 
                 let expanded = crate::domain::search::expand_path_input(&raw);
                 self.state.nav_bar.exit_search_or_palette();

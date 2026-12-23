@@ -458,6 +458,100 @@ impl crate::ui::components::dialogs::DialogsView {
                 )
             })
             .child({
+                let rec = crate::core::model_registry::recommend_tier(
+                    &crate::core::model_registry::detect_hardware_profile(),
+                );
+                let desc = format!(
+                    "Auto-detected: {} • {} + {} + {} ({}-d {:?}, {} B/vec) • Disabled by default for <80 MB idle RAM",
+                    rec.tier.label(),
+                    rec.embedder_id,
+                    rec.face_detector_id,
+                    rec.face_embedder_id,
+                    rec.mrl_dims,
+                    rec.vector_dtype,
+                    rec.bytes_per_vector,
+                );
+                let v_add = view.clone();
+                let v_index = view.clone();
+                let mut semantic_items: Vec<AnyElement> = vec![
+                    Self::settings_expander_row(
+                        "IMDb X-Ray character timelines",
+                        Some("Match recurring faces across scene keyframes on allowlisted folders"),
+                        Self::settings_toggle_switch(
+                            config.search_indexing.xray_enabled,
+                            "xray_enabled",
+                            view.clone(),
+                        ),
+                    )
+                    .into_any_element(),
+                    Self::settings_expander_row(
+                        "Indexed folder allowlist",
+                        Some(&format!(
+                            "{} folder(s) opted in • Tier 1 FTS5 metadata & subtitle indexing",
+                            config.search_indexing.allowlist_folders.len()
+                        )),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(Self::build_compact_btn(
+                                "+ Add Current Folder",
+                                false,
+                                move |_, _, cx| {
+                                    v_add.update(cx, |this, cx| {
+                                        this.add_semantic_index_current_folder(cx);
+                                    });
+                                },
+                            ))
+                            .child(Self::build_compact_btn(
+                                "Index Now",
+                                config.search_indexing.enabled
+                                    && !config.search_indexing.allowlist_folders.is_empty(),
+                                move |_, _, cx| {
+                                    v_index.update(cx, |this, cx| {
+                                        this.run_semantic_tier1_index_now(cx);
+                                    });
+                                },
+                            )),
+                    )
+                    .into_any_element(),
+                ];
+                for folder in &config.search_indexing.allowlist_folders {
+                    let f_remove = folder.clone();
+                    let v_rem = view.clone();
+                    semantic_items.push(
+                        Self::settings_expander_row(
+                            folder,
+                            Some("Included in semantic.db Tier 1 indexing"),
+                            Self::build_compact_btn("Remove", false, move |_, _, cx| {
+                                let target = f_remove.clone();
+                                v_rem.update(cx, |this, cx| {
+                                    this.remove_semantic_index_folder(target, cx);
+                                });
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                Self::settings_expander(
+                    "advanced_semantic_xray",
+                    data.ui_state.is_expanded("advanced_semantic_xray"),
+                    "\u{E721}",
+                    "Semantic Search & IMDb X-Ray (Opt-In)",
+                    Some(&desc),
+                    Some(
+                        Self::settings_toggle_switch(
+                            config.search_indexing.enabled,
+                            "search_indexing_enabled",
+                            view.clone(),
+                        )
+                        .into_any_element(),
+                    ),
+                    semantic_items,
+                    view.clone(),
+                )
+            })
+            .child({
                 let modes = [
                     ("both", "Both"),
                     ("radial", "Radial Dial"),

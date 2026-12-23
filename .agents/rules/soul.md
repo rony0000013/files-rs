@@ -13,11 +13,11 @@ A fast, memory-efficient, cross-platform, idiomatic Rust port of the `Files` (`F
 
 ## Core Stack (Rust 2024 Edition)
 
-- **UI & GPU Pipeline:** `gpui = "0.2.2"` (DirectX / Metal / Vulkan / Blade hardware-accelerated rendering, `uniform_list` for flat views, `render_virtualized_grouped_list` for variable-height grouped views).
-- **Window Vibrancy & Mica:** `window-vibrancy = "0.8.1"` (`apply_tabbed` for Mica Alt, `apply_mica` for standard Mica) paired with `WindowBackgroundAppearance::Opaque` (or `Transparent` when `transparent_window` is enabled) and in-app `wallpaper_mica` compositing.
-- **Async & Parallel Runtime:** `tokio = "1.53"`, `rayon = "1.12"`, `jwalk = "0.9.0"`.
-- **Database & Caching:** `rusqlite = "0.40"` (bundled SQLite for `tags.db`, with automatic `:memory:` fallback), `lru = "0.18"` (strictly bounded in-memory caches).
-- **Windows Shell Interop (`[target.'cfg(windows)'.dependencies]`):** `windows = "0.62"`, `windows-core = "0.62"`, `winreg = "0.56"`.
+- **UI & GPU Pipeline:** `gpui = "0.3.0"` + `gpui_platform = "0.3.0"` (DirectX / Metal / Vulkan / Blade hardware-accelerated rendering, `uniform_list` for flat views, `render_virtualized_grouped_list` for variable-height grouped views).
+- **Window Vibrancy & Mica:** In-app `wallpaper_mica` compositing paired with `WindowBackgroundAppearance::Opaque` (or `Transparent` when `transparent_window` is enabled) and translucent Fluent surface layering.
+- **Async & Parallel Runtime:** `tokio = "1.55"`, `rayon = "1.12"`, `walkdir = "3.1.1"`, `notify = "9.0.1"`.
+- **Database & Caching:** `rusqlite = "0.44"` (bundled SQLite for `tags.db` and `semantic.db` FTS5, with automatic `:memory:` fallback), `lru = "0.19"` (strictly bounded in-memory caches), `parking_lot = "0.13"`.
+- **Windows Shell Interop (`[target.'cfg(windows)'.dependencies]`):** `windows = "0.101"`, `windows-core = "0.101"`, `winreg = "0.56"`.
 
 ## Non-Negotiable Engineering Invariants
 

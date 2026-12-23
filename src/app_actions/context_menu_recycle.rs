@@ -651,6 +651,106 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Mark selected cloud-synced items as "Always keep on this device" (`FILE_ATTRIBUTE_PINNED`).
+    pub fn cloud_always_keep_on_device(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let mut ok = 0usize;
+            let mut last_err = None;
+            for p in paths {
+                match crate::platform::cloud_filter_service::CloudFilterService::pin_always_keep_local(
+                    &crate::core::path_util::FilesPath::from(p),
+                ) {
+                    Ok(()) => ok += 1,
+                    Err(e) => last_err = Some(e.to_string()),
+                }
+            }
+            (ok, last_err)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let (ok, err) = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    let (msg, sev) = match err {
+                        Some(e) if ok == 0 => (
+                            e,
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                        ),
+                        Some(e) => (
+                            format!("Pinned {ok} item(s); last error: {e}"),
+                            crate::ui::components::status_center::NotificationSeverity::Warning,
+                        ),
+                        None => (
+                            format!("Pinned {ok} item(s) to stay available offline."),
+                            crate::ui::components::status_center::NotificationSeverity::Success,
+                        ),
+                    };
+                    this.state.status_center.push_notification(
+                        "Always keep on this device",
+                        msg,
+                        sev,
+                        None,
+                    );
+                    this.refresh(cx);
+                });
+            })
+            .detach();
+    }
+
+    /// Mark selected cloud-synced items as "Free up space" (`FILE_ATTRIBUTE_UNPINNED`).
+    pub fn cloud_free_up_space(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let mut ok = 0usize;
+            let mut last_err = None;
+            for p in paths {
+                match crate::platform::cloud_filter_service::CloudFilterService::unpin_free_up_space(
+                    &crate::core::path_util::FilesPath::from(p),
+                ) {
+                    Ok(()) => ok += 1,
+                    Err(e) => last_err = Some(e.to_string()),
+                }
+            }
+            (ok, last_err)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let (ok, err) = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    let (msg, sev) = match err {
+                        Some(e) if ok == 0 => (
+                            e,
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                        ),
+                        Some(e) => (
+                            format!("Unpinned {ok} item(s); last error: {e}"),
+                            crate::ui::components::status_center::NotificationSeverity::Warning,
+                        ),
+                        None => (
+                            format!("Marked {ok} item(s) as online-only to free up space."),
+                            crate::ui::components::status_center::NotificationSeverity::Success,
+                        ),
+                    };
+                    this.state.status_center.push_notification(
+                        "Free up space",
+                        msg,
+                        sev,
+                        None,
+                    );
+                    this.refresh(cx);
+                });
+            })
+            .detach();
+    }
+
     pub fn enter_compact_overlay(&mut self, cx: &mut Context<Self>) {
         tracing::info!("Entering compact overlay mode");
         let current_mode = if self.state.is_fullscreen {
@@ -659,8 +759,36 @@ impl AppWindow {
             crate::ui::components::compact_overlay::WindowMode::Normal
         };
         self.state.compact_overlay.enter(current_mode);
-        // Compact mode hides sidebar for minimal UI
         self.state.sidebar_visible = false;
+        #[cfg(windows)]
+        if self.state.window_hwnd != 0 {
+            let hwnd_raw = self.state.window_hwnd;
+            use windows::Win32::Foundation::{HWND, RECT};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOMOVE, SWP_SHOWWINDOW,
+            };
+            let hwnd = HWND(hwnd_raw as *mut _);
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                self.state.compact_overlay.saved_rect = Some((
+                    rc.left,
+                    rc.top,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                ));
+            }
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    rc.left,
+                    rc.top,
+                    420,
+                    340,
+                    SWP_NOMOVE | SWP_SHOWWINDOW,
+                )
+            };
+        }
         cx.notify();
     }
 
@@ -668,6 +796,33 @@ impl AppWindow {
         tracing::info!("Exiting compact overlay mode");
         if let Some(_mode) = self.state.compact_overlay.exit() {
             self.state.sidebar_visible = true;
+            #[cfg(windows)]
+            if self.state.window_hwnd != 0 {
+                let hwnd_raw = self.state.window_hwnd;
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPos, HWND_NOTOPMOST, SWP_NOMOVE, SWP_SHOWWINDOW,
+                };
+                let hwnd = HWND(hwnd_raw as *mut _);
+                let (w, h) = self
+                    .state
+                    .compact_overlay
+                    .saved_rect
+                    .take()
+                    .map(|(_, _, w, h)| (w.max(600), h.max(400)))
+                    .unwrap_or((1200, 760));
+                let _ = unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        w,
+                        h,
+                        SWP_NOMOVE | SWP_SHOWWINDOW,
+                    )
+                };
+            }
         }
         cx.notify();
     }

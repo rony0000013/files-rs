@@ -1,6 +1,6 @@
 # 01 — Architecture Audit & Code Rectification Report (`files-rs` GPUI Edition)
 
-**Target Repository:** `files-rs` (Rust `edition = "2024"`, `gpui = "0.2.2"`, `window-vibrancy = "0.8.1"`, `tokio = "1.53"`, `rayon = "1.12"`, `jwalk = "0.9.0"`, `git2 = "0.21.0"`, `rusqlite = "0.40"`, `lru = "0.18"`, `zip = "9.0.3"`, `lopdf = "0.45"`, `pdfium-render = "0.9"`, `rodio = "0.23"`, `betteroffice-{docx,xlsx,pptx} = "0.3"`, `sentry = "0.49"`, `[target.'cfg(windows)'.dependencies]`: `windows = "0.62"`, `windows-core = "0.62"`, `winreg = "0.56"`)  
+**Target Repository:** `files-rs` + `crates/files-core` (Rust `edition = "2024"`, `gpui = "0.3.0"`, `gpui_platform = "0.3.0"`, `tokio = "1.55"`, `rayon = "1.12"`, `walkdir = "3.1.1"`, `notify = "9.0.1"`, `parking_lot = "0.13"`, `git2 = "0.22.0"`, `rusqlite = "0.44"`, `lru = "0.19"`, `zip = "9.10.1"`, `sevenz-rust2 = "0.30"`, `lzma-rust2 = "0.27"`, `oxipng = "10"`, `sha2 = "0.11"`, `md-5 = "0.11"`, `lopdf = "0.48"`, `pdf-render = "2.0.2"`, `pdfium-render = "0.9"` [optional], `rodio = "0.23"`, `betteroffice-{docx,xlsx,pptx} = "0.5"`, `quick-xml = "0.43"`, `resvg = "0.49"`, `sentry = "0.49"` [optional], `[target.'cfg(windows)'.dependencies]`: `windows = "0.101"`, `windows-core = "0.101"`, `winreg = "0.56"`)  
 **Reference Baselines:**
 - **Visual, UX & Feature Reference:** `Files-community/` (`Files.App` WinUI 3 / Windows App SDK)
 - **GPU Rendering & Layout Reference:** `zed/` (`crates/gpui` hybrid immediate/retained GPU UI, `uniform_list`, Taffy layout)
@@ -10,13 +10,13 @@
 
 ## 1. Executive Summary
 
-An exhaustive file-by-file audit of the `files-rs` codebase (**160 Rust source files** across `src/core/`, `src/domain/`, `src/storage/`, `src/platform/`, `src/config/`, `src/localization/`, `src/ui/`, `src/wallpaper_mica.rs`, and `src/app*.rs`) was conducted against the four core technical mandates:
+An exhaustive audit of the `files-rs` workspace (**`files-rs` (`src/core/`, `src/domain/`, `src/storage/`, `src/platform/`, `src/config/`, `src/localization/`, `src/ui/`, `src/wallpaper_mica.rs`, `src/app/`, `src/app_actions/`, `src/app*.rs`) + `crates/files-core/src/` (20 headless core modules)**) was conducted against the four core technical mandates:
 1. **Visual & Behavioral Parity with `Files-community`** (Windows 11 Fluent Unibody Design, DWM + `wallpaper_mica` compositing, `Segoe UI Variable Text`, `Segoe Fluent Icons`, `#FFFFFF0F` 1px card strokes, natural alphanumeric sorting, real timestamp formatting, and Git status badges).
 2. **Locked >120 FPS / 144 Hz Frame Pacing** (`< 6.94 ms` frame budget, single-clock VSync smooth-scroll & spring physics, WinUI 3 cubic-bezier easing, `uniform_list` virtualization for flat views, and binary-searched windowed `render_virtualized_grouped_list` for variable-height grouped views).
 3. **Ultra-Low Memory Footprint** (`< 60–80 MB` active working set on standard folders, `< 120 MB` on 50,000+ file directories, bounded `<= 32 MB` raw RGBA thumbnail cache, `4,096`-entry `ThumbnailCache`, `8,192`-entry `AppState::icon_cache`, `256`-entry `tab_thumbnail_cache`).
 4. **Cross-Platform Portability & Zero Main-Thread Blocking** (clean `#[cfg(windows)]` target separation so Windows, macOS, and Linux build cleanly; cooperative `CancelGuard` cancellation across both Primary and Secondary panes; $O(1)$-indexed batch metadata enrichment; offloaded Win32 COM/RecycleBin/classic-menu/preview workers; and single-pass Git repository status scanning).
 
-Critical/high-severity bugs identified across audits (`2026-10` and `2026-11`) have been rectified directly in `src/` and `examples/`, dead duplicate code and orphaned files (`minimal_list_view.rs`, `icons.rs`, `file_operation_dialog.rs`, `locales/en.ftl`) removed, zero-warning `cargo check --all-targets` and `cargo clippy --all-targets -- -D warnings` enforced, and the unit test suite (`1,183` passed, `24` ignored, `0` failed) verified.
+Critical/high-severity bugs identified across audits (`2026-10` through `2026-12`) have been rectified directly in `src/` and `crates/files-core/src/`, dead duplicate code and orphaned files (`minimal_list_view.rs`, `icons.rs`, `file_operation_dialog.rs`, `locales/en.ftl`) removed, zero-warning `cargo check --workspace --all-targets` and `cargo clippy --workspace --all-targets -- -D warnings` enforced, and the workspace unit test suite (`1,280` passed: `136` in `files-core` + `1,144` in `files-rs`, `25` ignored, `0` failed) verified.
 
 ---
 
@@ -81,7 +81,7 @@ Critical/high-severity bugs identified across audits (`2026-10` and `2026-11`) h
 ### 3.1 Verification Hygiene
 - Resolved test-safety hazards so `cargo test --lib` does not spawn destructive dialogs or shell commands (`format_drive_service`, `network_locations_service` gated appropriately under `#[cfg(test)]`).
 - Restored SemVer/fallback assertions in `core::update_service` and real byte-length/path assertions across `core/`, `domain/`, `storage/`, and `ui/`.
-- Current `cargo test --lib` suite runs **1,207 unit & integration tests** (`1,183` passed, `0` failed, `24` ignored Windows-interactive/shell tests).
+- Current `cargo test --workspace --lib` suite runs **1,305 unit & integration tests** (**1,280 passed** = `136` in `files-core` + `1,144` in `files-rs`, **0 failed**, **25 ignored** Windows-interactive/shell tests).
 
 ### 3.2 High-Signal Production Tests Added & Active in `src/`
 - `src/ui/views/helpers.rs`: `test_natural_cmp_numeric_ordering`, `test_natural_cmp_leading_zeros`, `test_format_system_time_epoch_and_none`, `bench_natural_sort_50k_filenames_under_budget`

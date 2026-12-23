@@ -1,7 +1,7 @@
 # 03 — GPUI Frontend & Fluent Design Specification (`files-rs`)
 
 **Target Modules:** `src/main.rs`, `src/wallpaper_mica.rs`, `src/app_render.rs`, `src/ui/constants.rs`, `src/ui/components/`, `src/ui/views/`  
-**Framework:** Zed's `gpui = "0.2.2"` + `window-vibrancy = "0.8.1"`  
+**Framework:** Zed's `gpui = "0.3.0"` + `gpui_platform = "0.3.0"` + in-app `wallpaper_mica`  
 **Visual Target:** `Files-community` (Windows 11 WinUI 3 Fluent Design) at locked **120+ FPS / 144 Hz** (`< 6.94 ms` frame time)
 
 ---
@@ -9,38 +9,14 @@
 ## 1. Windows 11 Mica / Mica Alt & Translucent Surface Architecture
 
 ### 1.1 Window Creation & DWM Backdrop (`src/main.rs` & `src/wallpaper_mica.rs`)
-GPUI `0.2.2` defines `WindowBackgroundAppearance::{Opaque, Transparent, Blurred}` (there are **no** `MicaAltBackdrop` or `MicaBackdrop` variants in GPUI `0.2.2`). Both `Transparent` (`TRANSPARENTGRADIENT`) and `Blurred` (`ACRYLICBLURBEHIND`) install legacy Win32 accent policies that fight `DWMWA_SYSTEMBACKDROP_TYPE` and composite opaque. Therefore `src/main.rs` uses:
+`files-rs` uses `gpui = "0.3.0"` (`gpui_platform = "0.3.0"`). `WindowBackgroundAppearance::{Opaque, Transparent, Blurred}` legacy Win32 accent policies can fight `DWMWA_SYSTEMBACKDROP_TYPE` and composite opaque. Therefore `src/main.rs` uses:
 1. Read `appearance.mica_enabled`, `appearance.mica_alt`, and `appearance.transparent_window` from `AppConfig`.
 2. Set `WindowOptions::window_background`:
    - `WindowBackgroundAppearance::Transparent` when `transparent_window` is `true`
    - `WindowBackgroundAppearance::Opaque` (`ACCENT_DISABLED` — clean DWM composition slate) otherwise
 3. Inside `cx.open_window(...)` on `#[cfg(windows)]`:
-```rust
-#[cfg(windows)]
-{
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    if let Ok(h) = window.window_handle()
-        && let RawWindowHandle::Win32(w) = h.as_raw()
-    {
-        let hwnd_raw = w.hwnd.get();
-        files_rs::platform::windows::shell::apply_window_icon(hwnd_raw);
-        if mica_enabled {
-            files_rs::wallpaper_mica::set_main_hwnd(hwnd_raw);
-        }
-    }
-    if mica_enabled {
-        if mica_alt {
-            let _ = window_vibrancy::apply_tabbed(&*window, Some(true));
-        } else {
-            let _ = window_vibrancy::apply_mica(&*window, Some(true));
-        }
-        // In-app blurred-wallpaper backdrop slid per-frame from live window bounds
-        files_rs::wallpaper_mica::prime();
-        std::thread::spawn(files_rs::wallpaper_mica::ensure_async);
-        std::thread::spawn(files_rs::wallpaper_mica::watch_source);
-    }
-}
-```
+   - Apply the window icon via `files_rs::platform::windows::shell::apply_window_icon(hwnd_raw)`.
+   - When `mica_enabled` is true, register the HWND with `files_rs::wallpaper_mica::set_main_hwnd(hwnd_raw)`, prime the blurred wallpaper cache (`wallpaper_mica::prime()`), and spawn `ensure_async` / `watch_source` background threads so Mica/Mica Alt backdrop slides smoothly per-frame from live window bounds without requiring `window-vibrancy`.
 
 ### 1.2 Semantic Fluent Color & Typography Tokens (`src/ui/constants.rs`)
 Note: GPUI `rgba(u32)` expects **`0xRRGGBBAA`** byte order.

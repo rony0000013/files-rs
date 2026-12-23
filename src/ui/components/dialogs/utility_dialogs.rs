@@ -1,4 +1,5 @@
 ﻿use super::*;
+use gpui::prelude::FluentBuilder;
 
 impl DialogsView {
     pub(super) fn build_dynamic_dialog(
@@ -107,28 +108,233 @@ impl DialogsView {
 
     pub(super) fn build_bulk_rename_dialog(
         indices: &[usize],
+        preview_names: &[String],
+        find_input: &TextInputState,
+        replace_input: &TextInputState,
+        focused_field: usize,
+        use_regex: bool,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let v_cancel = view.clone();
+        let v_apply = view.clone();
+        let v_find = view.clone();
+        let v_replace = view.clone();
+        let v_regex = view.clone();
         let count = indices.len();
 
+        let plan = crate::app::AppWindow::compute_bulk_rename_plan(
+            preview_names,
+            &find_input.text,
+            &replace_input.text,
+            use_regex,
+        );
+        let (preview_rows, plan_err, can_apply) = match &plan {
+            Ok(pairs) => {
+                let rows: Vec<(String, String)> = pairs
+                    .iter()
+                    .take(5)
+                    .map(|(i, new_name)| (preview_names[*i].clone(), new_name.clone()))
+                    .collect();
+                (rows, None, !pairs.is_empty())
+            }
+            Err(err) => (Vec::new(), Some(err.clone()), false),
+        };
+
+        let find_style = TextInputStyle::dialog();
+        let find_mutator: crate::ui::components::text_input::TextInputMutator =
+            Rc::new(|this| match this.state.active_dialog {
+                Some(DialogType::BulkRename {
+                    ref mut find_input, ..
+                }) => Some(find_input),
+                _ => None,
+            });
+        let replace_mutator: crate::ui::components::text_input::TextInputMutator =
+            Rc::new(|this| match this.state.active_dialog {
+                Some(DialogType::BulkRename {
+                    ref mut replace_input,
+                    ..
+                }) => Some(replace_input),
+                _ => None,
+            });
+
         div()
+            .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(12.0))
+            .p(px(20.0))
             .child(
                 div()
-                    .text_size(AbsoluteLength::Pixels(px(18.0)))
-                    .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                    .font_weight(FontWeight(600.0))
-                    .child(format!("Bulk Rename ({} items)", count)),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(AbsoluteLength::Pixels(px(18.0)))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .font_weight(FontWeight(600.0))
+                            .child(format!("Bulk Rename ({count} items)")),
+                    )
+                    .child(
+                        div()
+                            .id("bulk-rename-regex-toggle")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(if use_regex {
+                                rgba(UiConstants::ACCENT_RGBA)
+                            } else {
+                                rgba(UiConstants::STROKE_RGBA)
+                            })
+                            .bg(if use_regex {
+                                rgba(UiConstants::ACCENT_RGBA)
+                            } else {
+                                rgba(0xFFFFFF10u32)
+                            })
+                            .text_size(px(12.0))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                v_regex.update(cx, |this, cx| this.toggle_bulk_rename_regex(cx));
+                            })
+                            .child(".* Regex"),
+                    ),
             )
             .child(
                 div()
+                    .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(Self::build_rename_field("Find", "text to find"))
-                    .child(Self::build_rename_field("Replace", "replacement text")),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                                    .child(if use_regex { "Find (regex)" } else { "Find" }),
+                            )
+                            .child(
+                                div()
+                                    .id("bulk-rename-find-input")
+                                    .cursor_text()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        v_find.update(cx, |this, cx| {
+                                            this.set_bulk_rename_focus(0, cx);
+                                        });
+                                    })
+                                    .child(render_text_input(
+                                        "bulk-rename-find",
+                                        find_input,
+                                        if use_regex {
+                                            "e.g. ^IMG_(\\d+)"
+                                        } else {
+                                            "text to find"
+                                        },
+                                        focused_field == 0,
+                                        false,
+                                        TextInputMode::SingleLine,
+                                        find_style.clone(),
+                                        view.clone(),
+                                        find_mutator,
+                                        None,
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                                    .child("Replace"),
+                            )
+                            .child(
+                                div()
+                                    .id("bulk-rename-replace-input")
+                                    .cursor_text()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        v_replace.update(cx, |this, cx| {
+                                            this.set_bulk_rename_focus(1, cx);
+                                        });
+                                    })
+                                    .child(render_text_input(
+                                        "bulk-rename-replace",
+                                        replace_input,
+                                        if use_regex {
+                                            "e.g. Photo_$1"
+                                        } else {
+                                            "replacement text"
+                                        },
+                                        focused_field == 1,
+                                        false,
+                                        TextInputMode::SingleLine,
+                                        find_style,
+                                        view.clone(),
+                                        replace_mutator,
+                                        None,
+                                    )),
+                            ),
+                    ),
             )
+            .when_some(plan_err, |el, err| {
+                el.child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(0xFF6B6B))
+                        .child(err),
+                )
+            })
+            .when(!preview_rows.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .p(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(0xFFFFFF08u32))
+                        .border_1()
+                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                                .child("Preview (first 5 changes)"),
+                        )
+                        .children(preview_rows.into_iter().map(|(old_n, new_n)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .text_size(px(12.0))
+                                .child(
+                                    div()
+                                        .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                                        .child(old_n),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
+                                        .child("→"),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                        .child(new_n),
+                                )
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -140,40 +346,14 @@ impl DialogsView {
                             v.update(cx, |this, cx| this.close_dialog(cx));
                         }
                     }))
-                    .child(Self::build_button("Rename All", true, {
-                        let v = v_cancel.clone();
+                    .child(Self::build_button("Rename All", can_apply, {
+                        let v = v_apply.clone();
                         move |_, _, cx| {
-                            v.update(cx, |this, cx| this.close_dialog(cx));
+                            if can_apply {
+                                v.update(cx, |this, cx| this.confirm_bulk_rename_dialog(cx));
+                            }
                         }
                     })),
-            )
-    }
-
-    pub(super) fn build_rename_field(label: &str, placeholder: &str) -> impl IntoElement {
-        div()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .text_size(AbsoluteLength::Pixels(px(12.0)))
-                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                    .child(label.to_string()),
-            )
-            .child(
-                div()
-                    .h(px(32.0))
-                    .bg(rgba(0xFFFFFF10u32))
-                    .border(px(1.0))
-                    .border_color(rgba(UiConstants::STROKE_RGBA))
-                    .rounded(px(4.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
-                            .child(placeholder.to_string()),
-                    ),
             )
     }
 
@@ -194,70 +374,6 @@ impl DialogsView {
                 div()
                     .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
                     .child(value.to_string()),
-            )
-    }
-
-    pub(super) fn build_command_palette_dialog(view: Entity<crate::app::AppWindow>) -> impl IntoElement {
-        let _v_close = view.clone();
-
-        div()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                // Search box
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(40.0))
-                    .bg(rgba(0xFFFFFF10u32))
-                    .border(px(1.0))
-                    .border_color(rgba(UiConstants::STROKE_RGBA))
-                    .rounded(px(6.0))
-                    .px(px(12.0))
-                    .child(
-                        div()
-                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
-                            .child("Search commands..."),
-                    ),
-            )
-            .child(
-                // Command list
-                div()
-                    .flex_col()
-                    .max_h(px(300.0))
-                    // .overflow_y_scroll()
-                    .child(Self::build_command_item("Navigate: Home", "Alt+Home"))
-                    .child(Self::build_command_item("View: Details", "Ctrl+1"))
-                    .child(Self::build_command_item("View: Grid", "Ctrl+2"))
-                    .child(Self::build_command_item("File: New Folder", "Ctrl+Shift+N"))
-                    .child(Self::build_command_item("File: New File", "Ctrl+N"))
-                    .child(Self::build_command_item(
-                        "Window: New Window",
-                        "Ctrl+Shift+W",
-                    )),
-            )
-    }
-
-    pub(super) fn build_command_item(label: &str, shortcut: &str) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(8.0))
-            .py(px(8.0))
-            .rounded(px(4.0))
-            .hover(|s| s.bg(rgba(0xFFFFFF15u32)))
-            .cursor_pointer()
-            .child(
-                div()
-                    .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                    .child(label.to_string()),
-            )
-            .child(
-                div()
-                    .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
-                    .text_size(AbsoluteLength::Pixels(px(12.0)))
-                    .child(shortcut.to_string()),
             )
     }
 

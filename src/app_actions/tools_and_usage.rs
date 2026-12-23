@@ -11,6 +11,324 @@ use gpui::*;
 use std::path::PathBuf;
 
 impl AppWindow {
+    /// Add the active pane's directory to the Spec 05 semantic indexing allowlist.
+    pub fn add_semantic_index_current_folder(&mut self, cx: &mut Context<Self>) {
+        let dir_str = self
+            .state
+            .active_view()
+            .primary_path
+            .as_path()
+            .to_string_lossy()
+            .into_owned();
+        if dir_str.is_empty() || dir_str == "home" {
+            return;
+        }
+        self.state.settings.update(cx, |s, _| {
+            if !s
+                .config
+                .search_indexing
+                .allowlist_folders
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(&dir_str))
+            {
+                s.config.search_indexing.allowlist_folders.push(dir_str.clone());
+                let _ = s.config.save();
+            }
+        });
+        cx.notify();
+    }
+
+    /// Remove a folder from the Spec 05 semantic indexing allowlist.
+    pub fn remove_semantic_index_folder(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.state.settings.update(cx, |s, _| {
+            s.config
+                .search_indexing
+                .allowlist_folders
+                .retain(|f| f != &folder);
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
+
+    /// Run Tier 1 FTS5 metadata + sidecar subtitle indexing into `semantic.db` off-thread.
+    pub fn run_semantic_tier1_index_now(&mut self, cx: &mut Context<Self>) {
+        let folders = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .search_indexing
+            .allowlist_folders
+            .clone();
+        if folders.is_empty() {
+            self.state.status_center.push_notification(
+                "Semantic Indexing",
+                "Add at least one folder to the allowlist before indexing.".to_string(),
+                crate::ui::components::status_center::NotificationSeverity::Warning,
+                None,
+            );
+            cx.notify();
+            return;
+        }
+        self.state.status_center.push_notification(
+            "Semantic Indexing",
+            format!("Indexing {} allowlisted folder(s) (Tier 1 FTS5)...", folders.len()),
+            crate::ui::components::status_center::NotificationSeverity::Info,
+            None,
+        );
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            use crate::core::semantic_db::*;
+            let db_dir = dirs::data_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join("files-rs");
+            std::fs::create_dir_all(&db_dir)?;
+            let mut db = SemanticDb::open(&db_dir.join("semantic.db"))?;
+            let mut files_indexed = 0usize;
+            let mut chunks_indexed = 0usize;
+            for root in folders {
+                let root_path = std::path::Path::new(&root);
+                if !root_path.exists() {
+                    continue;
+                }
+                for entry in walkdir::WalkDir::new(root_path).into_iter().flatten() {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let kind = classify_media_kind(path);
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let is_sub = matches!(ext.as_str(), "srt" | "vtt" | "ass" | "ssa");
+                    if kind == "other" && !is_sub {
+                        continue;
+                    }
+                    let Ok((file_size, mtime_ns)) = file_size_and_mtime_ns(path) else {
+                        continue;
+                    };
+                    let fast_hash = fast_fingerprint_64(path).unwrap_or(0);
+                    let fname = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let parsed = parse_media_title_year(&fname);
+                    let path_str = path.to_string_lossy().into_owned();
+                    let input = IndexedFileInput {
+                        path: path_str.clone(),
+                        file_size,
+                        mtime_ns,
+                        fast_hash,
+                        title: parsed.title.clone(),
+                        year: parsed.year,
+                        codec: parsed.codec,
+                        width: None,
+                        height: None,
+                        duration_ms: None,
+                        media_kind: kind.to_string(),
+                        has_subtitles: is_sub,
+                        tier_mask: 1,
+                    };
+                    let Ok(file_id) = db.upsert_file(&input) else {
+                        continue;
+                    };
+                    files_indexed += 1;
+                    let chunks: Vec<(i64, i64, String)> = if is_sub {
+                        if let Ok(text) = std::fs::read_to_string(path) {
+                            let cues = if matches!(ext.as_str(), "ass" | "ssa") {
+                                parse_ass_subtitles(&text)
+                            } else {
+                                parse_srt_or_vtt(&text)
+                            };
+                            chunk_subtitles(&cues, 400)
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        vec![(0, 0, format!("{} {}", parsed.title, fname))]
+                    };
+                    if let Ok(ids) = db.replace_chunks(
+                        file_id,
+                        &parsed.title,
+                        &path_str,
+                        if is_sub { "subtitle" } else { "metadata" },
+                        &chunks,
+                    ) {
+                        chunks_indexed += ids.len();
+                    }
+                }
+            }
+            anyhow::Ok((files_indexed, chunks_indexed))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok((files, chunks)) => {
+                        this.state.status_center.push_notification(
+                            "Semantic Indexing Complete",
+                            format!("Indexed {files} file(s) and {chunks} FTS5 chunk(s)."),
+                            crate::ui::components::status_center::NotificationSeverity::Success,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        this.state.status_center.push_notification(
+                            "Semantic Indexing Failed",
+                            err.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
+
+    /// Close the StatusBar Git branch & sync popover.
+    pub fn close_git_branch_popover(&mut self, cx: &mut Context<Self>) {
+        if self.state.status_bar.git_popover_open {
+            self.state.status_bar.git_popover_open = false;
+            cx.notify();
+        }
+    }
+
+    /// Toggle the StatusBar Git branch & sync popover, loading local branches off-thread.
+    pub fn toggle_git_branch_popover(&mut self, cx: &mut Context<Self>) {
+        if self.state.status_bar.git_popover_open {
+            self.state.status_bar.git_popover_open = false;
+            cx.notify();
+            return;
+        }
+        let dir = self.state.active_view().primary_path.clone();
+        self.state.status_bar.git_popover_open = true;
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let branches = files_core::git_service::GitService::list_local_branches(&dir);
+            let ab = files_core::git_service::GitService::get_ahead_behind(&dir).unwrap_or((0, 0));
+            (branches, ab)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let (branches, ab) = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.state.status_bar.git_branches = branches;
+                    this.state.status_bar.git_ahead = ab.0;
+                    this.state.status_bar.git_behind = ab.1;
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Checkout a local Git branch off-thread and refresh the active pane.
+    pub fn checkout_git_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        let dir = self.state.active_view().primary_path.clone();
+        self.state.status_bar.git_popover_open = false;
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let branch_bg = branch.clone();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::git_service::GitService::checkout_branch(&dir, &branch_bg)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(()) => {
+                        this.state.status_center.push_notification(
+                            "Git Checkout",
+                            format!("Switched to branch '{branch}'"),
+                            crate::ui::components::status_center::NotificationSeverity::Success,
+                            None,
+                        );
+                        this.refresh(cx);
+                    }
+                    Err(e) => {
+                        this.state.status_center.push_notification(
+                            "Git Checkout Failed",
+                            e.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
+
+    /// Run `git fetch` / `git pull` / `git push` off-thread without spawning a console window.
+    pub fn run_git_sync_action(&mut self, op: &'static str, cx: &mut Context<Self>) {
+        let dir = self.state.active_view().primary_path.as_path().to_path_buf();
+        self.state.status_bar.git_popover_open = false;
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(&dir).arg(op);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            cmd.output()
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let out = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match out {
+                    Ok(o) if o.status.success() => {
+                        this.state.status_center.push_notification(
+                            format!("Git {op}"),
+                            format!("`git {op}` completed successfully."),
+                            crate::ui::components::status_center::NotificationSeverity::Success,
+                            None,
+                        );
+                        this.refresh(cx);
+                    }
+                    Ok(o) => {
+                        let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                        this.state.status_center.push_notification(
+                            format!("Git {op} Failed"),
+                            if stderr.is_empty() {
+                                format!("`git {op}` exited with {}", o.status)
+                            } else {
+                                stderr
+                            },
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        this.state.status_center.push_notification(
+                            format!("Git {op} Failed"),
+                            e.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
+
     /// Open or drill into the WizTree-style 2D Squarified Treemap dialog for `path`.
     pub fn open_disk_usage_analyzer(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let (history, next_req_id) = match &self.state.active_dialog {

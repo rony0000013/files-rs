@@ -111,6 +111,49 @@ impl GitService {
         }))
     }
 
+    /// Returns `(ahead, behind)` relative to the current branch's upstream, if configured.
+    pub fn get_ahead_behind(path: &FilesPath) -> Option<(usize, usize)> {
+        let repo = Repository::discover(path.as_path()).ok()?;
+        let head = repo.head().ok()?;
+        if !head.is_branch() {
+            return None;
+        }
+        let local_oid = head.target()?;
+        let branch = git2::Branch::wrap(head);
+        let upstream = branch.upstream().ok()?;
+        let upstream_oid = upstream.get().target()?;
+        repo.graph_ahead_behind(local_oid, upstream_oid).ok()
+    }
+
+    /// List local branches as `(name, is_head)` sorted alphabetically (HEAD first or flagged).
+    pub fn list_local_branches(path: &FilesPath) -> Vec<(String, bool)> {
+        let Ok(repo) = Repository::discover(path.as_path()) else {
+            return Vec::new();
+        };
+        let Ok(branches) = repo.branches(Some(git2::BranchType::Local)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (b, _) in branches.flatten() {
+            if let Ok(name) = b.name() {
+                out.push((name.to_string(), b.is_head()));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// Safely check out an existing local branch by name.
+    pub fn checkout_branch(path: &FilesPath, branch_name: &str) -> Result<()> {
+        let repo = Repository::discover(path.as_path())?;
+        let refname = format!("refs/heads/{branch_name}");
+        repo.set_head(&refname)?;
+        let mut opts = git2::build::CheckoutBuilder::new();
+        opts.safe();
+        repo.checkout_head(Some(&mut opts))?;
+        Ok(())
+    }
+
     /// Check if a path is inside a git repository
     pub fn is_repo(path: &FilesPath) -> bool {
         Repository::discover(path.as_path()).is_ok()
@@ -285,7 +328,7 @@ impl GitService {
             let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
 
             let mut diff_opts = git2::DiffOptions::new();
-            diff_opts.pathspec(relative_path);
+            diff_opts.pathspec(relative_path).ok()?;
 
             let diff = repo
                 .diff_tree_to_tree(
@@ -604,5 +647,36 @@ mod tests {
             statuses.values().any(|s| *s == GitFileStatus::Added || *s == GitFileStatus::Untracked),
             "Batch directory status scan should detect newly created file in a single pass"
         );
+    }
+
+    #[test]
+    fn test_list_local_branches_and_checkout() {
+        let temp_dir = TempDir::new().unwrap();
+        let repo_path = temp_dir.path();
+        let repo = git2::Repository::init(repo_path).unwrap();
+
+        std::fs::write(repo_path.join("a.txt"), b"hi").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "t@example.com").unwrap();
+        let oid = repo
+            .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .unwrap();
+        let commit = repo.find_commit(oid).unwrap();
+        repo.branch("feature/test", &commit, false).unwrap();
+
+        let dir_files_path = FilesPath::new(repo_path);
+        let branches = GitService::list_local_branches(&dir_files_path);
+        assert!(branches.iter().any(|(n, _)| n == "feature/test"));
+
+        GitService::checkout_branch(&dir_files_path, "feature/test").unwrap();
+        assert_eq!(
+            GitService::get_branch(&dir_files_path).as_deref(),
+            Some("feature/test")
+        );
+        assert_eq!(GitService::get_ahead_behind(&dir_files_path), None);
     }
 }

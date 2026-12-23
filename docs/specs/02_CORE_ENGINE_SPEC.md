@@ -1,7 +1,7 @@
 # 02 — Core Engine & Domain Pipeline Specification (`files-rs`)
 
-**Target Modules:** `src/core/`, `src/domain/`, `src/storage/`, `src/app_navigation.rs`, `src/app_state.rs`  
-**Rust Edition:** `2024` (`tokio = "1.53"`, `rayon = "1.12"`, `jwalk = "0.9.0"`, `lru = "0.18"`, `rusqlite = "0.40"`, `git2 = "0.21.0"`, `notify = "8.2.0"`)
+**Target Modules:** `crates/files-core/src/`, `src/core/`, `src/domain/`, `src/storage/`, `src/app_navigation.rs`, `src/app_state.rs`, `src/app/watchers_scroll.rs`  
+**Rust Edition:** `2024` (`tokio = "1.55"`, `rayon = "1.12"`, `walkdir = "3.1.1"`, `lru = "0.19"`, `rusqlite = "0.44"`, `git2 = "0.22.0"`, `notify = "9.0.1"`, `parking_lot = "0.13"`)
 
 ---
 
@@ -55,7 +55,7 @@ Every background closure clones `cancel_token` (`CancelToken` wraps `Arc<AtomicB
 
 ---
 
-## 2. Single-Pass Git Repository Status Engine (`src/domain/git_service.rs`)
+## 2. Single-Pass Git Repository Status Engine (`crates/files-core/src/git_service.rs`)
 
 ### 2.1 Why Per-File `Repository::discover` Is Forbidden
 Calling `GitService::get_file_status(path)` inside a loop of $N$ files invokes `Repository::discover()` and parses `.git/index` $N$ times. On a 5,000-file repository, that costs `> 1,500 ms` of disk I/O.
@@ -107,7 +107,7 @@ To guarantee active RAM stays `< 80 MB` during standard navigation and `< 120 MB
      - **Windows (`#[cfg(windows)]`):** Persistent COM STA worker pool (`StaThumbnailPool`) calling `IShellItemImageFactory` (`SIIGBF_BIGGERSIZEOK`) at 256×256 with `SHGetImageList(SHIL_JUMBO)` fallback, `FilterType::Triangle` downscaling in `resize_and_pad`, and `Lanczos3` HICON upscaling.
      - **macOS / Linux (`#[cfg(not(windows))]`):** Decodes images natively via the `image` crate (`image::open` + `FilterType::Lanczos3`) with extension-colored BGRA placeholder fallback.
 
-2. **Tier 2 — Validated PNG Path LRU (`src/domain/thumbnail_cache.rs`):**
+2. **Tier 2 — Validated PNG Path LRU (`crates/files-core/src/thumbnail_cache.rs`):**
    - Constant: `pub const MAX_CACHE_SIZE: usize = 4_096;`
    - Stores `ThumbnailEntry { png_path: PathBuf, identity: FileIdentity { size, mtime_secs, mtime_nanos }, last_access: SystemTime }`.
    - Disk keys use `sanitize_path(path)` combining up to 48 sanitized filename stem characters with a 16-hex-digit 64-bit `DefaultHasher` hash of the full path (`<stem>_<hash16>.png`), while `AppState`'s `thumbnail_disk_cache_key` appends `<size_hex>_<mtime_hex>.png` so edited files automatically invalidate stale disk PNGs.
@@ -118,7 +118,7 @@ To guarantee active RAM stays `< 80 MB` during standard navigation and `< 120 MB
 
 ---
 
-## 4. File System Watcher (`src/app.rs` & `src/core/debounced_file_watcher.rs`)
+## 4. File System Watcher (`src/app/watchers_scroll.rs` & `crates/files-core/src/debounced_file_watcher.rs`)
 
-- **Current Implementation (`src/app.rs:start_file_watcher_for`):** Spawns a `notify::RecommendedWatcher` (`ReadDirectoryChangesW` on Windows, `FSEvents` on macOS, `inotify` on Linux) sending `FileEvent` messages (`Created`, `Removed`, `Modified`, `Renamed`) over an `mpsc` channel, drained non-blockingly each frame in `AppWindow::poll_file_events(cx)`.
-- **Debouncer Module (`src/core/debounced_file_watcher.rs`):** `DebouncedFileWatcher::new(debounce_duration: Duration)` implements configurable quiet-window event coalescing and is unit-tested, **remaining unwired** from `AppWindow::start_file_watcher_for` (tracked as a follow-up integration task in `docs/tasks/HERMES_EXECUTION_PLAN.md` so large `cargo build` / `npm install` bursts inside an open directory coalesce over a bounded window such as `50 ms` quiet / `250 ms` max wait).
+- **Current Implementation (`src/app/watchers_scroll.rs:start_file_watcher_for`):** Spawns a `notify::RecommendedWatcher` (`ReadDirectoryChangesW` on Windows, `FSEvents` on macOS, `inotify` on Linux) sending `FileEvent` messages (`Created`, `Removed`, `Modified`, `Renamed`) over an `mpsc` channel, drained non-blockingly each frame in `AppWindow::poll_file_events(cx)`.
+- **Debouncer Module (`crates/files-core/src/debounced_file_watcher.rs`):** `DebouncedFileWatcher::new(debounce_duration: Duration)` implements configurable quiet-window event coalescing and is unit-tested, **remaining unwired** from `AppWindow::start_file_watcher_for` (tracked as a follow-up integration task in `docs/tasks/HERMES_EXECUTION_PLAN.md` so large `cargo build` / `npm install` bursts inside an open directory coalesce over a bounded window such as `50 ms` quiet / `250 ms` max wait).

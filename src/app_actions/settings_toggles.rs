@@ -488,6 +488,12 @@ impl AppWindow {
                     s.config.experimental.show_flatten_options =
                         !s.config.experimental.show_flatten_options
                 }
+                "search_indexing_enabled" => {
+                    s.config.search_indexing.enabled = !s.config.search_indexing.enabled;
+                }
+                "xray_enabled" => {
+                    s.config.search_indexing.xray_enabled = !s.config.search_indexing.xray_enabled;
+                }
                 _ => {}
             }
             let _ = s.config.save();

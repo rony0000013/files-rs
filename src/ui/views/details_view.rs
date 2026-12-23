@@ -6,6 +6,7 @@ use crate::ui::views::helpers::{format_system_time, get_file_type_icon_and_color
 use crate::ui::views::main_view::{
     format_size, get_extension, FileItems, GroupedItemType, MainView, MainViewState, SelectionMode,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 impl MainView {
@@ -434,59 +435,64 @@ impl MainView {
 
         let mut row_children: Vec<AnyElement> = vec![name_row.into_any_element()];
 
-        if col_vis.date {
-            let date_str = format_system_time(item.modified);
-            row_children.push(div().flex_grow(1.0).min_w(px(6.0)).into_any_element());
-            row_children.push(
-                div()
-                    .w(px(widths.date))
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_size(px(text_size_sm))
-                    .line_height(px(sm_line_h))
-                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                    .child(date_str)
-                    .into_any_element(),
-            );
-        }
-        if col_vis.type_col {
-            let type_str = if is_dir {
-                "File folder".to_string()
-            } else if ext.is_empty() {
-                "File".to_string()
-            } else {
-                format!("{} File", ext.to_uppercase())
-            };
-            row_children.push(div().w(px(6.0)).into_any_element());
-            row_children.push(
-                div()
-                    .w(px(widths.type_col))
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_size(px(text_size_sm))
-                    .line_height(px(sm_line_h))
-                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                    .child(type_str)
-                    .into_any_element(),
-            );
-        }
-        if col_vis.size {
-            row_children.push(div().w(px(6.0)).into_any_element());
-            row_children.push(
-                div()
-                    .w(px(widths.size))
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_size(px(text_size_sm))
-                    .line_height(px(sm_line_h))
-                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                    .child(if is_dir {
-                        String::new()
+        for col in main_state.column_order {
+            match col {
+                crate::ui::views::types::DetailsColumn::DateModified if col_vis.date => {
+                    let date_str = format_system_time(item.modified);
+                    row_children.push(div().flex_grow(1.0).min_w(px(6.0)).into_any_element());
+                    row_children.push(
+                        div()
+                            .w(px(widths.date))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(text_size_sm))
+                            .line_height(px(sm_line_h))
+                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                            .child(date_str)
+                            .into_any_element(),
+                    );
+                }
+                crate::ui::views::types::DetailsColumn::FileType if col_vis.type_col => {
+                    let type_str = if is_dir {
+                        "File folder".to_string()
+                    } else if ext.is_empty() {
+                        "File".to_string()
                     } else {
-                        format_size(item.size)
-                    })
-                    .into_any_element(),
-            );
+                        format!("{} File", ext.to_uppercase())
+                    };
+                    row_children.push(div().w(px(6.0)).into_any_element());
+                    row_children.push(
+                        div()
+                            .w(px(widths.type_col))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(text_size_sm))
+                            .line_height(px(sm_line_h))
+                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                            .child(type_str)
+                            .into_any_element(),
+                    );
+                }
+                crate::ui::views::types::DetailsColumn::Size if col_vis.size => {
+                    row_children.push(div().w(px(6.0)).into_any_element());
+                    row_children.push(
+                        div()
+                            .w(px(widths.size))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(text_size_sm))
+                            .line_height(px(sm_line_h))
+                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                            .child(if is_dir {
+                                String::new()
+                            } else {
+                                format_size(item.size)
+                            })
+                            .into_any_element(),
+                    );
+                }
+                _ => {}
+            }
         }
 
         row.children(row_children).into_any_element()
@@ -1072,36 +1078,117 @@ impl MainView {
             ))
             .child(resize_handle("Name", "name"));
 
-        if col_vis.date {
-            header = header
-                .child(make_col_button(
-                    "Date modified",
-                    SortBy::DateModified,
-                    is_col_active(&SortBy::DateModified),
-                    Some(widths.date),
-                    vd,
-                ))
-                .child(resize_handle("Date", "date"));
-        }
-        if col_vis.type_col {
-            header = header
-                .child(make_col_button(
-                    "Type",
-                    SortBy::Type,
-                    is_col_active(&SortBy::Type),
-                    Some(widths.type_col),
-                    vt,
-                ))
-                .child(resize_handle("Type", "type"));
-        }
-        if col_vis.size {
-            header = header.child(make_col_button(
-                "Size",
-                SortBy::Size,
-                is_col_active(&SortBy::Size),
-                Some(widths.size),
-                vs,
-            ));
+        let make_draggable_meta_header = |col_kind: crate::ui::views::types::DetailsColumn,
+                                          label: &'static str,
+                                          col_variant: SortBy,
+                                          width: f32,
+                                          v_btn: Entity<crate::app::AppWindow>| {
+            let active = is_col_active(&col_variant);
+            let is_drag_src = state.dragging_column == Some(col_kind);
+            let v_up = v_btn.clone();
+            div()
+                .h(px(24.0))
+                .px(px(6.0))
+                .w(px(width))
+                .flex_shrink_0()
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .cursor_pointer()
+                .bg(if is_drag_src {
+                    rgba(0x60CDFF33u32)
+                } else if active {
+                    rgba(0x0078D422u32)
+                } else {
+                    rgba(0x00000000u32)
+                })
+                .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                .on_mouse_down(MouseButton::Left, move |_ev, _, cx| {
+                    cx.stop_propagation();
+                    v_btn.update(cx, |this, cx| {
+                        this.focus_pane(pane_focus, cx);
+                        this.state.pane_view_mut(pane_focus).dragging_column = Some(col_kind);
+                        cx.notify();
+                    });
+                })
+                .on_mouse_up(MouseButton::Left, move |ev, _, cx| {
+                    cx.stop_propagation();
+                    let c = col_variant.clone();
+                    let shift = ev.modifiers.shift;
+                    v_up.update(cx, |this, cx| {
+                        let drag_from = this.state.pane_view_mut(pane_focus).dragging_column.take();
+                        if let Some(from) = drag_from
+                            && from != col_kind
+                        {
+                            this.state
+                                .pane_view_mut(pane_focus)
+                                .reorder_details_column(from, col_kind);
+                            cx.notify();
+                        } else if shift {
+                            this.set_secondary_sort(c, cx);
+                        } else {
+                            this.sort_by(c, cx);
+                        }
+                    });
+                })
+                .child(
+                    div()
+                        .font_weight(FontWeight(600.0))
+                        .text_size(px(11.5))
+                        .text_color(if active || is_drag_src {
+                            rgb(0x60CDFF)
+                        } else {
+                            rgb(UiConstants::TEXT_SECONDARY_RGB)
+                        })
+                        .child(label),
+                )
+                .when(active, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(UiConstants::FONT_MDL2)
+                            .text_color(rgb(0x60CDFF))
+                            .child(sort_chevron),
+                    )
+                })
+        };
+
+        for col in state.column_order {
+            match col {
+                crate::ui::views::types::DetailsColumn::DateModified if col_vis.date => {
+                    header = header
+                        .child(make_draggable_meta_header(
+                            col,
+                            "Date modified",
+                            SortBy::DateModified,
+                            widths.date,
+                            vd.clone(),
+                        ))
+                        .child(resize_handle("Date", "date"));
+                }
+                crate::ui::views::types::DetailsColumn::FileType if col_vis.type_col => {
+                    header = header
+                        .child(make_draggable_meta_header(
+                            col,
+                            "Type",
+                            SortBy::Type,
+                            widths.type_col,
+                            vt.clone(),
+                        ))
+                        .child(resize_handle("Type", "type"));
+                }
+                crate::ui::views::types::DetailsColumn::Size if col_vis.size => {
+                    header = header.child(make_draggable_meta_header(
+                        col,
+                        "Size",
+                        SortBy::Size,
+                        widths.size,
+                        vs.clone(),
+                    ));
+                }
+                _ => {}
+            }
         }
 
         header

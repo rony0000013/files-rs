@@ -1125,18 +1125,23 @@ impl AppWindow {
                     let bg = git_cx.background_executor().clone();
                     let git_path_apply = path_clone.clone();
                     fg.spawn(async move {
-                        let (branch, git_statuses) = bg
+                        let (branch, ahead_behind, git_statuses) = bg
                             .spawn(async move {
                                 if token_git.is_cancelled() {
-                                    return (None, std::collections::HashMap::new());
+                                    return (None, (0, 0), std::collections::HashMap::new());
                                 }
                                 let b = GitService::get_branch(&git_path);
+                                let ab = if b.is_some() {
+                                    GitService::get_ahead_behind(&git_path).unwrap_or((0, 0))
+                                } else {
+                                    (0, 0)
+                                };
                                 let statuses = if b.is_some() {
                                     GitService::get_directory_statuses(&git_path)
                                 } else {
                                     std::collections::HashMap::new()
                                 };
-                                (b, statuses)
+                                (b, ab, statuses)
                             })
                             .await;
                         if token_outer.is_cancelled() {
@@ -1150,6 +1155,11 @@ impl AppWindow {
                                 );
                                 if this.state.active_pane_focus() == pane_focus {
                                     this.state.status_bar.show_git_actions = branch.is_some();
+                                    if branch.is_none() {
+                                        this.state.status_bar.git_popover_open = false;
+                                    }
+                                    this.state.status_bar.git_ahead = ahead_behind.0;
+                                    this.state.status_bar.git_behind = ahead_behind.1;
                                     this.state.status_bar.git_branch = branch;
                                 }
                                 let dir_prefix = git_path_apply.as_path();

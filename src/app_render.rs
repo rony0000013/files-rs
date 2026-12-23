@@ -1665,6 +1665,13 @@ impl Render for AppWindow {
             base = base.child(drag_badge);
         }
 
+        if state.status_bar.git_popover_open {
+            base = base.child(StatusBarView::build_git_popover(
+                &state.status_bar,
+                cx.entity(),
+            ));
+        }
+
         static SHOW_FPS_ENV: OnceLock<bool> = OnceLock::new();
         let show_fps_env = *SHOW_FPS_ENV.get_or_init(|| std::env::var_os("FILES_RS_FPS").is_some());
         let show_fps = show_fps_env || show_fps_cfg;

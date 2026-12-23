@@ -65,6 +65,8 @@ pub struct CompactOverlayState {
     pub previous_mode: Option<WindowMode>,
     /// Whether the user manually dismissed the overlay.
     pub user_dismissed: bool,
+    /// Saved window geometry `(left, top, width, height)` before entering compact overlay.
+    pub saved_rect: Option<(i32, i32, i32, i32)>,
 }
 
 

@@ -4885,6 +4885,92 @@ impl MainView {
                     ),
             );
 
+        // Floating IMDb X-Ray character appearance timeline pills (zero-IO: preloaded in background).
+        let xray_strip: Option<AnyElement> = match &state.preview_content {
+            PreviewContent::Video(info) if !info.xray_pills.is_empty() => {
+                let mut row = div()
+                    .absolute()
+                    .bottom(px(14.0))
+                    .left(px(14.0))
+                    .right(px(14.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(14.0))
+                    .bg(rgba(0x141418CCu32))
+                    .border(px(1.0))
+                    .border_color(rgba(0xFFFFFF18u32))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight(700.0))
+                            .text_color(rgb(0x60CDFF))
+                            .child("X-RAY"),
+                    );
+                for pill in info.xray_pills.iter().take(12) {
+                    let v_seek = view.clone();
+                    let ts_ms = pill.start_ms;
+                    let label = pill.label.clone();
+                    row = row.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(10.0))
+                            .bg(rgba(0xFFFFFF14u32))
+                            .hover(|s| s.bg(rgba(0x60CDFF33u32)))
+                            .border(px(1.0))
+                            .border_color(rgba(0xFFFFFF1Fu32))
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(rgb(0xF3F3F5))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                v_seek.update(cx, |this, cx| {
+                                    this.seek_preview_video_ms(ts_ms, cx);
+                                });
+                            })
+                            .child(label),
+                    );
+                }
+                Some(row.into_any_element())
+            }
+            _ => None,
+        };
+
+        let mut modal_card = card
+            // Full-bleed borderless preview content canvas
+            .child(
+                div()
+                    .id("peek-modal-body-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&state.peek_scroll_handle)
+                    .on_scroll(smooth_scroll_handle_wheel(
+                        view,
+                        |app_state| &mut app_state.main_view.peek_bouncy_scroll,
+                        |app_state| &app_state.main_view.peek_scroll_handle,
+                    ))
+                    .pt(px(56.0))
+                    .px(px(16.0))
+                    .pb(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .child(preview_body),
+            )
+            // Floating borderless HUD pills overlaid cleanly on top
+            .child(floating_title_pill)
+            .child(floating_controls_pill);
+        if let Some(strip) = xray_strip {
+            modal_card = modal_card.child(strip);
+        }
+
         Some(
             div()
                 .id("peek-preview-modal-backdrop")
@@ -4903,33 +4989,7 @@ impl MainView {
                         this.close_peek_modal(cx);
                     });
                 })
-                .child(
-                    card
-                        // Full-bleed borderless preview content canvas
-                        .child(
-                            div()
-                                .id("peek-modal-body-scroll")
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .w_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&state.peek_scroll_handle)
-                                .on_scroll(smooth_scroll_handle_wheel(
-                                    view,
-                                    |app_state| &mut app_state.main_view.peek_bouncy_scroll,
-                                    |app_state| &app_state.main_view.peek_scroll_handle,
-                                ))
-                                .pt(px(56.0))
-                                .px(px(16.0))
-                                .pb(px(16.0))
-                                .flex()
-                                .flex_col()
-                                .child(preview_body),
-                        )
-                        // Floating borderless HUD pills overlaid cleanly on top
-                        .child(floating_title_pill)
-                        .child(floating_controls_pill),
-                )
+                .child(modal_card)
                 .into_any_element(),
         )
     }

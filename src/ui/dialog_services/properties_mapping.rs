@@ -444,18 +444,24 @@ fn extract_shell_property(_path: &Path, _prop: &str) -> Option<String> {
     None
 }
 
-/// Extract EXIF property from image
-#[cfg(windows)]
-fn extract_exif_property(_path: &Path, tag: &str) -> Option<String> {
-    // This would use the rexif crate to extract EXIF data
-    // For now, return a placeholder
-    tracing::debug!("EXIF extraction for {} not yet implemented", tag);
-    None
-}
-
-#[cfg(not(windows))]
-fn extract_exif_property(_path: &Path, _tag: &str) -> Option<String> {
-    None
+/// Extract EXIF property from image using `rexif`.
+fn extract_exif_property(path: &Path, tag: &str) -> Option<String> {
+    let parsed = rexif::parse_file(path).ok()?;
+    let target = match tag {
+        "System.Photo.CameraManufacturer" | "Make" => rexif::ExifTag::Make,
+        "System.Photo.CameraModel" | "Model" => rexif::ExifTag::Model,
+        "System.Photo.ExposureTime" | "ExposureTime" => rexif::ExifTag::ExposureTime,
+        "System.Photo.FNumber" | "FNumber" => rexif::ExifTag::FNumber,
+        "System.Photo.ISOSpeed" | "ISOSpeedRatings" => rexif::ExifTag::ISOSpeedRatings,
+        "System.Photo.FocalLength" | "FocalLength" => rexif::ExifTag::FocalLength,
+        "System.Photo.DateTaken" | "DateTimeOriginal" => rexif::ExifTag::DateTimeOriginal,
+        _ => return None,
+    };
+    parsed
+        .entries
+        .into_iter()
+        .find(|e| e.tag == target)
+        .map(|e| e.value_more_readable.to_string())
 }
 
 /// Extract ID3 property from audio

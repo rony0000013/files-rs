@@ -51,13 +51,64 @@ impl AdsService {
         }
     }
 
-    /// Lists all streams for a file (requires Win32 API, scaffolded here)
-    pub async fn list_streams(_path: &FilesPath) -> Result<Vec<String>> {
-        // In a full implementation, this would use `FindFirstStreamW` / `FindNextStreamW`
-        // For now, we return a stub or use a known common stream if applicable
-        Err(anyhow!(
-            "Listing NTFS streams requires Win32 FindFirstStreamW implementation"
-        ))
+    /// Lists all streams for a file using Win32 `FindFirstStreamW` / `FindNextStreamW`.
+    pub async fn list_streams(path: &FilesPath) -> Result<Vec<String>> {
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err(anyhow!(
+                "NTFS Alternate Data Streams are only supported on Windows"
+            ))
+        }
+        #[cfg(windows)]
+        {
+            let p = path.as_path().to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                use std::os::windows::ffi::OsStrExt;
+                use windows::core::PCWSTR;
+                use windows::Win32::Foundation::ERROR_HANDLE_EOF;
+                use windows::Win32::Storage::FileSystem::{
+                    FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+                    WIN32_FIND_STREAM_DATA,
+                };
+
+                let wide: Vec<u16> = p
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let mut data = WIN32_FIND_STREAM_DATA::default();
+                let handle = unsafe {
+                    FindFirstStreamW(
+                        PCWSTR(wide.as_ptr()),
+                        FindStreamInfoStandard,
+                        &mut data as *mut _ as *mut _,
+                        None,
+                    )
+                }?;
+                let mut streams = Vec::new();
+                loop {
+                    let len = data
+                        .cStreamName
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(data.cStreamName.len());
+                    let name = String::from_utf16_lossy(&data.cStreamName[..len]);
+                    if !name.is_empty() {
+                        streams.push(name);
+                    }
+                    match unsafe { FindNextStreamW(handle, &mut data as *mut _ as *mut _) } {
+                        Ok(()) => {}
+                        Err(e) if e.code().0 as u32 == windows::Win32::Foundation::ERROR_HANDLE_EOF.0 => break,
+                        Err(e) if e == ERROR_HANDLE_EOF.into() => break,
+                        Err(_) => break,
+                    }
+                }
+                let _ = unsafe { FindClose(handle) };
+                Ok(streams)
+            })
+            .await?
+        }
     }
 
     /// Checks if ADS is supported on the current filesystem (NTFS only)
@@ -216,18 +267,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_list_streams_returns_error() -> Result<()> {
+    async fn test_list_streams_succeeds() -> Result<()> {
         let dir = tempdir()?;
         let file_path = dir.path().join("test.txt");
         std::fs::write(&file_path, "content")?;
-
         let files_path = FilesPath::new(&file_path);
 
-        // list_streams should return an error (not implemented yet)
-        let result = AdsService::list_streams(&files_path).await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("FindFirstStreamW"));
-
+        #[cfg(windows)]
+        {
+            let _ = AdsService::write_stream(&files_path, "meta", b"ok").await;
+            let streams = AdsService::list_streams(&files_path).await?;
+            assert!(
+                streams.iter().any(|s| s.contains("DATA")),
+                "expected default ::$DATA stream, got: {streams:?}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(AdsService::list_streams(&files_path).await.is_err());
+        }
         Ok(())
     }
 

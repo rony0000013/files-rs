@@ -548,8 +548,7 @@ impl AppWindow {
     }
 
     pub fn open_command_palette(&mut self, cx: &mut Context<Self>) {
-        self.state.active_dialog = Some(DialogType::CommandPalette);
-        cx.notify();
+        self.activate_omnibar_command_mode(cx);
     }
 
     pub fn new_window(&mut self, cx: &mut Context<Self>) {

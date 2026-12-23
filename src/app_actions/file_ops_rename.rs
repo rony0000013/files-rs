@@ -313,20 +313,182 @@ impl AppWindow {
     }
 
     pub fn bulk_rename(&mut self, cx: &mut Context<Self>) {
-        if self.state.main_view.selected_indices.is_empty() {
+        let view = self.state.active_view();
+        if view.selected_indices.is_empty() {
             return;
         }
-        let indices = self
-            .state
-            .main_view
-            .selected_indices
+        let mut indices: Vec<usize> = view.selected_indices.iter().cloned().collect();
+        indices.sort_unstable();
+        let preview_names: Vec<String> = indices
             .iter()
-            .cloned()
+            .filter_map(|&idx| view.items.get(idx).map(|it| it.name.clone()))
             .collect();
         self.state.active_dialog = Some(DialogType::BulkRename {
             item_indices: indices,
+            preview_names,
+            find_input: crate::ui::components::text_input::TextInputState::new(""),
+            replace_input: crate::ui::components::text_input::TextInputState::new(""),
+            focused_field: 0,
+            use_regex: false,
         });
         cx.notify();
+    }
+
+    pub fn set_bulk_rename_focus(&mut self, field: usize, cx: &mut Context<Self>) {
+        if let Some(DialogType::BulkRename {
+            ref mut focused_field,
+            ..
+        }) = self.state.active_dialog
+        {
+            *focused_field = field.min(1);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_bulk_rename_regex(&mut self, cx: &mut Context<Self>) {
+        if let Some(DialogType::BulkRename {
+            ref mut use_regex, ..
+        }) = self.state.active_dialog
+        {
+            *use_regex = !*use_regex;
+            cx.notify();
+        }
+    }
+
+    /// Compute `(index_in_names, new_name)` pairs for Bulk Rename preview & execution.
+    pub fn compute_bulk_rename_plan(
+        names: &[String],
+        find: &str,
+        replace: &str,
+        use_regex: bool,
+    ) -> Result<Vec<(usize, String)>, String> {
+        if find.is_empty() {
+            return Ok(Vec::new());
+        }
+        let re = if use_regex {
+            Some(regex::Regex::new(find).map_err(|e| format!("Invalid regex: {e}"))?)
+        } else {
+            None
+        };
+        let mut plan = Vec::new();
+        let mut seen = std::collections::HashSet::<String>::new();
+        for (idx, old_name) in names.iter().enumerate() {
+            let new_name = match &re {
+                Some(r) => r.replace_all(old_name, replace).into_owned(),
+                None => old_name.replace(find, replace),
+            };
+            if new_name == *old_name {
+                continue;
+            }
+            if new_name.is_empty()
+                || new_name == "."
+                || new_name == ".."
+                || new_name.contains('/')
+                || new_name.contains('\\')
+            {
+                return Err(format!("Invalid filename produced: \"{new_name}\""));
+            }
+            if !seen.insert(new_name.to_lowercase()) {
+                return Err(format!("Collision detected: \"{new_name}\""));
+            }
+            plan.push((idx, new_name));
+        }
+        Ok(plan)
+    }
+
+    pub fn confirm_bulk_rename_dialog(&mut self, cx: &mut Context<Self>) {
+        let (indices, find, replace, use_regex) = match &self.state.active_dialog {
+            Some(DialogType::BulkRename {
+                item_indices,
+                find_input,
+                replace_input,
+                use_regex,
+                ..
+            }) => (
+                item_indices.clone(),
+                find_input.text.clone(),
+                replace_input.text.clone(),
+                *use_regex,
+            ),
+            _ => return,
+        };
+        let view = self.state.active_view();
+        let entries: Vec<(FilesPath, String)> = indices
+            .iter()
+            .filter_map(|&idx| {
+                view.items
+                    .get(idx)
+                    .map(|it| (it.path.clone(), it.name.clone()))
+            })
+            .collect();
+        let names: Vec<String> = entries.iter().map(|(_, n)| n.clone()).collect();
+        let plan = match Self::compute_bulk_rename_plan(&names, &find, &replace, use_regex) {
+            Ok(p) if !p.is_empty() => p,
+            Ok(_) => {
+                self.close_dialog(cx);
+                return;
+            }
+            Err(err) => {
+                self.state.status_center.push_notification(
+                    "Bulk Rename",
+                    err,
+                    crate::ui::components::status_center::NotificationSeverity::Error,
+                    None,
+                );
+                cx.notify();
+                return;
+            }
+        };
+
+        let renames: Vec<(FilesPath, FilesPath)> = plan
+            .into_iter()
+            .filter_map(|(i, new_name)| {
+                let old_path = &entries[i].0;
+                let parent = old_path.as_path().parent()?;
+                Some((old_path.clone(), FilesPath::from(parent.join(new_name))))
+            })
+            .collect();
+
+        self.close_dialog(cx);
+        let this_weak = cx.entity().downgrade();
+        let mut async_cx = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                let outcome = async_cx
+                    .background_executor()
+                    .spawn(async move {
+                        let action = crate::core::undo_redo::BulkRenameAction { renames };
+                        let count = action.renames.len();
+                        use crate::core::undo_redo::UndoableAction;
+                        action.execute().map(|()| (action, count))
+                    })
+                    .await;
+
+                this_weak
+                    .update(&mut async_cx, |this, cx| match outcome {
+                        Ok((action, count)) => {
+                            this.state.undo_redo.record_executed(Box::new(action));
+                            this.state.status_center.push_notification(
+                                "Bulk Rename",
+                                format!("Renamed {count} item(s)"),
+                                crate::ui::components::status_center::NotificationSeverity::Success,
+                                None,
+                            );
+                            this.refresh(cx);
+                        }
+                        Err(err) => {
+                            this.state.status_center.push_notification(
+                                "Bulk Rename Failed",
+                                err.to_string(),
+                                crate::ui::components::status_center::NotificationSeverity::Error,
+                                None,
+                            );
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
     }
 
     pub fn set_filter_text(&mut self, text: String, cx: &mut Context<Self>) {

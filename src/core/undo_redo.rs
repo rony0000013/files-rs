@@ -415,6 +415,47 @@ fn move_path_sync(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
+/// Reversible batch rename action storing `(old_path, new_path)` pairs.
+pub struct BulkRenameAction {
+    pub renames: Vec<(FilesPath, FilesPath)>,
+}
+
+impl UndoableAction for BulkRenameAction {
+    fn execute(&self) -> Result<()> {
+        let mut applied: Vec<usize> = Vec::with_capacity(self.renames.len());
+        for (idx, (old_path, new_path)) in self.renames.iter().enumerate() {
+            if let Err(e) = std::fs::rename(old_path.as_path(), new_path.as_path()) {
+                for rev_idx in applied.into_iter().rev() {
+                    let (prev_old, prev_new) = &self.renames[rev_idx];
+                    let _ = std::fs::rename(prev_new.as_path(), prev_old.as_path());
+                }
+                return Err(e.into());
+            }
+            applied.push(idx);
+        }
+        Ok(())
+    }
+
+    fn undo(&self) -> Result<()> {
+        let mut reverted: Vec<usize> = Vec::with_capacity(self.renames.len());
+        for (idx, (old_path, new_path)) in self.renames.iter().enumerate().rev() {
+            if let Err(e) = std::fs::rename(new_path.as_path(), old_path.as_path()) {
+                for fwd_idx in reverted.into_iter().rev() {
+                    let (orig_old, orig_new) = &self.renames[fwd_idx];
+                    let _ = std::fs::rename(orig_old.as_path(), orig_new.as_path());
+                }
+                return Err(e.into());
+            }
+            reverted.push(idx);
+        }
+        Ok(())
+    }
+
+    fn name(&self) -> &str {
+        "Bulk Rename"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,5 +538,34 @@ mod tests {
         assert!(!file_p.exists());
         mgr.redo().unwrap();
         assert!(file_p.exists());
+    }
+
+    #[test]
+    fn test_bulk_rename_action_undo_redo() {
+        let tmp = TestDir::new("undo_bulk_rename");
+        let a_old = tmp.0.join("report_2025_1.txt");
+        let a_new = tmp.0.join("report_2026_1.txt");
+        let b_old = tmp.0.join("report_2025_2.txt");
+        let b_new = tmp.0.join("report_2026_2.txt");
+        std::fs::write(&a_old, b"one").unwrap();
+        std::fs::write(&b_old, b"two").unwrap();
+
+        let mut mgr = UndoRedoManager::new();
+        mgr.perform(Box::new(BulkRenameAction {
+            renames: vec![
+                (FilesPath::from(a_old.clone()), FilesPath::from(a_new.clone())),
+                (FilesPath::from(b_old.clone()), FilesPath::from(b_new.clone())),
+            ],
+        }))
+        .unwrap();
+        assert!(a_new.exists() && b_new.exists());
+        assert!(!a_old.exists() && !b_old.exists());
+
+        mgr.undo().unwrap();
+        assert!(a_old.exists() && b_old.exists());
+        assert!(!a_new.exists() && !b_new.exists());
+
+        mgr.redo().unwrap();
+        assert!(a_new.exists() && b_new.exists());
     }
 }

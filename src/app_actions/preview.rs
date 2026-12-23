@@ -931,6 +931,7 @@ impl AppWindow {
                 let ext_clone = ext.clone();
                 let thumb_svc = self.state.thumbnail_service.clone();
                 let bg_path = path_clone.clone();
+                let xray_enabled = self.state.settings.read(cx).config().search_indexing.enabled;
                 let bg = cx.background_executor().spawn(async move {
                     let mut info = preview_service::extract_video_metadata(&bg_path, &ext_clone)
                         .unwrap_or_default();
@@ -941,6 +942,22 @@ impl AppWindow {
                                 crate::platform::windows::thumbnail_service::ThumbnailSize::Large,
                             )
                         });
+                    }
+                    if xray_enabled {
+                        let db_path = dirs::data_dir()
+                            .unwrap_or_else(|| std::path::PathBuf::from("."))
+                            .join("files-rs")
+                            .join("semantic.db");
+                        if db_path.is_file()
+                            && let Ok(db) = crate::core::semantic_db::SemanticDb::open(&db_path)
+                            && let Ok(apps) =
+                                db.get_xray_appearances_for_path(&bg_path.to_string_lossy())
+                        {
+                            info.xray_pills = apps
+                                .iter()
+                                .map(crate::core::xray_indexer::XrayTimelinePill::from_appearance)
+                                .collect();
+                        }
                     }
                     info
                 });
@@ -1134,6 +1151,29 @@ impl AppWindow {
     }
 
     /// Progressively expand the active text/code preview (`+256 KB`, or up to `4 MB` for `full = true`).
+    /// Seek the active preview video player to an exact millisecond timestamp (used by X-Ray pills).
+    pub fn seek_preview_video_ms(&mut self, start_ms: i64, cx: &mut Context<Self>) {
+        let dur_secs = match &self.state.main_view.preview_content {
+            crate::ui::views::types::PreviewContent::Video(info) => info.duration_secs.unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let dur_secs = if dur_secs > 0.0 {
+            dur_secs
+        } else if let Some(ref p) = self.state.video_player {
+            p.duration_secs()
+        } else {
+            0.0
+        };
+        if dur_secs > 0.0 {
+            let frac = ((start_ms.max(0) as f64) / 1000.0 / dur_secs).clamp(0.0, 1.0) as f32;
+            self.state.main_view.video_progress = frac;
+            if let Some(ref p) = self.state.video_player {
+                p.seek(frac);
+            }
+            cx.notify();
+        }
+    }
+
     pub fn load_more_text_preview(&mut self, full: bool, cx: &mut Context<Self>) {
         use crate::storage::preview_service::{
             MAX_PROGRESSIVE_PREVIEW_BYTES, PROGRESSIVE_STEP_BYTES,

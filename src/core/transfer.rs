@@ -318,7 +318,7 @@ fn wait_if_paused_sync(pflag: &AtomicBool, cflag: &AtomicBool) -> bool {
     cflag.load(Ordering::SeqCst)
 }
 
-/// Stream-copy one file synchronously with optional CRC32 verification and speed cap.
+/// Stream-copy one file synchronously with OS-optimal fast path, optional CRC32 verification, and speed cap.
 fn copy_file_sync(
     src: &Path,
     dst: &Path,
@@ -333,6 +333,24 @@ fn copy_file_sync(
             .with_context(|| format!("create dir {}", parent.display()))?;
     }
     let src_len = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+
+    // OS-optimal fast path: when CRC32 verification and bandwidth limiting are off,
+    // use std::fs::copy which delegates to APFS fclonefileat (O(1) CoW) on macOS,
+    // copy_file_range/FICLONE kernel zero-copy on Linux, and CopyFileExW on Windows.
+    #[cfg(unix)]
+    let use_os_copy = !verify && speed_limit_bps == 0;
+    #[cfg(windows)]
+    let use_os_copy = !verify && speed_limit_bps == 0 && src_len < 8 * 1024 * 1024;
+    if use_os_copy {
+        if wait_if_paused_sync(pflag, cflag) {
+            anyhow::bail!("cancelled");
+        }
+        std::fs::copy(src, dst)
+            .with_context(|| format!("copy {} -> {}", src.display(), dst.display()))?;
+        done_bytes.fetch_add(src_len, Ordering::Relaxed);
+        return Ok(());
+    }
+
     let chunk_size = if src_len >= 4 * 1024 * 1024 {
         LARGE_CHUNK
     } else {
@@ -341,6 +359,10 @@ fn copy_file_sync(
     let mut rd = std::fs::File::open(src).with_context(|| format!("open {}", src.display()))?;
     let mut wr =
         std::fs::File::create(dst).with_context(|| format!("create {}", dst.display()))?;
+    // Pre-allocate destination size to reduce NTFS/ext4 fragmentation on large writes.
+    if src_len > 0 {
+        let _ = wr.set_len(src_len);
+    }
     let mut buf = vec![0u8; chunk_size];
     let mut src_crc = if verify { Some(flate2::Crc::new()) } else { None };
     let start = Instant::now();
@@ -589,6 +611,87 @@ async fn copy_tree_adaptive(
     }
 }
 
+/// Returns `true` if `errors` contains a Windows/OS access-denied failure that UAC elevation may resolve.
+fn has_access_denied_error(errors: &[String]) -> bool {
+    errors.iter().any(|e| {
+        let lower = e.to_ascii_lowercase();
+        lower.contains("access is denied")
+            || lower.contains("os error 5")
+            || lower.contains("permission denied")
+            || lower.contains("permissiondenied")
+    })
+}
+
+/// Launch a hidden elevated (`runas`) PowerShell helper for UAC-protected file operations.
+#[cfg(windows)]
+pub fn launch_uac_elevated_file_op(
+    op: &str,
+    sources: &[PathBuf],
+    dest_dir: Option<&Path>,
+) -> anyhow::Result<()> {
+    #[cfg(test)]
+    {
+        let _ = (op, sources, dest_dir);
+        anyhow::bail!("UAC elevation skipped in tests");
+    }
+    #[cfg(not(test))]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+        let list = sources
+            .iter()
+            .map(|p| format!("'{}'", esc(p)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ps_cmd = match op {
+            "copy" => {
+                let d = dest_dir.ok_or_else(|| anyhow::anyhow!("missing destination"))?;
+                format!(
+                    "Copy-Item -LiteralPath @({list}) -Destination '{}' -Recurse -Force",
+                    esc(d)
+                )
+            }
+            "move" => {
+                let d = dest_dir.ok_or_else(|| anyhow::anyhow!("missing destination"))?;
+                format!(
+                    "Move-Item -LiteralPath @({list}) -Destination '{}' -Force",
+                    esc(d)
+                )
+            }
+            "delete" => format!("Remove-Item -LiteralPath @({list}) -Recurse -Force"),
+            other => anyhow::bail!("unsupported elevated op: {other}"),
+        };
+        let params = format!("-NoProfile -NonInteractive -WindowStyle Hidden -Command \"{ps_cmd}\"");
+        let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file_w: Vec<u16> = "powershell.exe\0".encode_utf16().collect();
+        let params_w: Vec<u16> = std::ffi::OsStr::new(&params)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(file_w.as_ptr()),
+                PCWSTR(params_w.as_ptr()),
+                None,
+                SW_HIDE,
+            )
+        };
+        if (hinst.0 as isize) <= 32 {
+            anyhow::bail!("UAC elevation was cancelled or failed (code {})", hinst.0 as isize);
+        }
+        Ok(())
+    }
+}
+
 /// Copy `sources` into `dest_dir` with a live job.
 pub async fn run_copy_job(
     engine: &ProgressEngine,
@@ -663,6 +766,28 @@ pub async fn run_copy_job_recorded(
             )
             .await;
     }
+    #[cfg(windows)]
+    let outcome = if !errors.is_empty() && has_access_denied_error(&errors) {
+        match launch_uac_elevated_file_op("copy", &sources, Some(&dest_dir)) {
+            Ok(()) => TransferOutcome::Done,
+            Err(e) => TransferOutcome::Failed(format!(
+                "{} error{} (first: {}; UAC fallback: {e})",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" },
+                errors[0]
+            )),
+        }
+    } else if errors.is_empty() {
+        TransferOutcome::Done
+    } else {
+        TransferOutcome::Failed(format!(
+            "{} error{} (first: {})",
+            errors.len(),
+            if errors.len() == 1 { "" } else { "s" },
+            errors[0]
+        ))
+    };
+    #[cfg(not(windows))]
     let outcome = if errors.is_empty() {
         TransferOutcome::Done
     } else {

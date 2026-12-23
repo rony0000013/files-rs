@@ -62,9 +62,13 @@ pub enum DialogType {
     Properties {
         item: crate::domain::metadata::FileItem,
     },
-    CommandPalette,
     BulkRename {
         item_indices: Vec<usize>,
+        preview_names: Vec<String>,
+        find_input: TextInputState,
+        replace_input: TextInputState,
+        focused_field: usize,
+        use_regex: bool,
     },
     /// WizTree-style 2D Squarified Treemap & Disk Usage Analyzer dialog.
     DiskUsage {
@@ -580,12 +584,23 @@ impl DialogsView {
             DialogType::Properties { item } => {
                 Self::build_item_properties_dialog(item, view.clone()).into_any_element()
             }
-            DialogType::CommandPalette => {
-                Self::build_command_palette_dialog(view.clone()).into_any_element()
-            }
-            DialogType::BulkRename { item_indices } => {
-                Self::build_bulk_rename_dialog(item_indices, view.clone()).into_any_element()
-            }
+            DialogType::BulkRename {
+                item_indices,
+                preview_names,
+                find_input,
+                replace_input,
+                focused_field,
+                use_regex,
+            } => Self::build_bulk_rename_dialog(
+                item_indices,
+                preview_names,
+                find_input,
+                replace_input,
+                *focused_field,
+                *use_regex,
+                view.clone(),
+            )
+            .into_any_element(),
             DialogType::DiskUsage { state } => {
                 Self::build_disk_usage_dialog(state, view.clone(), state.win_w, state.win_h)
                     .into_any_element()
@@ -983,7 +998,9 @@ impl DialogsView {
             DialogType::DecompressArchive { .. } => {
                 container = container.w(px(580.0)).p(px(0.0)).overflow_hidden();
             }
-            DialogType::RenameConflict { .. } | DialogType::Conflict { .. } => {
+            DialogType::RenameConflict { .. }
+            | DialogType::Conflict { .. }
+            | DialogType::BulkRename { .. } => {
                 container = container.w(px(540.0)).p(px(0.0)).overflow_hidden();
             }
             DialogType::CreateArchive { .. } => {

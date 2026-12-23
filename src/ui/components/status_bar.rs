@@ -12,6 +12,7 @@
 
 use crate::app::AppState;
 use crate::ui::constants::UiConstants;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 /// Status bar state — tracks directory & drive telemetry.
@@ -33,6 +34,14 @@ pub struct StatusBarState {
     pub total_bytes: u64,
     /// Git branch name (if in a repo)
     pub git_branch: Option<String>,
+    /// Commits ahead of upstream
+    pub git_ahead: usize,
+    /// Commits behind upstream
+    pub git_behind: usize,
+    /// Whether the Git branch / sync popover is open
+    pub git_popover_open: bool,
+    /// Local branches `(name, is_head)` populated when opening the popover
+    pub git_branches: Vec<(String, bool)>,
     /// Whether git actions should be shown
     pub show_git_actions: bool,
     /// Current path (for display purposes)
@@ -143,6 +152,174 @@ impl StatusBarView {
             .h(px(18.0))
             .flex_shrink_0()
             .bg(rgba(UiConstants::DIVIDER_RGBA))
+    }
+
+    /// Fluent Git branch switcher & Fetch/Pull/Push popover anchored above `#status-git-branch`.
+    pub fn build_git_popover(
+        state: &StatusBarState,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        let v_dismiss = view.clone();
+        let v_fetch = view.clone();
+        let v_pull = view.clone();
+        let v_push = view.clone();
+        let branch_label = state
+            .git_branch
+            .clone()
+            .unwrap_or_else(|| "HEAD".to_string());
+
+        div()
+            .id("git-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                v_dismiss.update(cx, |this, cx| this.close_git_branch_popover(cx));
+            })
+            .child(
+                div()
+                    .id("git-popover-panel")
+                    .absolute()
+                    .bottom(px(38.0))
+                    .right(px(12.0))
+                    .w(px(260.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgba(UiConstants::BG_FLYOUT_MICA_RGBA))
+                    .border_1()
+                    .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .font_family(UiConstants::FONT_ICONS)
+                                            .text_size(px(13.0))
+                                            .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
+                                            .child("\u{E8AD}"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight(600.0))
+                                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                            .child(branch_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .child(format!("{} ↑  {} ↓", state.git_ahead, state.git_behind)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .children(
+                                [
+                                    ("Fetch", "fetch", v_fetch),
+                                    ("Pull", "pull", v_pull),
+                                    ("Push", "push", v_push),
+                                ]
+                                .into_iter()
+                                .map(|(label, op, v_btn)| {
+                                    div()
+                                        .id(format!("git-op-{op}"))
+                                        .flex_1()
+                                        .py(px(5.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgba(0xFFFFFF12u32))
+                                        .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .justify_center()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            v_btn.update(cx, |this, cx| {
+                                                this.run_git_sync_action(op, cx);
+                                            });
+                                        })
+                                        .child(label)
+                                }),
+                            ),
+                    )
+                    .child(div().h(px(1.0)).bg(rgba(UiConstants::DIVIDER_RGBA)))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                            .child("Local Branches"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .max_h(px(200.0))
+                            .overflow_hidden()
+                            .children(state.git_branches.iter().map(|(name, is_head)| {
+                                let v_b = view.clone();
+                                let b_name = name.clone();
+                                let active = *is_head;
+                                div()
+                                    .id(format!("git-branch-{name}"))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .when(active, |el| {
+                                        el.bg(rgba(UiConstants::BG_ITEM_SELECTED_RGBA))
+                                    })
+                                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        if !active {
+                                            v_b.update(cx, |this, cx| {
+                                                this.checkout_git_branch(b_name.clone(), cx);
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                            .child(name.clone()),
+                                    )
+                                    .when(active, |el| {
+                                        el.child(
+                                            div()
+                                                .font_family(UiConstants::FONT_ICONS)
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
+                                                .child("\u{E73E}"),
+                                        )
+                                    })
+                            })),
+                    ),
+            )
     }
 
     pub fn build(
@@ -325,8 +502,9 @@ impl StatusBarView {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
                                 v_git_sync.update(cx, |this, cx| {
-                                    this.refresh(cx);
+                                    this.run_git_sync_action("fetch", cx);
                                 });
                             })
                             .child(
@@ -341,12 +519,13 @@ impl StatusBarView {
                                     .whitespace_nowrap()
                                     .text_size(px(12.0))
                                     .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                    .child("0 ↑  0 ↓"),
+                                    .child(format!("{} ↑  {} ↓", state.git_ahead, state.git_behind)),
                             ),
                     )
                     .child(Self::vertical_divider());
             }
 
+            let v_git_branch = view.clone();
             right_row = right_row.child(
                 div()
                     .id("status-git-branch")
@@ -358,7 +537,16 @@ impl StatusBarView {
                     .py(px(3.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
+                    .when(state.git_popover_open, |el| {
+                        el.bg(rgba(UiConstants::BG_ITEM_SELECTED_RGBA))
+                    })
                     .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        v_git_branch.update(cx, |this, cx| {
+                            this.toggle_git_branch_popover(cx);
+                        });
+                    })
                     .child(
                         div()
                             .text_size(px(12.0))

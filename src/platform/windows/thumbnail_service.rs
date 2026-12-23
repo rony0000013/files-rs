@@ -290,33 +290,45 @@ impl ThumbnailService {
         };
 
         if result.is_err() {
-            return Err(anyhow!("Failed to get file attributes"));
+            // Access-denied / UAC-protected paths (e.g., System Volume Information,
+            // WindowsApps, Recovery) fail GetFileAttributesExW. Synthesize attributes
+            // so SHGetFileInfoW(..., SHGFI_USEFILEATTRIBUTES) returns the crisp
+            // default 256×256 folder/file icon instead of failing.
+            let is_dir_guess = path.as_path().is_dir() || path.as_path().extension().is_none();
+            file_info.dwFileAttributes = if is_dir_guess {
+                windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0
+            } else {
+                windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL.0
+            };
         }
 
         let (cx, cy) = size.dimensions();
 
         // Try IShellItemImageFactory first — uses Windows WIC for high-quality
         // hardware-accelerated scaling (same engine Files Community uses).
-        // This always requests 256×256 and downscales, so we get the best
-        // available source at native resolution before any scaling happens.
+        // Skip it when GetFileAttributesExW failed (ACL/UAC blocked) so we fall
+        // straight through to the SHIL_JUMBO default folder/file icon.
         #[cfg(windows)]
-        if let Ok(result) = Self::extract_via_shell_item_factory(
-            windows::core::PCWSTR(wide_path.as_ptr()),
-            cx,
-            cy,
-            if cx >= 256 {
-                windows::Win32::UI::Shell::SIIGBF_RESIZETOFIT
-            } else {
-                windows::Win32::UI::Shell::SIIGBF_BIGGERSIZEOK
-            },
-        ) {
+        if result.is_ok()
+            && let Ok(res_thumb) = Self::extract_via_shell_item_factory(
+                windows::core::PCWSTR(wide_path.as_ptr()),
+                cx,
+                cy,
+                if cx >= 256 {
+                    windows::Win32::UI::Shell::SIIGBF_RESIZETOFIT
+                } else {
+                    windows::Win32::UI::Shell::SIIGBF_BIGGERSIZEOK
+                },
+            )
+        {
             // ISIF succeeded — but if it returned a small result (much smaller
             // than target), the image quality will be degraded. Check the actual
             // returned dimensions: if either axis is < 80% of target, the icon
             // was upscaled and looks blurry. Fall through to SHIL_JUMBO instead.
-            if result.width >= (cx as f32 * 0.8) as u32 && result.height >= (cy as f32 * 0.8) as u32
+            if res_thumb.width >= (cx as f32 * 0.8) as u32
+                && res_thumb.height >= (cy as f32 * 0.8) as u32
             {
-                return Ok(result);
+                return Ok(res_thumb);
             }
             // ISIF returned a small icon — fall through to SHIL_JUMBO which
             // guarantees 256×256 native resolution. This is critical for EXEs
@@ -1107,14 +1119,26 @@ impl ThumbnailService {
 
         let (cx, cy) = size.dimensions();
 
-        // 1. Find the newest file
-        let newest_file = std::fs::read_dir(path.as_path())
-            .map_err(|e| anyhow!("Failed to read dir: {e}"))?
-            .filter_map(|e| e.ok())
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
-            .max_by_key(|(_, mtime)| *mtime)
-            .map(|(p, _)| p);
+        // 1. Find the newest file; on UAC/PermissionDenied fall back to default folder icon
+        let newest_file = match std::fs::read_dir(path.as_path()) {
+            Ok(rd) => rd
+                .filter_map(|e| e.ok())
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+                .max_by_key(|(_, mtime)| *mtime)
+                .map(|(p, _)| p),
+            Err(_) => {
+                if let Some(bgra) = Self::get_open_folder_icon(path, cx, cy) {
+                    return Ok(ThumbnailResult {
+                        data: bgra,
+                        width: cx,
+                        height: cy,
+                        format: ImageFormat::Bmp,
+                    });
+                }
+                return self.extract_shell_icon(path, cx);
+            }
+        };
 
         let newest_path = newest_file.ok_or_else(|| anyhow!("No files in folder"))?;
         let file_thumb = self.extract_thumbnail(&FilesPath::new(&newest_path), size)?;

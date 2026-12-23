@@ -4,20 +4,21 @@
 
 Autonomous coding agents (including **Hermes Agent**) working on `files-rs` must read and follow these specification documents in order:
 
-1. **`docs/specs/01_ARCHITECTURE_AUDIT.md`** — Comprehensive architectural audit of the repository, resolved critical bugs, remaining refactoring targets, Fluent Design token table, and comparison against `Files-community` (WinUI 3) and `zed` (GPUI).
-2. **`docs/specs/02_CORE_ENGINE_SPEC.md`** — Core engine specification (`src/core/`, `src/domain/`, `src/storage/`): `CancelGuard` cooperative cancellation, $O(1)$-indexed progressive directory loading, single-pass `GitService::get_directory_statuses`, `StaThumbnailPool`, and bounded caches (`32 MB` `ThumbnailService` raw RGBA LRU, `4,096` `ThumbnailCache`, `8,192` `AppState::icon_cache`).
-3. **`docs/specs/03_GPUI_IMPLEMENTATION_PLAN.md`** — GPUI frontend specification (`src/ui/`, `src/app*.rs`, `src/wallpaper_mica.rs`): Windows 11 DWM Mica / Mica Alt (`WindowBackgroundAppearance::Opaque` + `window_vibrancy` + `wallpaper_mica`), translucent surface layering, `uniform_list` virtualization for flat views and custom windowed `render_virtualized_grouped_list` for variable-height grouped views, single-clock display-refresh-rate spring physics, and WinUI 3 cubic-bezier easing (`fluent_entrance_ease`, `fluent_exit_ease`).
+1. **`docs/specs/01_ARCHITECTURE_AUDIT.md`** — Comprehensive architectural audit of the repository (`files-rs` + `crates/files-core`), resolved critical bugs, remaining refactoring targets, Fluent Design token table, and comparison against `Files-community` (WinUI 3) and `zed` (GPUI).
+2. **`docs/specs/02_CORE_ENGINE_SPEC.md`** — Core engine specification (`crates/files-core/src/`, `src/core/`, `src/domain/`, `src/storage/`): `CancelGuard` cooperative cancellation, $O(1)$-indexed progressive directory loading, single-pass `GitService::get_directory_statuses`, `StaThumbnailPool`, and bounded caches (`32 MB` `ThumbnailService` raw RGBA LRU, `4,096` `ThumbnailCache`, `8,192` `AppState::icon_cache`).
+3. **`docs/specs/03_GPUI_IMPLEMENTATION_PLAN.md`** — GPUI `0.3.0` frontend specification (`src/ui/`, `src/app/`, `src/app_actions/`, `src/app*.rs`, `src/wallpaper_mica.rs`): Windows 11 DWM Mica / Mica Alt (`WindowBackgroundAppearance::Opaque` + in-app `wallpaper_mica` compositing), translucent surface layering, `uniform_list` virtualization for flat views and custom windowed `render_virtualized_grouped_list` for variable-height grouped views, single-clock display-refresh-rate spring physics, and WinUI 3 cubic-bezier easing (`fluent_entrance_ease`, `fluent_exit_ease`).
 4. **`docs/specs/04_TESTING_AND_CROSS_PLATFORM_SPEC.md`** — Cross-platform portability architecture (Windows, macOS, Linux `#[cfg(windows)]` rules) and high-value unit, property, and performance benchmark testing specification (replacing the deferred Slint port).
-5. **`docs/tasks/HERMES_EXECUTION_PLAN.md`** — Active engineering task backlog, verification gates, and historical archive of completed `HERMES-NEXT` milestones.
-6. **`docs/benchmarks/PERF_AND_TELEMETRY.md`** — Performance telemetry harness (`FILES_RS_FPS=1` / `show_fps`) for validating `>120 FPS` (`< 6.94 ms` frame time), `< 80 MB` standard RAM (`< 120 MB` at 50k items), and `< 80 ms` cold startup.
+5. **`docs/specs/05_SEMANTIC_SEARCH_AND_XRAY_SPEC.md`** — Opt-in multimodal semantic search (DigUp) & IMDb X-Ray character identification specification (`semantic_db.rs`, `model_registry.rs`, `xray_runtime.rs`, `xray_indexer.rs`).
+6. **`docs/tasks/HERMES_EXECUTION_PLAN.md`** — Active engineering task backlog, verification gates, and historical archive of completed `HERMES-NEXT` milestones.
+7. **`docs/benchmarks/PERF_AND_TELEMETRY.md`** — Performance telemetry harness (`FILES_RS_FPS=1` / `show_fps`) for validating `>120 FPS` (`< 6.94 ms` frame time), `< 80 MB` standard RAM (`< 120 MB` at 50k items), and `< 80 ms` cold startup.
 
 ---
 
 ## 2. Core Build & Verification Commands
 
-- **Type & Borrow Check:** `cargo check --all-targets`
-- **Linter (Zero Warnings):** `cargo clippy --all-targets -- -D warnings`
-- **Unit & Integration Test Suite:** `cargo test --lib` (note `.cargo/config.toml` sets `RUST_MIN_STACK = "8388608"`)
+- **Type & Borrow Check:** `cargo check --workspace --all-targets`
+- **Linter (Zero Warnings):** `cargo clippy --workspace --all-targets -- -D warnings`
+- **Unit & Integration Test Suite:** `cargo test --workspace --lib` (note `.cargo/config.toml` sets `RUST_MIN_STACK = "8388608"`)
 - **Release Binary:** `cargo build --release`
 
 ---

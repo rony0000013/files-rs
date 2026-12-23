@@ -8,10 +8,10 @@
 
 ### 1.1 Dependency Target Gating (`Cargo.toml`)
 To ensure `cargo check`, `cargo test`, and `cargo build --release` succeed cleanly on Windows, macOS, and Linux:
-- **Cross-Platform Core & UI (`[dependencies]`):** `gpui = "0.2.2"`, `window-vibrancy = "0.8.1"`, `raw-window-handle = "0.6"`, `tokio = "1.53"`, `rayon = "1.12"`, `jwalk = "0.9.0"`, `notify = "8.2.0"`, `rusqlite = "0.40"`, `lru = "0.18"`, `serde`, `image = "0.25"`, `memmap2 = "0.9"`, `nucleo = "0.5.0"`, archive codecs (`zip`, `sevenz-rust`, `flate2`, `bzip2`, `zstd`, `lzma-rust2`), preview/media (`lopdf`, `pdfium-render`, `rodio`, `betteroffice-{docx,xlsx,pptx}`, `quick-xml`, `resvg`, `lucide-rs`), metadata (`rexif`, `id3`), `git2 = "0.21.0"`, `trash`, `sentry = "0.49"`.
+- **Cross-Platform Core & UI (`[dependencies]`):** `gpui = "0.3.0"`, `gpui_platform = "0.3.0"`, `raw-window-handle = "0.6"`, `tokio = "1.55"`, `rayon = "1.12"`, `walkdir = "3.1.1"`, `notify = "9.0.1"`, `parking_lot = "0.13"`, `rusqlite = "0.44"`, `lru = "0.19"`, `serde`, `image = "0.25"`, `memmap2 = "0.9"`, `nucleo = "0.5.0"`, archive codecs (`zip = "9.10.1"`, `sevenz-rust2 = "0.30"`, `flate2`, `bzip2`, `zstd`, `lzma-rust2 = "0.27"`), hashing/optim (`sha2 = "0.11"`, `md-5 = "0.11"`, `blake3`, `oxipng = "10"`), preview/media (`lopdf = "0.48"`, `pdf-render = "2.0.2"`, `pdfium-render = "0.9"` [optional], `rodio = "0.23"`, `betteroffice-{docx,xlsx,pptx} = "0.5"`, `quick-xml = "0.43"`, `resvg = "0.49"`, `lucide-rs`), metadata (`rexif`, `id3 = "1.17.6"`), `git2 = "0.22.0"`, `trash = "5.4.2"`, `sentry = "0.49"` [optional].
 - **Windows-Only Dependencies (`[target.'cfg(windows)'.dependencies]`):**
-  - `windows = { version = "0.62", features = [...] }`
-  - `windows-core = "0.62"`
+  - `windows = { version = "0.101", features = [...] }`
+  - `windows-core = "0.101"`
   - `winreg = "0.56"`
 
 ### 1.2 Cross-Platform Module Rules for Agents
@@ -39,7 +39,7 @@ To ensure `cargo check`, `cargo test`, and `cargo build --release` succeed clean
 
 ## 3. Production Unit & Performance Tests Implemented in `src/`
 
-Currently `cargo test --lib` runs **1,207 tests** (**1,183 passed**, **0 failed**, **24 ignored** hardware/interactive Windows Shell tests):
+Currently `cargo test --workspace --lib` runs **1,305 tests** (**1,280 passed** = `136` in `files-core` + `1,144` in `files-rs`, **0 failed**, **25 ignored** hardware/interactive Windows Shell tests):
 
 | Module | Test Name(s) | What It Verifies |
 | :--- | :--- | :--- |

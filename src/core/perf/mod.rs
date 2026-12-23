@@ -9,6 +9,7 @@ pub mod cancellable_load;
 pub mod mmap_preview;
 pub mod parallel_batch;
 pub mod tracing_spans;
+pub mod xray_bench;
 
 // Explicit re-exports
 pub use benchmarks::{bench_jwalk, bench_std_fs, compare_methods, print_comparison, BenchResult};

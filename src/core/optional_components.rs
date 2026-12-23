@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub enum OptionalComponent {
     Ffmpeg,
     Pdfium,
+    LlamaServer,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +46,7 @@ pub fn managed_tools_dir(component: OptionalComponent) -> PathBuf {
     let sub = match component {
         OptionalComponent::Ffmpeg => "ffmpeg",
         OptionalComponent::Pdfium => "pdfium",
+        OptionalComponent::LlamaServer => "llama-cpp",
     };
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -87,6 +89,16 @@ pub fn resolve_ffmpeg_binary() -> Option<PathBuf> {
 pub fn resolve_ffprobe_binary() -> Option<PathBuf> {
     let name = exe_name("ffprobe");
     let managed = managed_tools_dir(OptionalComponent::Ffmpeg).join(&name);
+    if managed.is_file() {
+        return Some(managed);
+    }
+    find_in_path(&name)
+}
+
+/// Resolve `llama-server` binary for GGUF sidecar embeddings (managed install first, then `PATH`).
+pub fn resolve_llama_server_binary() -> Option<PathBuf> {
+    let name = exe_name("llama-server");
+    let managed = managed_tools_dir(OptionalComponent::LlamaServer).join(&name);
     if managed.is_file() {
         return Some(managed);
     }

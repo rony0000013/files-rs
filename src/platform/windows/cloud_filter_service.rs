@@ -397,6 +397,86 @@ impl CloudFilterService {
         #[cfg(not(windows))]
         Vec::new()
     }
+
+    /// Compute updated Win32 attributes for pinning (`Always keep on this device`).
+    pub fn attrs_with_pinned(attrs: u32) -> u32 {
+        const FILE_ATTRIBUTE_PINNED: u32 = 0x0008_0000;
+        const FILE_ATTRIBUTE_UNPINNED: u32 = 0x0010_0000;
+        (attrs | FILE_ATTRIBUTE_PINNED) & !FILE_ATTRIBUTE_UNPINNED
+    }
+
+    /// Compute updated Win32 attributes for unpinning (`Free up space`).
+    pub fn attrs_with_unpinned(attrs: u32) -> u32 {
+        const FILE_ATTRIBUTE_PINNED: u32 = 0x0008_0000;
+        const FILE_ATTRIBUTE_UNPINNED: u32 = 0x0010_0000;
+        (attrs | FILE_ATTRIBUTE_UNPINNED) & !FILE_ATTRIBUTE_PINNED
+    }
+
+    /// Mark a cloud-synced file or folder as "Always keep on this device".
+    pub fn pin_always_keep_local(path: &FilesPath) -> Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::PCWSTR;
+            use windows::Win32::Storage::FileSystem::{
+                GetFileAttributesW, SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES,
+                INVALID_FILE_ATTRIBUTES,
+            };
+            let wide: Vec<u16> = path
+                .as_path()
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+            if attrs == INVALID_FILE_ATTRIBUTES {
+                anyhow::bail!("Failed to read attributes for {}", path.as_path().display());
+            }
+            let updated = Self::attrs_with_pinned(attrs);
+            unsafe {
+                SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(updated))
+            }?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            anyhow::bail!("Cloud hydration pinning is only supported on Windows")
+        }
+    }
+
+    /// Mark a cloud-synced file or folder as "Free up space" (online-only placeholder).
+    pub fn unpin_free_up_space(path: &FilesPath) -> Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::PCWSTR;
+            use windows::Win32::Storage::FileSystem::{
+                GetFileAttributesW, SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES,
+                INVALID_FILE_ATTRIBUTES,
+            };
+            let wide: Vec<u16> = path
+                .as_path()
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+            if attrs == INVALID_FILE_ATTRIBUTES {
+                anyhow::bail!("Failed to read attributes for {}", path.as_path().display());
+            }
+            let updated = Self::attrs_with_unpinned(attrs);
+            unsafe {
+                SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(updated))
+            }?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            anyhow::bail!("Cloud hydration unpinning is only supported on Windows")
+        }
+    }
 }
 
 impl Default for CloudFilterService {

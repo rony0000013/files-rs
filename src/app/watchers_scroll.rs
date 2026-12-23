@@ -1,16 +1,18 @@
 ﻿use super::*;
 
+type AppWatcher = files_core::debounced_file_watcher::DebouncedFileWatcher;
+
 enum WatcherTask {
     Create {
         path: std::path::PathBuf,
         reply: tokio::sync::oneshot::Sender<
             Option<(
-                notify::RecommendedWatcher,
+                AppWatcher,
                 tokio::sync::mpsc::UnboundedReceiver<crate::storage::storage::FileEvent>,
             )>,
         >,
     },
-    DropWatcher(notify::RecommendedWatcher),
+    DropWatcher(AppWatcher),
 }
 
 fn watcher_worker_tx() -> &'static std::sync::mpsc::Sender<WatcherTask> {
@@ -39,40 +41,48 @@ fn watcher_worker_tx() -> &'static std::sync::mpsc::Sender<WatcherTask> {
 
 impl AppWindow {
     // ---- Navigation Operations ----
-    /// Start watching a folder for file system changes.
+    /// Start watching a folder for file system changes using `DebouncedFileWatcher` (50 ms coalescing).
     /// `secondary` determines if this is for the secondary pane (split view).
     pub(super) fn create_directory_watcher(
         watch_path: &std::path::Path,
     ) -> Option<(
-        notify::RecommendedWatcher,
+        AppWatcher,
         tokio::sync::mpsc::UnboundedReceiver<crate::storage::storage::FileEvent>,
     )> {
-        use notify::{event::ModifyKind, Config, EventKind, RecursiveMode, Watcher};
+        use notify::{event::ModifyKind, EventKind};
         use tokio::sync::mpsc;
 
+        let handle = crate::core::transfer::io_handle();
+        let (mut watcher, mut batch_rx) =
+            AppWatcher::new_on_handle(handle.clone(), std::time::Duration::from_millis(50)).ok()?;
+        if let Err(e) = watcher.watch(watch_path, false) {
+            tracing::warn!("Failed to watch {:?}: {}", watch_path, e);
+        }
         let (tx, rx) = mpsc::unbounded_channel();
-        let watcher = notify::RecommendedWatcher::new(
-            move |res: notify::Result<notify::Event>| {
-                if let Ok(event) = res {
+        handle.spawn(async move {
+            while let Some(batch) = batch_rx.recv().await {
+                for event in batch {
                     let kind = match event.kind {
                         EventKind::Create(_) => event
                             .paths
                             .first()
                             .cloned()
                             .map(|p| crate::storage::storage::FileEvent::Created(FilesPath::new(p))),
-                        EventKind::Modify(ModifyKind::Name(_)) => match (event.paths.first(), event.paths.get(1)) {
-                            (Some(from), Some(to)) => Some(
-                                crate::storage::storage::FileEvent::Renamed(
-                                    FilesPath::new(from.clone()),
-                                    FilesPath::new(to.clone()),
+                        EventKind::Modify(ModifyKind::Name(_)) => {
+                            match (event.paths.first(), event.paths.get(1)) {
+                                (Some(from), Some(to)) => {
+                                    Some(crate::storage::storage::FileEvent::Renamed(
+                                        FilesPath::new(from.clone()),
+                                        FilesPath::new(to.clone()),
+                                    ))
+                                }
+                                (Some(p), None) => Some(
+                                    crate::storage::storage::FileEvent::Modified(FilesPath::new(p.clone())),
                                 ),
-                            ),
-                            (Some(p), None) => Some(
-                                crate::storage::storage::FileEvent::Modified(FilesPath::new(p.clone())),
-                            ),
-                            _ => None,
-                        },
-                        EventKind::Modify(_) => event
+                                _ => None,
+                            }
+                        }
+                        EventKind::Modify(_) | EventKind::Any => event
                             .paths
                             .first()
                             .cloned()
@@ -84,26 +94,15 @@ impl AppWindow {
                             .map(|p| crate::storage::storage::FileEvent::Removed(FilesPath::new(p))),
                         _ => None,
                     };
-                    if let Some(e) = kind {
-                        let _ = tx.send(e);
+                    if let Some(e) = kind
+                        && tx.send(e).is_err()
+                    {
+                        return;
                     }
                 }
-            },
-            Config::default(),
-        );
-
-        match watcher {
-            Ok(mut w) => {
-                if let Err(e) = w.watch(watch_path, RecursiveMode::NonRecursive) {
-                    tracing::warn!("Failed to watch {:?}: {}", watch_path, e);
-                }
-                Some((w, rx))
             }
-            Err(e) => {
-                tracing::warn!("Failed to create file watcher: {}", e);
-                None
-            }
-        }
+        });
+        Some((watcher, rx))
     }
 
     pub fn start_file_watcher_for(&mut self, path: FilesPath, secondary: bool) {

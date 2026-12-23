@@ -1487,7 +1487,7 @@ impl AppWindow {
                                 let fo = git2::FetchOptions::new();
                                 let mut builder = git2::build::RepoBuilder::new();
                                 builder.fetch_options(fo);
-                                builder.branch(branch_name);
+                                builder.branch(branch_name)?;
                                 builder.clone(&url, &dest)
                             } else {
                                 git2::Repository::clone(&url, &dest)

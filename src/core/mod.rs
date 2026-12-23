@@ -20,6 +20,7 @@ pub mod ipc;
 pub mod launcher_service;
 pub mod logger;
 pub mod metadata_query;
+pub mod model_registry;
 pub mod navigation_manager;
 pub mod navigation_service;
 pub mod network_locations_service;
@@ -28,6 +29,7 @@ pub use files_core::path_util;
 pub mod perf;
 pub mod play_all_service;
 pub use files_core::progress;
+pub mod semantic_db;
 pub use files_core::session_service;
 pub mod shortcut_service;
 pub mod startup_service;
@@ -37,6 +39,8 @@ pub mod tray_service;
 pub mod transfer;
 pub mod undo_redo;
 pub mod update_service;
+pub mod xray_indexer;
+pub mod xray_runtime;
 
 // Explicit re-exports — only types used via `crate::core::TypeName`
 pub use bulk_ops::BulkRenameService;

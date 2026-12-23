@@ -42,7 +42,9 @@ Designed for **120+ FPS / 144 Hz** frame pacing (`< 6.94 ms` frame time), **`< 6
 
 ### Storage Engine & File Operations
 - **Zero Main-Thread Blocking**: Cooperative cancellation (`CancelGuard`) aborts stale loads during rapid navigation; lexical zero-syscall archive path detection (`has_archive_ancestor`), single-pass Windows `WIN32_FIND_DATAW` Phase 1 metadata loading, background SQLite tag loading, async drive enumeration, and 250 ms debounced file-watcher refreshes keep the UI thread free of disk/COM stalls.
-- **Persistent Folder-Size Cache**: Normalized background drive/folder-size index cache reused across restarts (`jwalk` + `rayon`).
+- **Persistent Folder-Size Cache**: Normalized background drive/folder-size index cache reused across restarts (`walkdir` + `rayon` + `fast_list`).
+- **Local Power Tools & Diagnostics**: Filee-style local tools & **Radial Dial** (`Ctrl+Shift+T` / `Ctrl+Drag`) with image resize/convert/oxipng/2-pass GIF/PDF compression, **WizTree-style** 2D squarified Disk Usage Treemap, **Duplicate Finder** (size + dHash), **2-File Token Diff**, single-pass multi-digest **Hash Checker**, **Windows OCR**, **--picker** native Open/Save/Folder dialog mode, and interactive **Settings → Actions** key/mouse binding recorder.
+- **Semantic Search & IMDb X-Ray (`Spec 05`, Opt-In Foundation)**: Core `semantic_db.rs` (SQLite + FTS5 + lazy `memmap2` quantized vector shards), `model_registry.rs` (`models.json` manifest & hardware-tier selector), `xray_runtime.rs` (dual-runtime traits + FFmpeg scene/subtitle/audio extractor), and `xray_indexer.rs` (5-point face alignment & clustering) wired to `~` Omnibar FTS queries and video preview pills (concrete GGUF/ONNX inference runtimes and folder-indexing UI pending).
 - **Git, Tags & Shell Interop**: Single-pass `git2` repository status & branch detection, SQLite-backed file tags (`tags.db`), bulk rename, conflict resolution, undo/redo, archive compression/extraction, and in-app or standalone OS **Properties** dialogs.
 
 ---
@@ -52,23 +54,29 @@ Designed for **120+ FPS / 144 Hz** frame pacing (`< 6.94 ms` frame time), **`< 6
 ```text
 files-rs/
 ├── assets/                 # App icons, Fluent PNGs, and bundled WSL distro icons
+├── crates/
+│   └── files-core/         # Shared headless core crate (bulk_ops, conflict_resolution, debounced_file_watcher, git_service, tag_service, thumbnail_cache, etc.)
 ├── docs/
-│   ├── specs/              # Architecture audit, core engine, GPUI plan, testing specs
+│   ├── specs/              # Architecture audit, core engine, GPUI plan, testing & Semantic/X-Ray specs
 │   ├── tasks/              # Active engineering execution plan
 │   └── benchmarks/         # FPS & memory telemetry harness docs
 ├── src/
-│   ├── main.rs             # Binary entry point (`files-gpui`)
+│   ├── main.rs             # Binary entry point (`files-gpui`, supports `--picker`)
 │   ├── lib.rs              # Library root
-│   ├── app*.rs             # AppWindow state, actions, rendering, and event loop
+│   ├── app/                # Decomposed AppWindow modules (keyboard, omnibar_search, selection, tabs, watchers_scroll, icons_tooltips_dispatch)
+│   ├── app_actions/        # Decomposed action handlers (archives_media_sidebar, context_menu_recycle, file_ops_rename, preview, settings_toggles, tools_and_usage)
+│   ├── app_navigation.rs   # Progressive cancellable directory navigation
+│   ├── app_render.rs       # Frame loop, VSync physics tick & shell composition
+│   ├── app_state.rs        # Bounded caches, pane state & session state
 │   ├── wallpaper_mica.rs   # Blurred wallpaper Mica/Acrylic compositing
 │   ├── config/             # AppConfig, SettingsModel, per-folder preferences
-│   ├── core/               # Action registry, navigation, tabs, tags, transfer, undo/redo, git
+│   ├── core/               # Action registry, navigation, transfer, undo/redo, file_tools, hash_checker, duplicates, disk_usage, semantic_db, model_registry, xray_*
 │   ├── domain/             # FileItem metadata, natural sort, domain types
 │   ├── localization/       # Fluent (`ftl`) localization resources
-│   ├── platform/           # OS integrations (`windows/` Win32/COM/Shell/WSL/WIC/MF)
+│   ├── platform/           # OS integrations (`windows/` Win32/COM/Shell/WSL/WIC/MF/OCR)
 │   ├── storage/            # Folder size cache, preview extractors, archive service, ADS
 │   └── ui/
-│       ├── components/     # Sidebar, TabBar, NavigationBar, Toolbar, Dialogs, Peek/Properties windows
+│       ├── components/     # Sidebar, TabBar, NavigationBar, Toolbar, Radial Dial, dialogs/, dialogs_settings/, FilePicker
 │       ├── dialog_services/# Custom Properties & dialog state machines
 │       ├── views/          # Details, List, Grid, Cards, Columns, Home, Settings, Preview/Peek
 │       └── constants.rs    # Fluent Design tokens & live ThemePalette
@@ -79,11 +87,11 @@ files-rs/
 
 ## Tech Stack
 
-- **UI & Rendering**: `gpui` (upstream Zed `0f009536`), `resvg = "0.49"`, `raw-window-handle = "0.6"`
-- **Concurrency & Traversal**: `tokio = "1.54"`, `rayon = "1.12"`, `jwalk = "0.9.0"`, `notify = "9.0.0"`
-- **Storage, Git & Caching**: `rusqlite = "0.43"` (bundled SQLite), `lru = "0.19"`, `git2 = "0.21.0"`
-- **Previews & Media**: `pdfium-render = "0.9"`, `lopdf = "0.47"`, `betteroffice-{docx,xlsx,pptx} = "0.5"`, `image = "0.25"`, `rodio = "0.23"`, `rexif = "0.7.6"`, `id3 = "1.17.4"`
-- **Windows Integration (`cfg(windows)`)**: `windows = "0.62"`, `windows-core = "0.62"`, `winreg = "0.56"`
+- **UI & Rendering**: `gpui = "0.3.0"`, `gpui_platform = "0.3.0"`, `resvg = "0.49"`, `raw-window-handle = "0.6"`
+- **Concurrency & Traversal**: `tokio = "1.55"`, `rayon = "1.12"`, `walkdir = "3.1.1"`, `notify = "9.0.1"`, `parking_lot = "0.13"`
+- **Storage, Git & Caching**: `rusqlite = "0.44"` (bundled SQLite + FTS5), `lru = "0.19"`, `git2 = "0.22.0"`, `memmap2 = "0.9"`
+- **Archives, Hashing & Media**: `zip = "9.10.1"`, `sevenz-rust2 = "0.30"`, `lzma-rust2 = "0.27"`, `oxipng = "10"`, `sha2 = "0.11"`, `md-5 = "0.11"`, `blake3 = "1.8"`, `pdf-render = "2.0.2"`, `pdfium-render = "0.9"` (optional feature), `lopdf = "0.48"`, `betteroffice-{docx,xlsx,pptx} = "0.5"`, `quick-xml = "0.43"`, `image = "0.25"`, `rodio = "0.23"`, `rexif = "0.7.6"`, `id3 = "1.17.6"`, `trash = "5.4.2"`
+- **Windows Integration (`cfg(windows)`)**: `windows = "0.101"`, `windows-core = "0.101"`, `winreg = "0.56"`
 
 ---
 
@@ -128,4 +136,5 @@ Set `FILES_RS_FPS=1` (or enable **Show FPS** in Settings) to display live frame 
 - [`docs/specs/02_CORE_ENGINE_SPEC.md`](docs/specs/02_CORE_ENGINE_SPEC.md) — Core engine, `CancelGuard`, caches, and thumbnail pool
 - [`docs/specs/03_GPUI_IMPLEMENTATION_PLAN.md`](docs/specs/03_GPUI_IMPLEMENTATION_PLAN.md) — GPUI frontend & virtualization architecture
 - [`docs/specs/04_TESTING_AND_CROSS_PLATFORM_SPEC.md`](docs/specs/04_TESTING_AND_CROSS_PLATFORM_SPEC.md) — Cross-platform `#[cfg(windows)]` rules & test plan
+- [`docs/specs/05_SEMANTIC_SEARCH_AND_XRAY_SPEC.md`](docs/specs/05_SEMANTIC_SEARCH_AND_XRAY_SPEC.md) — Opt-in multimodal semantic search (DigUp) & IMDb X-Ray spec
 - [`docs/benchmarks/PERF_AND_TELEMETRY.md`](docs/benchmarks/PERF_AND_TELEMETRY.md) — Performance benchmark & telemetry guide

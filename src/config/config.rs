@@ -304,6 +304,40 @@ pub struct AppConfig {
     /// DevTools & IDE settings
     #[serde(default)]
     pub devtools: DevToolsConfig,
+    /// Opt-in Spec 05 Semantic Search (DigUp) & IMDb X-Ray indexing settings
+    #[serde(default)]
+    pub search_indexing: SearchIndexingConfig,
+}
+
+/// Opt-in configuration for Spec 05 Multimodal Semantic Search & IMDb X-Ray character indexing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchIndexingConfig {
+    /// Disabled by default so idle RAM stays `< 80 MB` and zero ML runtimes initialize.
+    pub enabled: bool,
+    /// Enable IMDb X-Ray face detection & character timeline indexing on opt-in folders.
+    pub xray_enabled: bool,
+    /// Explicit folder allowlist opted in by the user.
+    pub allowlist_folders: Vec<String>,
+    /// Selected model override (`"auto"` chooses Tier A/B/C from `model_registry::recommend_tier`).
+    pub tier_override: String,
+    /// Preferred MRL embedding dimensions (`128`, `256`, `512`, `768`).
+    pub mrl_dims: usize,
+    /// Scene-change detection threshold passed to FFmpeg `select='gt(scene,T)'`.
+    pub scene_threshold: f32,
+}
+
+impl Default for SearchIndexingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            xray_enabled: false,
+            allowlist_folders: Vec::new(),
+            tier_override: "auto".to_string(),
+            mrl_dims: 256,
+            scene_threshold: 0.35,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1015,6 +1049,7 @@ impl Default for AppConfig {
             home_widgets: HomeWidgetsConfig::default(),
             tag_definitions: default_tag_definitions(),
             devtools: DevToolsConfig::default(),
+            search_indexing: SearchIndexingConfig::default(),
             window_size: Some((1280.0, 800.0)),
             window_maximized: true,
             window_position: None,

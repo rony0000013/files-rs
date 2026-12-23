@@ -1107,6 +1107,14 @@ struct DraggableShellDataObject {
     paths: Vec<std::path::PathBuf>,
 }
 
+// SAFETY: `DraggableShellDataObject` is created and used on a single COM STA thread
+// during `SHDoDragDrop`; `windows-core 0.101` removed the blanket `Send + Sync` impl
+// on `IUnknown(NonNull<c_void>)`, so we assert it explicitly for `#[implement]`.
+#[cfg(windows)]
+unsafe impl Send for DraggableShellDataObject {}
+#[cfg(windows)]
+unsafe impl Sync for DraggableShellDataObject {}
+
 #[cfg(windows)]
 impl DraggableShellDataObject {
     fn is_hdrop_format(pformatetc: *const windows::Win32::System::Com::FORMATETC) -> bool {

@@ -355,7 +355,7 @@ pub fn is_rotational_drive(path: &std::path::Path) -> bool {
         unsafe {
             let _ = CloseHandle(handle);
         }
-        ok.is_ok() && desc.IncursSeekPenalty
+        ok.is_ok() && desc.IncursSeekPenalty != 0
     })();
 
     if let Ok(mut guard) = cache.lock() {

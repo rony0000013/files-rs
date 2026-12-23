@@ -1,6 +1,5 @@
 use anyhow::Result;
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -28,63 +27,57 @@ impl DebouncedFileWatcher {
     /// # Returns
     /// A new DebouncedFileWatcher instance and a receiver for batches of events
     pub fn new(debounce_duration: Duration) -> Result<(Self, mpsc::Receiver<Vec<Event>>)> {
+        Self::new_on_handle(tokio::runtime::Handle::current(), debounce_duration)
+    }
+
+    /// Creates a new `DebouncedFileWatcher` spawning its coalescing task on `handle`
+    /// (safe to call from GPUI threads without an ambient tokio runtime).
+    pub fn new_on_handle(
+        handle: tokio::runtime::Handle,
+        debounce_duration: Duration,
+    ) -> Result<(Self, mpsc::Receiver<Vec<Event>>)> {
         let (batch_sender, batch_receiver) = mpsc::channel(100);
-        let (path_sender, mut path_receiver) = mpsc::channel::<PathBuf>(1000);
+        let (path_sender, mut path_receiver) = mpsc::channel::<Event>(1000);
 
         let debounce_duration_clone = debounce_duration;
 
-        // Spawn the event processing task
-        let processing_task = tokio::spawn(async move {
-            let mut pending_paths: HashSet<PathBuf> = HashSet::new();
+        // Spawn the event processing task on the provided runtime handle
+        let processing_task = handle.spawn(async move {
+            let mut pending_events: std::collections::HashMap<PathBuf, Event> =
+                std::collections::HashMap::new();
             let mut debounce_end: Option<Instant> = None;
 
             loop {
-                if pending_paths.is_empty() {
-                    // No pending events, wait for next path
+                if pending_events.is_empty() {
                     match path_receiver.recv().await {
-                        Some(path) => {
-                            pending_paths.insert(path);
-                            debounce_end = Some(Instant::now() + debounce_duration_clone);
+                        Some(event) => {
+                            if let Some(p) = event.paths.first().cloned() {
+                                pending_events.insert(p, event);
+                                debounce_end = Some(Instant::now() + debounce_duration_clone);
+                            }
                         }
-                        None => break, // Channel closed
+                        None => break,
                     }
                 } else {
-                    // Have pending events, wait for either new paths or timeout
                     let timeout_duration = debounce_end
-                        .map(|end| {
-                            let now = Instant::now();
-                            if end > now {
-                                end - now
-                            } else {
-                                Duration::from_secs(0)
-                            }
-                        })
+                        .map(|end| end.saturating_duration_since(Instant::now()))
                         .unwrap_or(Duration::from_secs(0));
 
                     tokio::select! {
-                        path_opt = path_receiver.recv() => {
-                            match path_opt {
-                                Some(path) => {
-                                    pending_paths.insert(path);
-                                    debounce_end = Some(Instant::now() + debounce_duration_clone);
+                        ev_opt = path_receiver.recv() => {
+                            match ev_opt {
+                                Some(event) => {
+                                    if let Some(p) = event.paths.first().cloned() {
+                                        pending_events.insert(p, event);
+                                        debounce_end = Some(Instant::now() + debounce_duration_clone);
+                                    }
                                 }
-                                None => break, // Channel closed
+                                None => break,
                             }
                         }
                         _ = tokio::time::sleep(timeout_duration), if debounce_end.is_some() => {
-                            // Timer expired, send all pending events
-                            let paths: Vec<PathBuf> = pending_paths.drain().collect();
-                            let events: Vec<Event> = paths
-                                .into_iter()
-                                .map(|path| Event {
-                                    paths: vec![path],
-                                    kind: notify::EventKind::Any,
-                                    attrs: notify::event::EventAttributes::default(),
-                                })
-                                .collect();
-
+                            let events: Vec<Event> = pending_events.drain().map(|(_, ev)| ev).collect();
                             if batch_sender.send(events).await.is_err() {
-                                // Receiver dropped, exit
                                 break;
                             }
                             debounce_end = None;
@@ -94,13 +87,12 @@ impl DebouncedFileWatcher {
             }
         });
 
-        // Create the notify watcher
         let watcher = RecommendedWatcher::new(
             move |res: Result<Event, notify::Error>| {
-                if let Ok(event) = res {
-                    for path in &event.paths {
-                        let _ = path_sender.blocking_send(path.clone());
-                    }
+                if let Ok(event) = res
+                    && !event.paths.is_empty()
+                {
+                    let _ = path_sender.blocking_send(event);
                 }
             },
             Config::default(),

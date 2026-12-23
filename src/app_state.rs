@@ -965,12 +965,12 @@ pub struct AppWindow {
     /// Frame-time tracker for frame-rate-independent scroll physics
     pub last_render_time: Option<std::time::Instant>,
     /// File system watcher for auto-refreshing the current folder (primary pane)
-    pub file_watcher: Option<notify::RecommendedWatcher>,
+    pub file_watcher: Option<files_core::debounced_file_watcher::DebouncedFileWatcher>,
     /// Channel receiver for file system events (primary pane)
     pub file_event_rx:
         Option<tokio::sync::mpsc::UnboundedReceiver<crate::storage::storage::FileEvent>>,
     /// File system watcher for secondary pane (split view)
-    pub file_watcher_secondary: Option<notify::RecommendedWatcher>,
+    pub file_watcher_secondary: Option<files_core::debounced_file_watcher::DebouncedFileWatcher>,
     /// Channel receiver for file system events (secondary pane)
     pub file_event_rx_secondary:
         Option<tokio::sync::mpsc::UnboundedReceiver<crate::storage::storage::FileEvent>>,

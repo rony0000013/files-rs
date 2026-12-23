@@ -19,6 +19,7 @@ use crate::ui::views::helpers::{
 use crate::ui::views::main_view::{
     format_size, get_extension, FileItems, GroupedGridItem, MainView, MainViewState, SelectionMode,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 impl MainViewState {
@@ -374,6 +375,7 @@ impl MainViewState {
         let spec = Self::list_layout_spec(pane_w, zoom, compact);
         let avail_h = self.effective_list_viewport_h();
         let row_count = Self::list_rows_per_col(visible.len(), spec.cols, spec.row_height, avail_h);
+        let view_scroll_h = view.clone();
 
         div()
             .id(SharedString::from(match pane_focus {
@@ -573,7 +575,8 @@ impl MainViewState {
                                     .w_full()
                                     .h(px(row_h))
                                     .flex_shrink_0()
-                                    .px(px(padding))
+                                    .pl(px((padding - main_state.list_h_scroll.max(0.0)).min(padding)))
+                                    .pr(px(padding))
                                     .flex()
                                     .flex_row()
                                     .items_center()
@@ -589,6 +592,59 @@ impl MainViewState {
                 .h_full()
                 .track_scroll(&self.uniform_list_scroll_handle),
             )
+            .when({
+                let spec_h = Self::list_layout_spec(pane_w, self.zoom_level, self.compact_mode);
+                let total_w = spec_h.padding * 2.0
+                    + (spec_h.cols as f32) * spec_h.col_width
+                    + (spec_h.cols.saturating_sub(1) as f32) * spec_h.gap;
+                total_w > pane_w + 1.0
+            }, |el| {
+                let spec_h = Self::list_layout_spec(pane_w, self.zoom_level, self.compact_mode);
+                let total_w = spec_h.padding * 2.0
+                    + (spec_h.cols as f32) * spec_h.col_width
+                    + (spec_h.cols.saturating_sub(1) as f32) * spec_h.gap;
+                let max_h = (total_w - pane_w).max(1.0);
+                let frac = (pane_w / total_w).clamp(0.12, 0.95);
+                let thumb_w = (pane_w * frac).max(32.0);
+                let track_room = (pane_w - thumb_w).max(1.0);
+                let thumb_left = (self.list_h_scroll.clamp(0.0, max_h) / max_h) * track_room;
+                let v_hscroll = view_scroll_h.clone();
+                el.child(
+                    div()
+                        .id(match pane_focus {
+                            PaneFocus::Primary => "list-hscroll-primary",
+                            PaneFocus::Secondary => "list-hscroll-secondary",
+                        })
+                        .absolute()
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(2.0))
+                        .h(px(10.0))
+                        .cursor_pointer()
+                        .bg(rgba(0xFFFFFF0Cu32))
+                        .rounded(px(5.0))
+                        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                            cx.stop_propagation();
+                            let click_x: f32 = ev.position.x.into();
+                            let ratio = ((click_x - list_origin.x) / pane_w.max(1.0)).clamp(0.0, 1.0);
+                            v_hscroll.update(cx, |this, cx| {
+                                this.state.pane_view_mut(pane_focus).list_h_scroll = ratio * max_h;
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(thumb_left))
+                                .top(px(2.0))
+                                .h(px(6.0))
+                                .w(px(thumb_w))
+                                .rounded(px(3.0))
+                                .bg(rgba(0xFFFFFF55u32))
+                                .hover(|s| s.bg(rgba(0x60CDFFCCu32))),
+                        ),
+                )
+            })
             .child(MainView::render_lasso_box(self))
     }
 

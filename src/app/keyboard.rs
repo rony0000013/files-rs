@@ -897,6 +897,55 @@ impl AppWindow {
             return;
         }
 
+        if matches!(self.state.active_dialog, Some(DialogType::BulkRename { .. })) {
+            let key = keystroke.key.as_str();
+            if key.eq_ignore_ascii_case("tab") {
+                if let Some(DialogType::BulkRename {
+                    ref mut focused_field,
+                    ..
+                }) = self.state.active_dialog
+                {
+                    *focused_field = 1 - *focused_field;
+                    cx.notify();
+                }
+                return;
+            }
+            use crate::ui::components::text_input::{
+                TextInputKeyOptions, TextInputKeyOutcome, TextInputMode,
+            };
+            let opts = TextInputKeyOptions {
+                mode: TextInputMode::SingleLine,
+                submit_on_enter: true,
+                allow_copy: true,
+                ..Default::default()
+            };
+            let outcome = match self.state.active_dialog {
+                Some(DialogType::BulkRename {
+                    ref mut find_input,
+                    ref mut replace_input,
+                    focused_field,
+                    ..
+                }) => {
+                    if focused_field == 0 {
+                        find_input.handle_keystroke(keystroke, cx, &opts)
+                    } else {
+                        replace_input.handle_keystroke(keystroke, cx, &opts)
+                    }
+                }
+                _ => TextInputKeyOutcome::Ignored,
+            };
+            match outcome {
+                TextInputKeyOutcome::Cancelled => self.close_dialog(cx),
+                TextInputKeyOutcome::Submitted => self.confirm_bulk_rename_dialog(cx),
+                TextInputKeyOutcome::Changed
+                | TextInputKeyOutcome::AutocompleteAccepted
+                | TextInputKeyOutcome::AutocompleteCycle { .. }
+                | TextInputKeyOutcome::Handled => cx.notify(),
+                _ => {}
+            }
+            return;
+        }
+
         if matches!(self.state.active_dialog, Some(DialogType::HashChecker { .. })) {
             let opts = crate::ui::components::text_input::TextInputKeyOptions {
                 allow_copy: true,
@@ -1020,6 +1069,12 @@ impl AppWindow {
             if keystroke.key.as_str().eq_ignore_ascii_case("escape") {
                 self.close_dialog(cx);
             }
+            return;
+        }
+        if self.state.status_bar.git_popover_open
+            && keystroke.key.as_str().eq_ignore_ascii_case("escape")
+        {
+            self.close_git_branch_popover(cx);
             return;
         }
 

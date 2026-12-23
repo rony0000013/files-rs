@@ -334,6 +334,49 @@ impl crate::ui::components::dialogs::DialogsView {
             }).into_any_element());
             items_acc_h += 32.0;
 
+            // Cloud hydration actions (OneDrive / Google Drive / Dropbox / iCloud)
+            let is_cloud_ctx = selected_path.as_ref().is_some_and(|p| {
+                crate::platform::cloud_filter_service::CloudFilterService::is_cloud_provider_path(p)
+            });
+            if is_cloud_ctx && !selected_paths.is_empty() {
+                let pin_paths = selected_paths.to_vec();
+                let v_pin = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E73E}",
+                        "Always keep on this device",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            let ps = pin_paths.clone();
+                            v_pin.update(cx, |this, cx| {
+                                this.cloud_always_keep_on_device(ps, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+                let free_paths = selected_paths.to_vec();
+                let v_free = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E753}",
+                        "Free up space",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            let ps = free_paths.clone();
+                            v_free.update(cx, |this, cx| {
+                                this.cloud_free_up_space(ps, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
+
             // Pin / Unpin from Sidebar (single folder selection)
             if is_dir && !is_multi {
                 let (pin_glyph, pin_label) = if is_pinned_to_sidebar {

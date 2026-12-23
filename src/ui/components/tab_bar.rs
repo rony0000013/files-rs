@@ -375,6 +375,7 @@ impl TabBarView {
                     let vm = vm.clone();
                     div()
                         .id("caption-maximize")
+                        .window_control_area(WindowControlArea::Max)
                         .flex()
                         .items_center()
                         .justify_center()

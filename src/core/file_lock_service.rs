@@ -45,42 +45,119 @@ impl FileLockService {
 
     /// Check if a file is locked by any process
     pub fn is_locked(&self, path: &FilesPath) -> bool {
-        #[cfg(windows)]
-        {
-            // Use RestartManager to check if file is locked
-            // This is a simplified implementation
-            let path_str = path.as_path().to_string_lossy();
-            tracing::debug!("Checking if file is locked: {}", path_str);
-
-            // In a full implementation, we would:
-            // 1. Call RmRegisterResources with the file path
-            // 2. Call RmListProcess to get the list of processes using the file
-            // 3. Return true if any processes are found
-
-            // For now, return false (not locked)
-            false
-        }
-        #[cfg(not(windows))]
-        {
-            // On non-Windows, we can't use RestartManager
-            false
-        }
+        !self.get_locking_processes(path).is_empty()
     }
 
-    /// Get list of processes locking a file
+    /// Get list of processes locking a file via Windows Restart Manager (`rstrtmgr.dll`).
     pub fn get_locking_processes(&self, path: &FilesPath) -> Vec<LockingProcess> {
         #[cfg(windows)]
         {
-            let path_str = path.as_path().to_string_lossy();
-            tracing::debug!("Getting locking processes for: {}", path_str);
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::{PCSTR, PCWSTR};
+            use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-            // In a full implementation, this would use RmGetList
-            // to return actual locking processes
+            const CCH_RM_MAX_APP_NAME: usize = 255;
+            const CCH_RM_MAX_SVC_NAME: usize = 63;
+            const CCH_RM_SESSION_KEY: usize = 32;
+            const ERROR_MORE_DATA: u32 = 234;
 
-            Vec::new()
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct RmUniqueProcess {
+                dw_process_id: u32,
+                process_start_time: u64,
+            }
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            struct RmProcessInfo {
+                process: RmUniqueProcess,
+                str_app_name: [u16; CCH_RM_MAX_APP_NAME + 1],
+                str_service_short_name: [u16; CCH_RM_MAX_SVC_NAME + 1],
+                application_type: u32,
+                app_status: u32,
+                ts_session_id: u32,
+                b_restartable: i32,
+            }
+
+            type RmStartSessionFn =
+                unsafe extern "system" fn(*mut u32, u32, *mut u16) -> u32;
+            type RmRegisterResourcesFn = unsafe extern "system" fn(
+                u32,
+                u32,
+                *const *const u16,
+                u32,
+                *const RmUniqueProcess,
+                u32,
+                *const *const u16,
+            ) -> u32;
+            type RmGetListFn =
+                unsafe extern "system" fn(u32, *mut u32, *mut u32, *mut RmProcessInfo, *mut u32) -> u32;
+            type RmEndSessionFn = unsafe extern "system" fn(u32) -> u32;
+
+            let dll_w: Vec<u16> = "rstrtmgr.dll\0".encode_utf16().collect();
+            let Ok(hmod) = (unsafe { LoadLibraryW(PCWSTR(dll_w.as_ptr())) }) else {
+                return Vec::new();
+            };
+            unsafe {
+                let (Some(start_fn), Some(reg_fn), Some(list_fn), Some(end_fn)) = (
+                    GetProcAddress(hmod, PCSTR(c"RmStartSession".as_ptr() as *const u8)),
+                    GetProcAddress(hmod, PCSTR(c"RmRegisterResources".as_ptr() as *const u8)),
+                    GetProcAddress(hmod, PCSTR(c"RmGetList".as_ptr() as *const u8)),
+                    GetProcAddress(hmod, PCSTR(c"RmEndSession".as_ptr() as *const u8)),
+                ) else {
+                    return Vec::new();
+                };
+                let rm_start: RmStartSessionFn = std::mem::transmute(start_fn);
+                let rm_reg: RmRegisterResourcesFn = std::mem::transmute(reg_fn);
+                let rm_list: RmGetListFn = std::mem::transmute(list_fn);
+                let rm_end: RmEndSessionFn = std::mem::transmute(end_fn);
+
+                let mut session: u32 = 0;
+                let mut key = [0u16; CCH_RM_SESSION_KEY + 1];
+                if rm_start(&mut session, 0, key.as_mut_ptr()) != 0 {
+                    return Vec::new();
+                }
+
+                let file_w: Vec<u16> = OsStr::new(path.as_path())
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let ptrs = [file_w.as_ptr()];
+                let mut out = Vec::new();
+                if rm_reg(session, 1, ptrs.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null()) == 0 {
+                    let mut needed: u32 = 0;
+                    let mut count: u32 = 0;
+                    let mut reasons: u32 = 0;
+                    let rc = rm_list(session, &mut needed, &mut count, std::ptr::null_mut(), &mut reasons);
+                    if rc == ERROR_MORE_DATA && needed > 0 {
+                        let mut infos = vec![std::mem::zeroed::<RmProcessInfo>(); needed as usize];
+                        count = needed;
+                        if rm_list(session, &mut needed, &mut count, infos.as_mut_ptr(), &mut reasons) == 0 {
+                            for info in infos.into_iter().take(count as usize) {
+                                let len = info
+                                    .str_app_name
+                                    .iter()
+                                    .position(|&c| c == 0)
+                                    .unwrap_or(info.str_app_name.len());
+                                let name = String::from_utf16_lossy(&info.str_app_name[..len]);
+                                out.push(LockingProcess {
+                                    pid: info.process.dw_process_id,
+                                    name,
+                                    exe_path: String::new(),
+                                    can_shutdown: info.b_restartable != 0,
+                                });
+                            }
+                        }
+                    }
+                }
+                let _ = rm_end(session);
+                out
+            }
         }
         #[cfg(not(windows))]
         {
+            let _ = path;
             Vec::new()
         }
     }

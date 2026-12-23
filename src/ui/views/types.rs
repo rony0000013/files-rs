@@ -687,6 +687,9 @@ pub struct MediaPreviewInfo {
     /// Container & audio stream summary
     #[serde(default)]
     pub container_info: Option<String>,
+    /// Lazy-loaded IMDb X-Ray character appearance timeline pills (populated on background thread).
+    #[serde(default)]
+    pub xray_pills: Vec<crate::core::xray_indexer::XrayTimelinePill>,
 }
 
 /// Archive contents for preview
@@ -782,6 +785,42 @@ pub struct ColumnResizeState {
 }
 
 /// Column visibility configuration for Details view (Name is always visible)
+/// Reorderable metadata columns in `Details` view (`Name` stays pinned as leading column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum DetailsColumn {
+    DateModified,
+    FileType,
+    Size,
+}
+
+impl DetailsColumn {
+    pub const DEFAULT_ORDER: [DetailsColumn; 3] = [
+        DetailsColumn::DateModified,
+        DetailsColumn::FileType,
+        DetailsColumn::Size,
+    ];
+}
+
+pub fn default_column_order() -> [DetailsColumn; 3] {
+    DetailsColumn::DEFAULT_ORDER
+}
+
+impl MainViewState {
+    /// Reorder a metadata column in `Details` view by moving `from` to the slot of `to`.
+    pub fn reorder_details_column(&mut self, from: DetailsColumn, to: DetailsColumn) {
+        if from == to {
+            return;
+        }
+        let Some(from_idx) = self.column_order.iter().position(|&c| c == from) else {
+            return;
+        };
+        let Some(to_idx) = self.column_order.iter().position(|&c| c == to) else {
+            return;
+        };
+        self.column_order.swap(from_idx, to_idx);
+    }
+}
+
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ColumnVisibility {
     pub date: bool,
@@ -1034,6 +1073,15 @@ pub struct MainViewState {
     pub column_widths: ColumnWidths,
     /// Column visibility for Details view (Name is always visible)
     pub column_visibility: ColumnVisibility,
+    /// Order of reorderable metadata columns in Details view
+    #[serde(default = "default_column_order")]
+    pub column_order: [DetailsColumn; 3],
+    /// Metadata column currently being dragged to reorder in Details view header
+    #[serde(skip)]
+    pub dragging_column: Option<DetailsColumn>,
+    /// Horizontal scroll offset for List view when multi-column layout exceeds pane width
+    #[serde(skip)]
+    pub list_h_scroll: f32,
     /// Group column for organizing items into collapsible groups
     pub group_by: GroupColumn,
     /// Set of collapsed group keys (e.g., "A", "Today", "Large")
