@@ -37,6 +37,8 @@ path = "src/main.rs"
 default = []
 telemetry = ["dep:sentry"]
 pdfium = ["dep:pdfium-render"]
+semantic-gguf = []
+semantic-onnx = []
 
 [dependencies]
 files-core = { path = "crates/files-core" }

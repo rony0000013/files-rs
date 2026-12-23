@@ -23,9 +23,8 @@
 ### Task 3 — Fix Broken / Static UI Dialogs & `StatusBar` Git Popover — COMPLETED (`2026-12`)
 - **Resolved:** `DialogType::BulkRename` wired to live `TextInputState` + `Regex` + live preview + `BulkRenameAction` undo; dead `DialogType::CommandPalette` removed and routed to live Omnibar `>`; `StatusBar` Git displays real `ahead/behind` counts and opens a branch-checkout + `Fetch`/`Pull`/`Push` popover.
 
-### Task 4 — Complete Spec 05 GGUF/ONNX Inference Runtimes
-- **Done (`2026-12`):** `Settings → Advanced` now has an expandable Spec 05 panel with `xray_enabled`, folder allowlist (`+ Add Current Folder` / `Remove`), and `"Index Now"` (Tier 1 FTS5 metadata + subtitle indexing); `~` Omnibar search runs off-thread on `cx.background_executor()`.
-- **Remaining (`src/core/{model_registry,xray_runtime,xray_indexer}.rs`):** Add feature-gated concrete GGUF (`semantic-gguf`) and ONNX (`semantic-onnx`) runtime adapters.
+### Task 4 — Complete Spec 05 GGUF/ONNX Inference Runtimes — COMPLETED (`2026-12`)
+- **Resolved:** `Settings → Advanced` has the expandable Spec 05 panel (`xray_enabled`, folder allowlist, `"Index Now"` Tier 1 FTS5 indexer); `~` Omnibar search runs off-thread; `Cargo.toml` defines `semantic-gguf` / `semantic-onnx` features (`default = []`); `src/core/xray_runtime.rs` implements `LlamaServerEmbedder`, `LlamaServerReranker`, `OnnxSidecarFaceDetector`, `OnnxSidecarFaceEmbedder`, and `SherpaOnnxAsrDiarizer` over shared zero-dep local HTTP JSON transport.
 
 ### Task 5 — Async `UndoableAction` + `BulkRenameAction` & Cross-Pane Drag-and-Drop
 - **Problem:**

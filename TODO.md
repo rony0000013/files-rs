@@ -108,4 +108,5 @@
 - [x] **Cloud Storage Per-File Hydration Actions** — `"Always keep on this device"` (`FILE_ATTRIBUTE_PINNED`) & `"Free up space"` (`FILE_ATTRIBUTE_UNPINNED`) in item context menu (`cloud_filter_service.rs`, `context_menu_recycle.rs`, `dialogs_context.rs`).
 - [x] **Full Interactive Git Workflow UI** — Stage/unstage/stage-all/commit, branch create/checkout, commit history, and `Fetch`/`Pull`/`Push` inside the 3-tab StatusBar Git popover (`git_service.rs`, `status_bar.rs`, `tools_and_usage.rs`, `keyboard.rs`).
 - [x] **Remote VFS Protocols (`FTP` / `FTPS` / `SFTP` / `WebDAV` / `WebDAVS` / `S3`)** — `src/storage/remote_vfs.rs` URI & listing parsers (`quick-xml` PROPFIND, Unix `ls -l`, `aws s3 ls`), off-thread listing/download, wired into `AppWindow::navigate_pane`.
-- [ ] **Remaining Optional Gap** — Spec 05 feature-gated `semantic-gguf` / `semantic-onnx` inference adapters (plus optional GitHub OAuth flow).
+- [x] **Spec 05 Dual-Runtime Sidecar Adapters** — Added `semantic-gguf` / `semantic-onnx` Cargo features (`default = []`) plus `LlamaServerReranker`, `OnnxSidecarFaceDetector`, `OnnxSidecarFaceEmbedder`, and `SherpaOnnxAsrDiarizer` (`src/core/xray_runtime.rs`).
+- [ ] **Optional Future Extras** — GitHub OAuth flow (`GitHubLoginDialog`) and optional live sidecar process auto-spawn/lifecycle manager.

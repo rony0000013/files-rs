@@ -376,6 +376,59 @@ pub fn extract_audio_pcm_16k(video_path: &Path, max_secs: Option<u32>) -> Result
     Ok(samples)
 }
 
+/// Pure-Rust local HTTP JSON POST helper shared by GGUF (`llama-server`) and ONNX/sherpa-onnx
+/// sidecar adapters (zero extra HTTP client crate dependencies).
+fn post_local_http_json(
+    host: &str,
+    port: u16,
+    path: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let addr = format!("{host}:{port}");
+    let mut stream = TcpStream::connect(&addr)
+        .with_context(|| format!("Failed to connect to sidecar at {addr}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+
+    let body = serde_json::to_vec(payload)?;
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(req.as_bytes())?;
+    stream.write_all(&body)?;
+    stream.flush()?;
+
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp)?;
+    let resp_str = String::from_utf8_lossy(&resp);
+    let (head, raw_body) = resp_str
+        .split_once("\r\n\r\n")
+        .context("Malformed HTTP response from sidecar")?;
+    if !head.contains(" 200 ") {
+        anyhow::bail!(
+            "sidecar returned error: {}",
+            head.lines().next().unwrap_or(head)
+        );
+    }
+    let json_str = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_http_chunked(raw_body)
+    } else {
+        raw_body.to_string()
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&json_str).with_context(|| {
+        format!(
+            "Invalid JSON from sidecar: {}",
+            &json_str[..json_str.len().min(200)]
+        )
+    })?;
+    Ok(parsed)
+}
+
 /// Pure-Rust `llama.cpp` sidecar client implementing [`MultimodalEmbedder`] over local HTTP
 /// (`127.0.0.1` `/embedding`) with zero extra crate dependencies (`reqwest` not required).
 ///
@@ -416,43 +469,7 @@ impl LlamaServerEmbedder {
     }
 
     fn post_json(&self, path: &str, payload: &serde_json::Value) -> Result<serde_json::Value> {
-        use std::io::{Read, Write};
-        use std::net::TcpStream;
-        use std::time::Duration;
-
-        let addr = format!("{}:{}", self.host, self.port);
-        let mut stream = TcpStream::connect(&addr)
-            .with_context(|| format!("Failed to connect to llama-server at {addr}"))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-
-        let body = serde_json::to_vec(payload)?;
-        let req = format!(
-            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(req.as_bytes())?;
-        stream.write_all(&body)?;
-        stream.flush()?;
-
-        let mut resp = Vec::new();
-        stream.read_to_end(&mut resp)?;
-        let resp_str = String::from_utf8_lossy(&resp);
-        let (head, raw_body) = resp_str
-            .split_once("\r\n\r\n")
-            .context("Malformed HTTP response from llama-server")?;
-        if !head.contains(" 200 ") {
-            anyhow::bail!("llama-server returned error: {}", head.lines().next().unwrap_or(head));
-        }
-        // Handle chunked transfer encoding if emitted by HTTP server.
-        let json_str = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-            decode_http_chunked(raw_body)
-        } else {
-            raw_body.to_string()
-        };
-        let parsed: serde_json::Value = serde_json::from_str(&json_str)
-            .with_context(|| format!("Invalid JSON from llama-server: {}", &json_str[..json_str.len().min(200)]))?;
-        Ok(parsed)
+        post_local_http_json(&self.host, self.port, path, payload)
     }
 
     fn extract_vector(&self, val: &serde_json::Value) -> Result<Vec<f32>> {
@@ -539,6 +556,232 @@ impl MultimodalEmbedder for LlamaServerEmbedder {
     }
 }
 
+/// Pure-Rust `llama.cpp` `/v1/rerank` sidecar adapter implementing [`Reranker`].
+pub struct LlamaServerReranker {
+    host: String,
+    port: u16,
+    model_id: String,
+}
+
+impl LlamaServerReranker {
+    pub fn new(host: impl Into<String>, port: u16, model_id: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            model_id: model_id.into(),
+        }
+    }
+}
+
+pub fn parse_rerank_response(val: &serde_json::Value) -> Result<Vec<(usize, f32)>> {
+    let results = val
+        .get("results")
+        .and_then(|v| v.as_array())
+        .context("Missing results array in rerank response")?;
+    let mut ranked: Vec<(usize, f32)> = results
+        .iter()
+        .filter_map(|item| {
+            let idx = item.get("index")?.as_u64()? as usize;
+            let score = item.get("relevance_score")?.as_f64()? as f32;
+            Some((idx, score))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(ranked)
+}
+
+impl Reranker for LlamaServerReranker {
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn rerank(&self, query: &str, candidates: &[&str]) -> Result<Vec<(usize, f32)>> {
+        let payload = serde_json::json!({
+            "query": query,
+            "documents": candidates,
+        });
+        let resp = post_local_http_json(&self.host, self.port, "/v1/rerank", &payload)?;
+        parse_rerank_response(&resp)
+    }
+}
+
+/// Local HTTP ONNX sidecar adapter for 5-landmark face detectors (`SCRFD-500MF/2.5GF/10GF`).
+pub struct OnnxSidecarFaceDetector {
+    host: String,
+    port: u16,
+    model_id: String,
+    provider: ExecutionProvider,
+}
+
+impl OnnxSidecarFaceDetector {
+    pub fn new(
+        host: impl Into<String>,
+        port: u16,
+        model_id: impl Into<String>,
+        provider: ExecutionProvider,
+    ) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            model_id: model_id.into(),
+            provider,
+        }
+    }
+}
+
+pub fn parse_face_detect_response(val: &serde_json::Value) -> Result<Vec<DetectedFace>> {
+    let faces = val
+        .get("faces")
+        .and_then(|v| v.as_array())
+        .context("Missing faces array in detect_faces response")?;
+    let mut out = Vec::with_capacity(faces.len());
+    for f in faces {
+        let parsed: DetectedFace = serde_json::from_value(f.clone())
+            .context("Malformed DetectedFace entry in ONNX sidecar response")?;
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
+impl FaceDetector for OnnxSidecarFaceDetector {
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn provider(&self) -> ExecutionProvider {
+        self.provider
+    }
+
+    fn detect_faces(
+        &self,
+        rgb: &[u8],
+        width: u32,
+        height: u32,
+        conf_threshold: f32,
+    ) -> Result<Vec<DetectedFace>> {
+        let payload = serde_json::json!({
+            "width": width,
+            "height": height,
+            "conf_threshold": conf_threshold,
+            "rgb_b64": base64_encode(rgb),
+        });
+        let resp = post_local_http_json(&self.host, self.port, "/detect_faces", &payload)?;
+        parse_face_detect_response(&resp)
+    }
+}
+
+/// Local HTTP ONNX sidecar adapter for aligned `112x112` face Re-ID embedders
+/// (`EdgeFace-Base`, `AuraFace-v1`, `AdaFace`).
+pub struct OnnxSidecarFaceEmbedder {
+    host: String,
+    port: u16,
+    model_id: String,
+    provider: ExecutionProvider,
+    dims: usize,
+}
+
+impl OnnxSidecarFaceEmbedder {
+    pub fn new(
+        host: impl Into<String>,
+        port: u16,
+        model_id: impl Into<String>,
+        provider: ExecutionProvider,
+        dims: usize,
+    ) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            model_id: model_id.into(),
+            provider,
+            dims,
+        }
+    }
+}
+
+impl FaceEmbedder for OnnxSidecarFaceEmbedder {
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn provider(&self) -> ExecutionProvider {
+        self.provider
+    }
+
+    fn embedding_dims(&self) -> usize {
+        self.dims
+    }
+
+    fn embed_aligned_face(&self, rgb_112x112: &[u8]) -> Result<Vec<f32>> {
+        let payload = serde_json::json!({
+            "rgb_112_b64": base64_encode(rgb_112x112),
+        });
+        let resp = post_local_http_json(&self.host, self.port, "/embed_face", &payload)?;
+        let arr = resp
+            .get("embedding")
+            .and_then(|v| v.as_array())
+            .context("Missing embedding array in embed_face response")?;
+        let vec: Vec<f32> = arr.iter().filter_map(|v| v.as_f64().map(|x| x as f32)).collect();
+        if vec.is_empty() {
+            anyhow::bail!("ONNX sidecar returned empty face embedding");
+        }
+        Ok(crate::core::semantic_db::truncate_and_normalize(
+            &vec,
+            self.dims,
+        ))
+    }
+}
+
+/// Local HTTP `sherpa-onnx` sidecar adapter for ASR + Speaker Diarization
+/// (`Moonshine`, `Parakeet TDT`, `WeSpeaker`).
+pub struct SherpaOnnxAsrDiarizer {
+    host: String,
+    port: u16,
+    model_id: String,
+}
+
+impl SherpaOnnxAsrDiarizer {
+    pub fn new(host: impl Into<String>, port: u16, model_id: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            model_id: model_id.into(),
+        }
+    }
+}
+
+pub fn parse_asr_diarize_response(val: &serde_json::Value) -> Result<Vec<SpeakerSegment>> {
+    let segs = val
+        .get("segments")
+        .and_then(|v| v.as_array())
+        .context("Missing segments array in transcribe_diarize response")?;
+    let mut out = Vec::with_capacity(segs.len());
+    for s in segs {
+        let parsed: SpeakerSegment = serde_json::from_value(s.clone())
+            .context("Malformed SpeakerSegment entry in sherpa-onnx sidecar response")?;
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
+impl AsrDiarizer for SherpaOnnxAsrDiarizer {
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn transcribe_and_diarize(&self, pcm_16k: &[f32]) -> Result<Vec<SpeakerSegment>> {
+        let mut bytes = Vec::with_capacity(pcm_16k.len() * 4);
+        for &s in pcm_16k {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        let payload = serde_json::json!({
+            "sample_rate": 16000,
+            "pcm_f32_b64": base64_encode(&bytes),
+        });
+        let resp = post_local_http_json(&self.host, self.port, "/transcribe_diarize", &payload)?;
+        parse_asr_diarize_response(&resp)
+    }
+}
+
 fn decode_http_chunked(body: &str) -> String {
     let mut out = String::new();
     let mut rest = body;
@@ -598,5 +841,57 @@ mod tests {
         assert_eq!(HwAccel::Cuda.ffmpeg_flag(), Some("cuda"));
         assert_eq!(HwAccel::None.ffmpeg_flag(), None);
         assert_eq!(DEFAULT_FACE_DET_CONF, 0.65);
+    }
+
+    #[test]
+    fn test_parse_rerank_response() {
+        let val = serde_json::json!({
+            "results": [
+                { "index": 0, "relevance_score": 0.25 },
+                { "index": 2, "relevance_score": 0.91 },
+                { "index": 1, "relevance_score": 0.64 }
+            ]
+        });
+        let ranked = parse_rerank_response(&val).unwrap();
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0].0, 2);
+        assert_eq!(ranked[1].0, 1);
+        assert_eq!(ranked[2].0, 0);
+    }
+
+    #[test]
+    fn test_parse_face_detect_response() {
+        let val = serde_json::json!({
+            "faces": [{
+                "x1": 10.0, "y1": 20.0, "x2": 110.0, "y2": 140.0, "score": 0.95,
+                "landmarks": [
+                    { "x": 35.0, "y": 55.0 },
+                    { "x": 85.0, "y": 55.0 },
+                    { "x": 60.0, "y": 80.0 },
+                    { "x": 40.0, "y": 110.0 },
+                    { "x": 80.0, "y": 110.0 }
+                ]
+            }]
+        });
+        let faces = parse_face_detect_response(&val).unwrap();
+        assert_eq!(faces.len(), 1);
+        assert!((faces[0].score - 0.95).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_parse_asr_diarize_response() {
+        let val = serde_json::json!({
+            "segments": [{
+                "speaker_id": "SPEAKER_00",
+                "start_ms": 1200,
+                "end_ms": 4800,
+                "transcript": "Follow me.",
+                "confidence": 0.88
+            }]
+        });
+        let segs = parse_asr_diarize_response(&val).unwrap();
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].speaker_id, "SPEAKER_00");
+        assert_eq!(segs[0].transcript.as_deref(), Some("Follow me."));
     }
 }
