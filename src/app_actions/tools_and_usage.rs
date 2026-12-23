@@ -200,6 +200,205 @@ impl AppWindow {
         }
     }
 
+    /// Switch active tab in the StatusBar Git popover (`0` = Changes, `1` = Branches, `2` = History).
+    pub fn set_git_popover_tab(&mut self, tab: u8, cx: &mut Context<Self>) {
+        self.state.status_bar.git_popover_tab = tab.min(2);
+        cx.notify();
+    }
+
+    /// Reload Git popover data (`branches`, `ahead_behind`, `changed_files`, `recent_commits`) off-thread.
+    pub fn refresh_git_popover_data(&mut self, cx: &mut Context<Self>) {
+        let dir = self.state.active_view().primary_path.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let branches = files_core::git_service::GitService::list_local_branches(&dir);
+            let ab = files_core::git_service::GitService::get_ahead_behind(&dir).unwrap_or((0, 0));
+            let changes = files_core::git_service::GitService::get_changed_files(&dir);
+            let commits = files_core::git_service::GitService::recent_commits(&dir, 15);
+            (branches, ab, changes, commits)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let (branches, ab, changes, commits) = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.state.status_bar.git_branches = branches;
+                    this.state.status_bar.git_ahead = ab.0;
+                    this.state.status_bar.git_behind = ab.1;
+                    this.state.status_bar.git_changed_files = changes;
+                    this.state.status_bar.git_recent_commits = commits;
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Stage a single file inside the Git popover.
+    pub fn git_stage_file(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        let dir = self.state.active_view().primary_path.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::git_service::GitService::stage_file(&dir, &rel_path)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Err(e) = res {
+                        this.state.status_center.push_notification(
+                            "Git Stage Failed",
+                            e.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                    }
+                    this.refresh_git_popover_data(cx);
+                    this.refresh(cx);
+                });
+            })
+            .detach();
+    }
+
+    /// Unstage a single file inside the Git popover.
+    pub fn git_unstage_file(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        let dir = self.state.active_view().primary_path.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::git_service::GitService::unstage_file(&dir, &rel_path)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Err(e) = res {
+                        this.state.status_center.push_notification(
+                            "Git Unstage Failed",
+                            e.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                    }
+                    this.refresh_git_popover_data(cx);
+                    this.refresh(cx);
+                });
+            })
+            .detach();
+    }
+
+    /// Stage all changes inside the Git popover.
+    pub fn git_stage_all(&mut self, cx: &mut Context<Self>) {
+        let dir = self.state.active_view().primary_path.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx
+            .background_executor()
+            .spawn(async move { files_core::git_service::GitService::stage_all(&dir) });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Err(e) = res {
+                        this.state.status_center.push_notification(
+                            "Git Stage All Failed",
+                            e.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                    }
+                    this.refresh_git_popover_data(cx);
+                    this.refresh(cx);
+                });
+            })
+            .detach();
+    }
+
+    /// Commit staged changes using `status_bar.git_commit_input.text`.
+    pub fn git_commit_staged(&mut self, cx: &mut Context<Self>) {
+        let message = self.state.status_bar.git_commit_input.text.clone();
+        if message.trim().is_empty() {
+            return;
+        }
+        let dir = self.state.active_view().primary_path.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::git_service::GitService::commit_staged(&dir, &message)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(short_oid) => {
+                        this.state.status_bar.git_commit_input =
+                            crate::ui::components::text_input::TextInputState::new("");
+                        this.state.status_center.push_notification(
+                            "Git Commit",
+                            format!("Created commit {short_oid}"),
+                            crate::ui::components::status_center::NotificationSeverity::Success,
+                            None,
+                        );
+                        this.refresh_git_popover_data(cx);
+                        this.refresh(cx);
+                    }
+                    Err(e) => {
+                        this.state.status_center.push_notification(
+                            "Git Commit Failed",
+                            e.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
+
+    /// Create and check out a new local branch using `status_bar.git_new_branch_input.text`.
+    pub fn git_create_branch(&mut self, cx: &mut Context<Self>) {
+        let name = self.state.status_bar.git_new_branch_input.text.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let dir = self.state.active_view().primary_path.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let name_bg = name.clone();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::git_service::GitService::create_branch(&dir, &name_bg, true)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(()) => {
+                        this.state.status_bar.git_new_branch_input =
+                            crate::ui::components::text_input::TextInputState::new("");
+                        this.state.status_center.push_notification(
+                            "Git Branch Created",
+                            format!("Switched to new branch '{name}'"),
+                            crate::ui::components::status_center::NotificationSeverity::Success,
+                            None,
+                        );
+                        this.refresh_git_popover_data(cx);
+                        this.refresh(cx);
+                    }
+                    Err(e) => {
+                        this.state.status_center.push_notification(
+                            "Git Branch Failed",
+                            e.to_string(),
+                            crate::ui::components::status_center::NotificationSeverity::Error,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
+
     /// Toggle the StatusBar Git branch & sync popover, loading local branches off-thread.
     pub fn toggle_git_branch_popover(&mut self, cx: &mut Context<Self>) {
         if self.state.status_bar.git_popover_open {
@@ -207,28 +406,9 @@ impl AppWindow {
             cx.notify();
             return;
         }
-        let dir = self.state.active_view().primary_path.clone();
         self.state.status_bar.git_popover_open = true;
         cx.notify();
-
-        let weak = cx.weak_entity();
-        let mut async_cx = cx.to_async();
-        let bg = cx.background_executor().spawn(async move {
-            let branches = files_core::git_service::GitService::list_local_branches(&dir);
-            let ab = files_core::git_service::GitService::get_ahead_behind(&dir).unwrap_or((0, 0));
-            (branches, ab)
-        });
-        cx.foreground_executor()
-            .spawn(async move {
-                let (branches, ab) = bg.await;
-                let _ = weak.update(&mut async_cx, |this, cx| {
-                    this.state.status_bar.git_branches = branches;
-                    this.state.status_bar.git_ahead = ab.0;
-                    this.state.status_bar.git_behind = ab.1;
-                    cx.notify();
-                });
-            })
-            .detach();
+        self.refresh_git_popover_data(cx);
     }
 
     /// Checkout a local Git branch off-thread and refresh the active pane.

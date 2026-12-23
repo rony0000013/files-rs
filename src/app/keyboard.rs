@@ -1071,10 +1071,50 @@ impl AppWindow {
             }
             return;
         }
-        if self.state.status_bar.git_popover_open
-            && keystroke.key.as_str().eq_ignore_ascii_case("escape")
-        {
-            self.close_git_branch_popover(cx);
+        if self.state.status_bar.git_popover_open {
+            use crate::ui::components::text_input::{
+                TextInputKeyOptions, TextInputKeyOutcome, TextInputMode,
+            };
+            let opts = TextInputKeyOptions {
+                mode: TextInputMode::SingleLine,
+                submit_on_enter: true,
+                allow_copy: true,
+                ..Default::default()
+            };
+            let outcome = match self.state.status_bar.git_popover_tab {
+                0 => self
+                    .state
+                    .status_bar
+                    .git_commit_input
+                    .handle_keystroke(keystroke, cx, &opts),
+                1 => self
+                    .state
+                    .status_bar
+                    .git_new_branch_input
+                    .handle_keystroke(keystroke, cx, &opts),
+                _ => {
+                    if keystroke.key.as_str().eq_ignore_ascii_case("escape") {
+                        TextInputKeyOutcome::Cancelled
+                    } else {
+                        TextInputKeyOutcome::Ignored
+                    }
+                }
+            };
+            match outcome {
+                TextInputKeyOutcome::Cancelled => self.close_git_branch_popover(cx),
+                TextInputKeyOutcome::Submitted => {
+                    if self.state.status_bar.git_popover_tab == 0 {
+                        self.git_commit_staged(cx);
+                    } else if self.state.status_bar.git_popover_tab == 1 {
+                        self.git_create_branch(cx);
+                    }
+                }
+                TextInputKeyOutcome::Changed
+                | TextInputKeyOutcome::AutocompleteAccepted
+                | TextInputKeyOutcome::AutocompleteCycle { .. }
+                | TextInputKeyOutcome::Handled => cx.notify(),
+                _ => {}
+            }
             return;
         }
 

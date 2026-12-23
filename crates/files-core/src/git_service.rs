@@ -80,6 +80,23 @@ pub struct GitCommitInfo {
     pub date: String,
 }
 
+/// Changed file entry for the interactive Git popover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitChangedFile {
+    pub path: String,
+    pub staged: bool,
+    pub status: GitFileStatus,
+}
+
+/// Compact commit summary for the interactive Git history tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommitSummary {
+    pub short_oid: String,
+    pub summary: String,
+    pub author: String,
+    pub time_secs: i64,
+}
+
 pub struct GitService;
 
 impl GitService {
@@ -152,6 +169,172 @@ impl GitService {
         opts.safe();
         repo.checkout_head(Some(&mut opts))?;
         Ok(())
+    }
+
+    /// Return all staged and unstaged changed files in a single `repo.statuses` pass.
+    pub fn get_changed_files(path: &FilesPath) -> Vec<GitChangedFile> {
+        let Ok(repo) = Repository::discover(path.as_path()) else {
+            return Vec::new();
+        };
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .renames_head_to_index(true);
+        let Ok(statuses) = repo.statuses(Some(&mut opts)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in statuses.iter() {
+            let Ok(rel) = entry.path() else {
+                continue;
+            };
+            let st = entry.status();
+            let staged_status = if st.contains(git2::Status::INDEX_NEW) {
+                Some(GitFileStatus::Added)
+            } else if st.contains(git2::Status::INDEX_MODIFIED) {
+                Some(GitFileStatus::Modified)
+            } else if st.contains(git2::Status::INDEX_DELETED) {
+                Some(GitFileStatus::Deleted)
+            } else if st.contains(git2::Status::INDEX_RENAMED) {
+                Some(GitFileStatus::Renamed)
+            } else {
+                None
+            };
+            if let Some(status) = staged_status {
+                out.push(GitChangedFile {
+                    path: rel.to_string(),
+                    staged: true,
+                    status,
+                });
+            }
+            let wt_status = if st.contains(git2::Status::WT_NEW) {
+                Some(GitFileStatus::Untracked)
+            } else if st.contains(git2::Status::WT_MODIFIED) {
+                Some(GitFileStatus::Modified)
+            } else if st.contains(git2::Status::WT_DELETED) {
+                Some(GitFileStatus::Deleted)
+            } else if st.contains(git2::Status::WT_RENAMED) {
+                Some(GitFileStatus::Renamed)
+            } else {
+                None
+            };
+            if let Some(status) = wt_status {
+                out.push(GitChangedFile {
+                    path: rel.to_string(),
+                    staged: false,
+                    status,
+                });
+            }
+        }
+        out
+    }
+
+    /// Stage a single repository-relative path (or remove it if deleted from the working tree).
+    pub fn stage_file(path: &FilesPath, rel_path: &str) -> Result<()> {
+        let repo = Repository::discover(path.as_path())?;
+        let workdir = repo
+            .workdir()
+            .ok_or_else(|| anyhow::anyhow!("bare repository has no working tree"))?;
+        let mut index = repo.index()?;
+        let abs = workdir.join(rel_path);
+        if abs.exists() {
+            index.add_path(std::path::Path::new(rel_path))?;
+        } else {
+            index.remove_path(std::path::Path::new(rel_path))?;
+        }
+        index.write()?;
+        Ok(())
+    }
+
+    /// Unstage a single repository-relative path back to `HEAD` (or remove on unborn branch).
+    pub fn unstage_file(path: &FilesPath, rel_path: &str) -> Result<()> {
+        let repo = Repository::discover(path.as_path())?;
+        if let Ok(head_obj) = repo.head().and_then(|h| h.peel(git2::ObjectType::Commit)) {
+            repo.reset_default(Some(&head_obj), [rel_path])?;
+        } else {
+            let mut index = repo.index()?;
+            index.remove_path(std::path::Path::new(rel_path))?;
+            index.write()?;
+        }
+        Ok(())
+    }
+
+    /// Stage all working-tree changes (`git add -A`).
+    pub fn stage_all(path: &FilesPath) -> Result<()> {
+        let repo = Repository::discover(path.as_path())?;
+        let mut index = repo.index()?;
+        index.add_all(["*"], git2::IndexAddOption::DEFAULT, None)?;
+        index.write()?;
+        Ok(())
+    }
+
+    /// Commit currently staged changes and return the 7-character short commit OID.
+    pub fn commit_staged(path: &FilesPath, message: &str) -> Result<String> {
+        let msg = message.trim();
+        if msg.is_empty() {
+            anyhow::bail!("Commit message cannot be empty");
+        }
+        let repo = Repository::discover(path.as_path())?;
+        let mut index = repo.index()?;
+        let tree_oid = index.write_tree()?;
+        let tree = repo.find_tree(tree_oid)?;
+        let sig = repo
+            .signature()
+            .or_else(|_| git2::Signature::now("Files-Rust User", "user@localhost"))?;
+        let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
+        let oid = repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &parents)?;
+        let oid_str = oid.to_string();
+        Ok(oid_str.get(..7).unwrap_or(&oid_str).to_string())
+    }
+
+    /// Create a new local branch at `HEAD` and optionally check it out.
+    pub fn create_branch(path: &FilesPath, branch_name: &str, checkout: bool) -> Result<()> {
+        let name = branch_name.trim();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            anyhow::bail!("Invalid branch name: \"{name}\"");
+        }
+        let repo = Repository::discover(path.as_path())?;
+        let commit = repo.head()?.peel_to_commit()?;
+        repo.branch(name, &commit, false)?;
+        drop(commit);
+        drop(repo);
+        if checkout {
+            Self::checkout_branch(path, name)?;
+        }
+        Ok(())
+    }
+
+    /// Return up to `limit` recent commits reachable from `HEAD` sorted newest-first.
+    pub fn recent_commits(path: &FilesPath, limit: usize) -> Vec<GitCommitSummary> {
+        let Ok(repo) = Repository::discover(path.as_path()) else {
+            return Vec::new();
+        };
+        let Ok(mut revwalk) = repo.revwalk() else {
+            return Vec::new();
+        };
+        if revwalk.push_head().is_err() {
+            return Vec::new();
+        }
+        let _ = revwalk.set_sorting(git2::Sort::TIME);
+        let mut out = Vec::new();
+        for oid in revwalk.take(limit).flatten() {
+            if let Ok(commit) = repo.find_commit(oid) {
+                let oid_str = oid.to_string();
+                out.push(GitCommitSummary {
+                    short_oid: oid_str.get(..7).unwrap_or(&oid_str).to_string(),
+                    summary: commit
+                        .summary()
+                        .ok()
+                        .flatten()
+                        .unwrap_or("(no message)")
+                        .to_string(),
+                    author: commit.author().name().unwrap_or("Unknown").to_string(),
+                    time_secs: commit.time().seconds(),
+                });
+            }
+        }
+        out
     }
 
     /// Check if a path is inside a git repository
@@ -678,5 +861,39 @@ mod tests {
             Some("feature/test")
         );
         assert_eq!(GitService::get_ahead_behind(&dir_files_path), None);
+    }
+
+    #[test]
+    fn test_git_stage_unstage_commit_branch_and_history() {
+        let temp_dir = TempDir::new().unwrap();
+        let repo_path = temp_dir.path();
+        let _repo = git2::Repository::init(repo_path).unwrap();
+        let dir_fp = FilesPath::new(repo_path);
+
+        std::fs::write(repo_path.join("hello.txt"), b"hello").unwrap();
+        let changes = GitService::get_changed_files(&dir_fp);
+        assert!(changes.iter().any(|c| c.path == "hello.txt" && !c.staged));
+
+        GitService::stage_file(&dir_fp, "hello.txt").unwrap();
+        assert!(GitService::get_changed_files(&dir_fp)
+            .iter()
+            .any(|c| c.path == "hello.txt" && c.staged));
+
+        GitService::unstage_file(&dir_fp, "hello.txt").unwrap();
+        assert!(GitService::get_changed_files(&dir_fp)
+            .iter()
+            .any(|c| c.path == "hello.txt" && !c.staged));
+
+        GitService::stage_all(&dir_fp).unwrap();
+        let short_oid = GitService::commit_staged(&dir_fp, "initial commit").unwrap();
+        assert_eq!(short_oid.len(), 7);
+        assert!(GitService::get_changed_files(&dir_fp).is_empty());
+
+        GitService::create_branch(&dir_fp, "feat/ui", true).unwrap();
+        assert_eq!(GitService::get_branch(&dir_fp).as_deref(), Some("feat/ui"));
+
+        let history = GitService::recent_commits(&dir_fp, 10);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].summary, "initial commit");
     }
 }

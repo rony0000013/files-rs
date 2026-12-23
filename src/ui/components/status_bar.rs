@@ -40,8 +40,18 @@ pub struct StatusBarState {
     pub git_behind: usize,
     /// Whether the Git branch / sync popover is open
     pub git_popover_open: bool,
+    /// Active tab in the Git popover (`0` = Changes, `1` = Branches, `2` = History)
+    pub git_popover_tab: u8,
     /// Local branches `(name, is_head)` populated when opening the popover
     pub git_branches: Vec<(String, bool)>,
+    /// Changed files (staged + unstaged) populated when opening the popover
+    pub git_changed_files: Vec<files_core::git_service::GitChangedFile>,
+    /// Recent commits populated when opening the popover
+    pub git_recent_commits: Vec<files_core::git_service::GitCommitSummary>,
+    /// Commit message input state inside the Git popover Changes tab
+    pub git_commit_input: crate::ui::components::text_input::TextInputState,
+    /// New branch name input state inside the Git popover Branches tab
+    pub git_new_branch_input: crate::ui::components::text_input::TextInputState,
     /// Whether git actions should be shown
     pub show_git_actions: bool,
     /// Current path (for display purposes)
@@ -154,127 +164,379 @@ impl StatusBarView {
             .bg(rgba(UiConstants::DIVIDER_RGBA))
     }
 
-    /// Fluent Git branch switcher & Fetch/Pull/Push popover anchored above `#status-git-branch`.
+    /// Fluent Git Workflow popover (Changes / Stage / Commit / Branches / History).
     pub fn build_git_popover(
         state: &StatusBarState,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
+        use crate::ui::components::text_input::{
+            render_text_input, TextInputMode, TextInputMutator, TextInputStyle,
+        };
+        use std::rc::Rc;
+
         let v_dismiss = view.clone();
         let v_fetch = view.clone();
         let v_pull = view.clone();
         let v_push = view.clone();
+        let v_stage_all = view.clone();
+        let v_commit = view.clone();
+        let v_create_branch = view.clone();
         let branch_label = state
             .git_branch
             .clone()
             .unwrap_or_else(|| "HEAD".to_string());
+        let tab = state.git_popover_tab;
+        let staged_count = state.git_changed_files.iter().filter(|f| f.staged).count();
+        let total_changes = state.git_changed_files.len();
+        let branches_count = state.git_branches.len();
 
-        div()
-            .id("git-popover-backdrop")
+        let commit_mutator: TextInputMutator =
+            Rc::new(|this| Some(&mut this.state.status_bar.git_commit_input));
+        let branch_mutator: TextInputMutator =
+            Rc::new(|this| Some(&mut this.state.status_bar.git_new_branch_input));
+        let input_style = TextInputStyle::dialog();
+
+        let mut panel = div()
+            .id("git-popover-panel")
             .absolute()
-            .inset_0()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                v_dismiss.update(cx, |this, cx| this.close_git_branch_popover(cx));
+            .bottom(px(38.0))
+            .right(px(12.0))
+            .w(px(360.0))
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .bg(rgba(UiConstants::BG_FLYOUT_MICA_RGBA))
+            .border_1()
+            .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
             })
+            // Header
             .child(
                 div()
-                    .id("git-popover-panel")
-                    .absolute()
-                    .bottom(px(38.0))
-                    .right(px(12.0))
-                    .w(px(260.0))
-                    .p(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(rgba(UiConstants::BG_FLYOUT_MICA_RGBA))
-                    .border_1()
-                    .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
                     .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .justify_between()
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .font_family(UiConstants::FONT_ICONS)
-                                            .text_size(px(13.0))
-                                            .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
-                                            .child("\u{E8AD}"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight(600.0))
-                                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                                            .child(branch_label),
-                                    ),
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
+                                    .child("\u{E8AD}"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                                    .child(format!("{} ↑  {} ↓", state.git_ahead, state.git_behind)),
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                    .child(branch_label),
                             ),
                     )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                            .child(format!("{} ↑  {} ↓", state.git_ahead, state.git_behind)),
+                    ),
+            )
+            // Fetch / Pull / Push bar
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .children(
+                        [
+                            ("Fetch", "fetch", v_fetch),
+                            ("Pull", "pull", v_pull),
+                            ("Push", "push", v_push),
+                        ]
+                        .into_iter()
+                        .map(|(label, op, v_btn)| {
+                            div()
+                                .id(format!("git-op-{op}"))
+                                .flex_1()
+                                .py(px(5.0))
+                                .rounded(px(4.0))
+                                .bg(rgba(0xFFFFFF12u32))
+                                .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                .cursor_pointer()
+                                .flex()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    v_btn.update(cx, |this, cx| {
+                                        this.run_git_sync_action(op, cx);
+                                    });
+                                })
+                                .child(label)
+                        }),
+                    ),
+            )
+            // Tabs: Changes | Branches | History
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .children(
+                        [
+                            (0u8, format!("Changes ({total_changes})")),
+                            (1u8, format!("Branches ({branches_count})")),
+                            (2u8, "History".to_string()),
+                        ]
+                        .into_iter()
+                        .map(|(idx, label)| {
+                            let v_tab = view.clone();
+                            let active = tab == idx;
+                            div()
+                                .id(format!("git-tab-{idx}"))
+                                .flex_1()
+                                .py(px(4.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .flex()
+                                .justify_center()
+                                .text_size(px(11.5))
+                                .bg(if active {
+                                    rgba(UiConstants::ACCENT_RGBA)
+                                } else {
+                                    rgba(0xFFFFFF0Cu32)
+                                })
+                                .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    v_tab.update(cx, |this, cx| {
+                                        this.set_git_popover_tab(idx, cx);
+                                    });
+                                })
+                                .child(label)
+                        }),
+                    ),
+            )
+            .child(div().h(px(1.0)).bg(rgba(UiConstants::DIVIDER_RGBA)));
+
+        panel = match tab {
+            0 => {
+                // Changes tab: commit box + Stage All / Commit + changed file rows
+                let can_commit = staged_count > 0 && !state.git_commit_input.text.trim().is_empty();
+                panel
+                    .child(render_text_input(
+                        "git-commit-msg",
+                        &state.git_commit_input,
+                        "Commit message...",
+                        true,
+                        false,
+                        TextInputMode::SingleLine,
+                        input_style,
+                        view.clone(),
+                        commit_mutator,
+                        None,
+                    ))
                     .child(
                         div()
                             .flex()
                             .flex_row()
-                            .gap(px(4.0))
-                            .children(
-                                [
-                                    ("Fetch", "fetch", v_fetch),
-                                    ("Pull", "pull", v_pull),
-                                    ("Push", "push", v_push),
-                                ]
-                                .into_iter()
-                                .map(|(label, op, v_btn)| {
-                                    div()
-                                        .id(format!("git-op-{op}"))
-                                        .flex_1()
-                                        .py(px(5.0))
-                                        .rounded(px(4.0))
-                                        .bg(rgba(0xFFFFFF12u32))
-                                        .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
-                                        .cursor_pointer()
-                                        .flex()
-                                        .justify_center()
-                                        .text_size(px(12.0))
-                                        .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            v_btn.update(cx, |this, cx| {
-                                                this.run_git_sync_action(op, cx);
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("git-stage-all")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgba(0xFFFFFF12u32))
+                                    .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        v_stage_all.update(cx, |this, cx| {
+                                            this.git_stage_all(cx);
+                                        });
+                                    })
+                                    .child("Stage All"),
+                            )
+                            .child(
+                                div()
+                                    .id("git-commit-btn")
+                                    .flex_1()
+                                    .py(px(5.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .bg(if can_commit {
+                                        rgba(UiConstants::ACCENT_RGBA)
+                                    } else {
+                                        rgba(0xFFFFFF10u32)
+                                    })
+                                    .text_size(px(12.0))
+                                    .text_color(if can_commit {
+                                        rgb(0xFFFFFF)
+                                    } else {
+                                        rgb(UiConstants::TEXT_MUTED_RGB)
+                                    })
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        if can_commit {
+                                            v_commit.update(cx, |this, cx| {
+                                                this.git_commit_staged(cx);
                                             });
-                                        })
-                                        .child(label)
-                                }),
+                                        }
+                                    })
+                                    .child(format!("Commit ({staged_count})")),
                             ),
-                    )
-                    .child(div().h(px(1.0)).bg(rgba(UiConstants::DIVIDER_RGBA)))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
-                            .child("Local Branches"),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .max_h(px(200.0))
+                            .max_h(px(210.0))
+                            .overflow_hidden()
+                            .when(state.git_changed_files.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .py(px(10.0))
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                                        .child("Working tree clean"),
+                                )
+                            })
+                            .children(state.git_changed_files.iter().enumerate().map(
+                                |(idx, cf)| {
+                                    let v_act = view.clone();
+                                    let rel = cf.path.clone();
+                                    let is_staged = cf.staged;
+                                    let badge = if is_staged { "S" } else { "U" };
+                                    div()
+                                        .id(("git-changed", idx))
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(6.0))
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.5))
+                                                        .font_weight(FontWeight(600.0))
+                                                        .text_color(if is_staged {
+                                                            rgb(0x6CCB5F)
+                                                        } else {
+                                                            rgb(0xF5B942)
+                                                        })
+                                                        .child(badge),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(11.5))
+                                                        .text_color(rgb(
+                                                            UiConstants::TEXT_PRIMARY_RGB,
+                                                        ))
+                                                        .child(cf.path.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("git-stage-toggle", idx))
+                                                .px(px(6.0))
+                                                .py(px(2.0))
+                                                .rounded(px(3.0))
+                                                .bg(rgba(0xFFFFFF12u32))
+                                                .hover(|s| s.bg(rgba(0xFFFFFF25u32)))
+                                                .cursor_pointer()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let p = rel.clone();
+                                                    v_act.update(cx, |this, cx| {
+                                                        if is_staged {
+                                                            this.git_unstage_file(p, cx);
+                                                        } else {
+                                                            this.git_stage_file(p, cx);
+                                                        }
+                                                    });
+                                                })
+                                                .child(if is_staged { "−" } else { "+" }),
+                                        )
+                                },
+                            )),
+                    )
+            }
+            1 => {
+                // Branches tab: create branch input + clickable local branches
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .child(
+                                div().flex_1().child(render_text_input(
+                                    "git-new-branch",
+                                    &state.git_new_branch_input,
+                                    "New branch name...",
+                                    true,
+                                    false,
+                                    TextInputMode::SingleLine,
+                                    input_style,
+                                    view.clone(),
+                                    branch_mutator,
+                                    None,
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .id("git-create-branch-btn")
+                                    .px(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(4.0))
+                                    .bg(rgba(UiConstants::ACCENT_RGBA))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        v_create_branch.update(cx, |this, cx| {
+                                            this.git_create_branch(cx);
+                                        });
+                                    })
+                                    .child("+ Create"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .max_h(px(210.0))
                             .overflow_hidden()
                             .children(state.git_branches.iter().map(|(name, is_head)| {
                                 let v_b = view.clone();
@@ -318,8 +580,78 @@ impl StatusBarView {
                                         )
                                     })
                             })),
-                    ),
-            )
+                    )
+            }
+            _ => {
+                // History tab: recent commits
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .max_h(px(240.0))
+                        .overflow_hidden()
+                        .when(state.git_recent_commits.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .py(px(10.0))
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                                    .child("No commits yet"),
+                            )
+                        })
+                        .children(state.git_recent_commits.iter().map(|c| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .rounded(px(4.0))
+                                .bg(rgba(0xFFFFFF06u32))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(3.0))
+                                                .bg(rgba(0x0078D433u32))
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
+                                                .child(c.short_oid.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                                .child(c.summary.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                                        .child(c.author.clone()),
+                                )
+                        })),
+                )
+            }
+        };
+
+        div()
+            .id("git-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                v_dismiss.update(cx, |this, cx| this.close_git_branch_popover(cx));
+            })
+            .child(panel)
     }
 
     pub fn build(
