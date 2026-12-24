@@ -953,8 +953,10 @@ impl DialogsView {
                 // Self-framed full-viewport Fluent modals (avoid 400px default squish).
             }
             DialogType::ContextMenu { .. } => {
-                // `build_context_menu_dialog` positions itself exactly using the cursor click Y
-                // (opening downward with Cut/Copy/Paste at top, or upward with toolbar at bottom).
+                // Pin wrapper to (0, 0) of overlay so `build_context_menu_dialog`'s
+                // `.absolute().top(px(menu_top)).left(px(menu_left))` is window-relative
+                // rather than offset from overlay's flex center.
+                container = container.absolute().top_0().left_0();
             }
             DialogType::TabContextMenu { position, .. }
             | DialogType::TabActionsDropdown { position, .. }
