@@ -198,6 +198,13 @@ pub fn tab_display_label(tab: &crate::core::navigation_manager::TabState) -> Str
     let path_str = tab.path.to_string_lossy();
     let primary = if matches!(tab.target, crate::ui::views::types::ViewTarget::Settings) {
         "Settings".to_string()
+    } else if let crate::ui::views::types::ViewTarget::DiskUsage(ref p) = tab.target {
+        let name = p
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| p.to_string_lossy().into_owned());
+        format!("Disk Usage · {name}")
     } else if matches!(tab.target, crate::ui::views::types::ViewTarget::Home)
         || path_str == "Home"
         || (!matches!(tab.target, crate::ui::views::types::ViewTarget::RecycleBin)
@@ -1456,6 +1463,8 @@ impl TabBarView {
                 && let Some(tab) = state.tabs.tabs.get(hi) {
                     let is_settings =
                         matches!(tab.target, crate::ui::views::types::ViewTarget::Settings);
+                    let is_disk_usage =
+                        matches!(tab.target, crate::ui::views::types::ViewTarget::DiskUsage(_));
                     let is_home = matches!(tab.target, crate::ui::views::types::ViewTarget::Home)
                         || tab.path.to_string_lossy() == "Home";
                     let is_recycle =
@@ -1465,6 +1474,8 @@ impl TabBarView {
                     let title = tab_display_label(tab);
                     let subtitle = if is_settings {
                         "Application Settings & Preferences".to_string()
+                    } else if is_disk_usage {
+                        "WizTree-style Disk Usage Analyzer".to_string()
                     } else if is_home {
                         "Quick Access, Drives & Recent Files".to_string()
                     } else {

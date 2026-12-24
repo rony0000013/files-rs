@@ -20,6 +20,17 @@ pub enum SidebarMenuTarget {
         path: Option<String>,
         is_pinned: bool,
     },
+    HomeDrive {
+        label: String,
+        path: String,
+        drive_type: crate::platform::drive_service::DriveType,
+        is_pinned: bool,
+    },
+    HomeQuickAccess {
+        label: String,
+        path: String,
+        is_custom_pinned: bool,
+    },
     Group {
         section_id: crate::ui::components::sidebar_state::SectionId,
     },
@@ -275,6 +286,9 @@ pub struct SettingsUiState {
     pub edit_ide_name: String,
     pub edit_ide_path: String,
     pub ide_focused_field: Option<String>,
+    pub custom_terminal_path: TextInputState,
+    pub custom_terminal_args: TextInputState,
+    pub terminal_focused_field: Option<String>,
     pub disk_thumb_count: usize,
     pub disk_thumb_bytes: u64,
     pub thumb_slider_dragging: bool,
@@ -335,6 +349,9 @@ impl Default for SettingsUiState {
             edit_ide_name: "Visual Studio Code".to_string(),
             edit_ide_path: "code".to_string(),
             ide_focused_field: None,
+            custom_terminal_path: TextInputState::default(),
+            custom_terminal_args: TextInputState::default(),
+            terminal_focused_field: None,
             disk_thumb_count: 0,
             disk_thumb_bytes: 0,
             thumb_slider_dragging: false,
@@ -935,15 +952,9 @@ impl DialogsView {
             | DialogType::HashChecker { .. } => {
                 // Self-framed full-viewport Fluent modals (avoid 400px default squish).
             }
-            DialogType::ContextMenu { position, .. } => {
-                // Exactly the menu width: the inner menu paints its own
-                // border, so any slack here would read as a dark strip and
-                // any squeeze would open a gap before the flyout panels.
-                container = container
-                    .absolute()
-                    .top(position.y)
-                    .left(position.x)
-                    .w(px(292.0));
+            DialogType::ContextMenu { .. } => {
+                // `build_context_menu_dialog` positions itself exactly using the cursor click Y
+                // (opening downward with Cut/Copy/Paste at top, or upward with toolbar at bottom).
             }
             DialogType::TabContextMenu { position, .. }
             | DialogType::TabActionsDropdown { position, .. }

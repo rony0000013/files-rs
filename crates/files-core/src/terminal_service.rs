@@ -14,6 +14,9 @@ pub enum TerminalType {
     WindowsTerminal,
     GitBash,
     Wsl,
+    WezTerm,
+    Alacritty,
+    Custom { path: String, args: String },
 }
 
 impl std::fmt::Display for TerminalType {
@@ -25,6 +28,15 @@ impl std::fmt::Display for TerminalType {
             TerminalType::WindowsTerminal => write!(f, "Windows Terminal"),
             TerminalType::GitBash => write!(f, "Git Bash"),
             TerminalType::Wsl => write!(f, "WSL"),
+            TerminalType::WezTerm => write!(f, "WezTerm"),
+            TerminalType::Alacritty => write!(f, "Alacritty"),
+            TerminalType::Custom { path, .. } => {
+                if path.trim().is_empty() {
+                    write!(f, "Custom")
+                } else {
+                    write!(f, "Custom ({path})")
+                }
+            }
         }
     }
 }
@@ -119,6 +131,23 @@ impl TerminalService {
             }
             TerminalType::Wsl => {
                 try_spawn("wsl.exe", &["--cd", &path_str], true)
+            }
+            TerminalType::WezTerm => {
+                try_spawn("wezterm-gui.exe", &["start", "--cwd", &path_str], false)
+                    || try_spawn("wezterm.exe", &["start", "--cwd", &path_str], false)
+            }
+            TerminalType::Alacritty => {
+                try_spawn("alacritty.exe", &["--working-directory", &path_str], false)
+            }
+            TerminalType::Custom { path: custom_exe, args } => {
+                let exe = custom_exe.trim();
+                if exe.is_empty() {
+                    false
+                } else {
+                    let parsed_args = split_custom_args(args, &path_str);
+                    let arg_refs: Vec<&str> = parsed_args.iter().map(|s| s.as_str()).collect();
+                    try_spawn(exe, &arg_refs, false)
+                }
             }
         };
 
@@ -331,6 +360,18 @@ impl TerminalService {
                     format!("cd '{}' && exec bash", path_str.replace('\'', "'\\''")),
                 ],
             ),
+            TerminalType::WezTerm => (
+                "wezterm-gui.exe".to_string(),
+                vec!["start".to_string(), "--cwd".to_string(), path_str],
+            ),
+            TerminalType::Alacritty => (
+                "alacritty.exe".to_string(),
+                vec!["--working-directory".to_string(), path_str],
+            ),
+            TerminalType::Custom { path: custom_exe, args } => (
+                custom_exe.trim().to_string(),
+                split_custom_args(args, &path_str),
+            ),
         }
     }
 
@@ -369,6 +410,18 @@ impl TerminalService {
                     vec!["-e".to_string(), format!("cd {} && exec bash", path_str)],
                 )
             }
+            TerminalType::WezTerm => (
+                "wezterm".to_string(),
+                vec!["start".to_string(), "--cwd".to_string(), path_str],
+            ),
+            TerminalType::Alacritty => (
+                "alacritty".to_string(),
+                vec!["--working-directory".to_string(), path_str],
+            ),
+            TerminalType::Custom { path: custom_exe, args } => (
+                custom_exe.trim().to_string(),
+                split_custom_args(args, &path_str),
+            ),
         }
     }
 }
@@ -377,6 +430,37 @@ impl Default for TerminalService {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Split a custom terminal argument string into argv tokens, substituting `{dir}` with `working_dir`.
+pub fn split_custom_args(template: &str, working_dir: &str) -> Vec<String> {
+    let replaced = template.replace("{dir}", working_dir);
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut quote_char = '"';
+    for ch in replaced.chars() {
+        if in_quotes {
+            if ch == quote_char {
+                in_quotes = false;
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quotes = true;
+            quote_char = ch;
+        } else if ch.is_whitespace() {
+            if !current.is_empty() {
+                args.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        args.push(current);
+    }
+    args
 }
 
 // Helper: check if pwsh.exe is available via PATH on Windows

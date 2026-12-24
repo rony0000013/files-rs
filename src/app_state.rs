@@ -343,6 +343,8 @@ pub struct AppState {
     pub main_focus: Option<gpui::FocusHandle>,
     /// Persistent focus handle for the breadcrumb sibling dropdown
     pub breadcrumb_focus: Option<gpui::FocusHandle>,
+    /// Persistent state for the WizTree-style Disk Usage Analyzer tab.
+    pub disk_usage: Option<crate::ui::components::dialogs::disk_usage_dialog::DiskUsageDialogState>,
     /// Deferred request to focus `main_focus` on the next render frame (e.g. starting rename from menu)
     pub pending_focus_main: bool,
     /// Deferred request to toggle OS window fullscreen on next render frame
@@ -468,6 +470,7 @@ impl AppState {
             tab_drag: TabDragState::default(),
             main_focus: None,
             breadcrumb_focus: None,
+            disk_usage: None,
             pending_focus_main: false,
             pending_toggle_fullscreen: false,
             is_maximized: false,
@@ -633,6 +636,7 @@ impl AppState {
             && !matches!(
                 self.main_view.target,
                 crate::ui::views::types::ViewTarget::Settings
+                    | crate::ui::views::types::ViewTarget::DiskUsage(_)
             );
         compute_pane_layout_content_width(
             vp_w,

@@ -3037,17 +3037,6 @@ pub fn build_suggestions_dropdown(
         )
 }
 
-/// Truncate a string in the middle, keeping `keep` chars on each side.
-fn truncate_middle(s: &str, keep: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= keep * 2 + 1 {
-        return s.to_string();
-    }
-    let start: String = chars[..keep].iter().collect();
-    let end: String = chars[chars.len() - keep..].iter().collect();
-    format!("{}…{}", start, end)
-}
-
 /// Fuzzy match: returns char-level indices of matched characters in name if filter chars
 /// match in order (case-insensitive). Returns None if no match.
 pub fn fuzzy_match_indices(name: &str, filter: &str) -> Option<Vec<usize>> {
@@ -3075,12 +3064,15 @@ pub fn build_breadcrumb_dropdown(
     state: &NavigationBarState,
     view: Entity<crate::app::AppWindow>,
     _focus_handle: gpui::FocusHandle,
+    win_w: f32,
 ) -> Option<Div> {
     if !state.breadcrumb_dropdown_open || state.breadcrumb_dropdown_position.is_none() {
         return None;
     }
 
     let position = state.breadcrumb_dropdown_position.unwrap();
+    let dropdown_w = 256.0f32;
+    let clamped_left = f32::from(position.0).clamp(8.0, (win_w - dropdown_w - 8.0).max(8.0));
     let filtered = state.breadcrumb_dropdown_filtered_siblings();
     let selected = state.breadcrumb_dropdown_selected.unwrap_or(0);
     let filter_text = state.breadcrumb_dropdown_filter.clone();
@@ -3096,19 +3088,35 @@ pub fn build_breadcrumb_dropdown(
         let name_clone = name.clone();
         let filter_clone = filter_text.clone();
 
-        let display_name = truncate_middle(&name, 12);
+        let display_name = name.clone();
         let highlighted_name = if filter_clone.is_empty() {
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(12.5))
                 .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .child(display_name)
                 .into_any_element()
         } else if let Some(indices) = fuzzy_match_indices(&name_clone, &filter_clone) {
-            render_highlighted_text(&name_clone, &indices, is_selected)
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(render_highlighted_text(&name_clone, &indices, is_selected))
+                .into_any_element()
         } else {
             div()
+                .flex_1()
+                .min_w(px(0.0))
                 .text_size(px(12.5))
                 .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .child(display_name)
                 .into_any_element()
         };
@@ -3119,9 +3127,9 @@ pub fn build_breadcrumb_dropdown(
             .items_center()
             .gap(px(8.0))
             .px(px(10.0))
-            .py(px(5.0))
+            .h(px(30.0))
             .mx(px(4.0))
-            .rounded(px(5.0))
+            .rounded(px(4.0))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
                 cx.stop_propagation();
@@ -3146,9 +3154,10 @@ pub fn build_breadcrumb_dropdown(
             })
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_size(px(13.0))
                     .font_family(UiConstants::FONT_ICONS)
-                    .text_color(rgb(0xF5B942u32))
+                    .text_color(rgb(0xFCCB45u32))
                     .child("\u{E8B7}"),
             )
             .child(highlighted_name);
@@ -3162,66 +3171,157 @@ pub fn build_breadcrumb_dropdown(
         row_views.push(row.into_any_element());
     }
 
-    let filter_display = if filter_text.is_empty() {
-        if state.breadcrumb_dropdown_is_root {
-            "Filter Quick Access & Drives...".to_string()
-        } else {
-            "Filter subfolders...".to_string()
-        }
+    if row_views.is_empty() {
+        row_views.push(
+            div()
+                .px(px(12.0))
+                .py(px(10.0))
+                .text_size(px(12.0))
+                .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                .child("No matching subfolders")
+                .into_any_element(),
+        );
+    }
+
+    let placeholder = if state.breadcrumb_dropdown_is_root {
+        "Filter Quick Access & Drives…"
     } else {
-        filter_text.clone()
-    };
-    let filter_color = if filter_text.is_empty() {
-        UiConstants::TEXT_MUTED_RGBA
-    } else {
-        UiConstants::TEXT_PRIMARY_RGBA
+        "Filter subfolders…"
     };
 
-    let cursor_text = div()
-        .id("breadcrumb-cursor")
-        .text_size(px(12.0))
-        .text_color(rgba(filter_color))
-        .child(filter_display);
+    let has_filter = !filter_text.is_empty();
+    let v_clear = view.clone();
+
+    let input_content = if has_filter {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .overflow_hidden()
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .whitespace_nowrap()
+                    .child(filter_text),
+            )
+            .child(
+                div()
+                    .w(px(1.5))
+                    .h(px(14.0))
+                    .ml(px(1.0))
+                    .bg(rgba(UiConstants::ACCENT_RGBA)),
+            )
+    } else {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(
+                div()
+                    .w(px(1.5))
+                    .h(px(14.0))
+                    .mr(px(2.0))
+                    .bg(rgba(UiConstants::ACCENT_RGBA)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(placeholder),
+            )
+    };
+
+    let mut search_box = div()
+        .relative()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .mx(px(6.0))
+        .my(px(6.0))
+        .px(px(8.0))
+        .h(px(30.0))
+        .rounded(px(5.0))
+        .bg(rgba(0xFFFFFF0Cu32))
+        .border_1()
+        .border_color(rgba(0xFFFFFF16u32))
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(2.0))
+                .bg(rgba(UiConstants::ACCENT_RGBA)),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .font_family(UiConstants::FONT_ICONS)
+                .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                .child("\u{E721}"),
+        )
+        .child(input_content);
+
+    if has_filter {
+        search_box = search_box.child(
+            div()
+                .id("breadcrumb-filter-clear")
+                .flex_shrink_0()
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(4.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0xFFFFFF18u32)))
+                .font_family(UiConstants::FONT_ICONS)
+                .text_size(px(9.5))
+                .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    v_clear.update(cx, |this, cx| {
+                        this.state.nav_bar.update_breadcrumb_filter(String::new());
+                        cx.notify();
+                    });
+                })
+                .child("\u{E711}"),
+        );
+    }
 
     Some(
         div()
             .absolute()
-            .left(position.0)
+            .left(px(clamped_left))
             .top(position.1)
-            .w(px(248.0))
-            .max_h(px(280.0))
+            .w(px(dropdown_w))
+            .max_h(px(300.0))
             .flex()
             .flex_col()
-            .bg(rgba(0x262626FAu32))
-            .border(px(1.0))
-            .border_color(rgba(UiConstants::ACCENT_RGBA))
+            .bg(rgb(UiConstants::BG_FLYOUT_MICA_RGB))
+            .border_1()
+            .border_color(rgba(UiConstants::SURFACE_STROKE_FLYOUT_RGBA))
             .rounded(px(8.0))
             .shadow_lg()
             .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .border_b(px(1.0))
-                    .border_color(rgba(UiConstants::DIVIDER_RGBA))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_family(UiConstants::FONT_ICONS)
-                            .text_color(rgba(UiConstants::TEXT_MUTED_RGBA))
-                            .child("\u{E721}"),
-                    )
-                    .child(cursor_text),
-            )
+            .child(search_box)
+            .child(div().h(px(1.0)).mx(px(6.0)).bg(rgba(UiConstants::DIVIDER_RGBA)))
             .child(
                 div()
                     .id("breadcrumb-list")
                     .flex()
                     .flex_col()
-                    .max_h(px(230.0))
+                    .max_h(px(244.0))
                     .overflow_y_scroll()
                     .py(px(4.0))
                     .children(row_views),

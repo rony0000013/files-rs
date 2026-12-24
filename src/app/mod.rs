@@ -1745,10 +1745,11 @@ impl AppWindow {
 
     /// Open a terminal as administrator at the specified path
     #[cfg(windows)]
-    pub fn open_terminal_as_admin(&mut self, path: &FilesPath, _cx: &mut Context<Self>) {
+    pub fn open_terminal_as_admin(&mut self, path: &FilesPath, cx: &mut Context<Self>) {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
+        let terminal_type = self.state.settings.read(cx).config().terminal_app.clone();
         let working_dir = if path.as_path().is_dir() {
             path.as_path().to_path_buf()
         } else if let Some(home) = dirs::home_dir() {
@@ -1756,16 +1757,22 @@ impl AppWindow {
         } else {
             std::path::PathBuf::from("C:\\")
         };
-        let _path_str = working_dir.to_string_lossy();
 
-        // Pass path via environment variable to avoid PowerShell command injection.
+        let (exe, args) = crate::core::terminal_service::TerminalService::get_command(
+            &terminal_type,
+            &working_dir,
+        );
         let ps_script = concat!(
-            "Start-Process wt.exe -ArgumentList @('-d', $env:FILES_ADMIN_TERM_DIR) -Verb RunAs -ErrorAction SilentlyContinue; ",
-            "if (!$?) { Start-Process powershell.exe -ArgumentList @('-NoExit', \"Set-Location -LiteralPath '$($env:FILES_ADMIN_TERM_DIR.Replace(\"'\", \"''\"))'\") -Verb RunAs }"
+            "if ($env:FILES_ADMIN_TERM_ARGS) { ",
+            "Start-Process -FilePath $env:FILES_ADMIN_TERM_EXE -ArgumentList $env:FILES_ADMIN_TERM_ARGS -WorkingDirectory $env:FILES_ADMIN_TERM_DIR -Verb RunAs ",
+            "} else { ",
+            "Start-Process -FilePath $env:FILES_ADMIN_TERM_EXE -WorkingDirectory $env:FILES_ADMIN_TERM_DIR -Verb RunAs }"
         );
 
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-Command", ps_script]);
+        cmd.env("FILES_ADMIN_TERM_EXE", exe);
+        cmd.env("FILES_ADMIN_TERM_ARGS", args.join(" "));
         cmd.env("FILES_ADMIN_TERM_DIR", working_dir.as_os_str());
         cmd.current_dir(&working_dir);
         cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE

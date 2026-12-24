@@ -25,25 +25,16 @@ impl AppWindow {
             .preferences
             .context_menu_style;
         let expanded = menu_style == crate::config::config::ContextMenuStyle::Expanded;
-        let est_h: f32 = if expanded {
-            max_h
-        } else if item_index.is_some() {
-            720.0
-        } else {
-            380.0
-        };
         let mut x: f32 = position.x.into();
-        let mut y: f32 = position.y.into();
+        let y: f32 = position.y.into();
         let vpw: f32 = vp.width.into();
         let vph: f32 = vp.height.into();
-        let top_limit = 40.0f32; // Below ribbon
-        let bottom_limit = (vph - 36.0).max(top_limit + 120.0); // Above status bar
-        if x + 300.0 > vpw {
-            x = (vpw - 300.0).max(8.0);
+        if x + 292.0 > vpw {
+            x = (vpw - 292.0).max(8.0);
         }
-        if y + est_h > bottom_limit {
-            y = (bottom_limit - est_h).max(top_limit);
-        }
+        // Keep the exact cursor click Y so `build_context_menu_dialog` can anchor the
+        // Cut/Copy/Paste toolbar right next to the click point (at the top when opening
+        // downward, or flipped to the bottom when opening upward near the bottom edge).
         let position = Point { x: px(x), y: px(y) };
         // Flyouts open left when there is no room on the right.
         let flip = x + 292.0 + 268.0 > vpw;

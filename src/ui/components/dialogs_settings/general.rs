@@ -531,6 +531,171 @@ impl crate::ui::components::dialogs::DialogsView {
                     view.clone(),
                 ),
             ))
+            // Terminal
+            .child(Self::settings_section_heading("Terminal"))
+            .child(Self::settings_card(
+                Some("\u{E756}"),
+                "Default terminal application",
+                Some("Choose which terminal opens for \"Open in Terminal\" and Ctrl+`"),
+                {
+                    use crate::core::terminal_service::TerminalType;
+                    let presets: Vec<(TerminalType, &str)> = vec![
+                        (TerminalType::WindowsTerminal, "Windows Terminal"),
+                        (TerminalType::PowerShell, "PowerShell"),
+                        (TerminalType::PowerShell7Core, "PowerShell 7"),
+                        (TerminalType::Cmd, "CMD"),
+                        (TerminalType::GitBash, "Git Bash"),
+                        (TerminalType::Wsl, "WSL"),
+                        (TerminalType::WezTerm, "WezTerm"),
+                        (TerminalType::Alacritty, "Alacritty"),
+                    ];
+                    let is_custom = matches!(config.terminal_app, TerminalType::Custom { .. });
+                    let mut pills = div().flex().flex_row().flex_wrap().gap(px(4.0)).max_w(px(440.0)).justify_end();
+                    for (term, label) in presets {
+                        let is_sel = std::mem::discriminant(&config.terminal_app)
+                            == std::mem::discriminant(&term)
+                            || (matches!(term, TerminalType::Cmd)
+                                && matches!(config.terminal_app, TerminalType::CommandPrompt));
+                        let v = view.clone();
+                        pills = pills.child(Self::build_compact_btn(
+                            label,
+                            is_sel,
+                            move |_, _, cx| {
+                                let t = term.clone();
+                                v.update(cx, |this, cx| {
+                                    this.state.settings_ui.terminal_focused_field = None;
+                                    this.set_terminal_app(t, cx);
+                                });
+                            },
+                        ));
+                    }
+                    let v_custom = view.clone();
+                    let cur_custom = match &config.terminal_app {
+                        TerminalType::Custom { path, args } => (path.clone(), args.clone()),
+                        _ => (
+                            data.ui_state.custom_terminal_path.text.clone(),
+                            data.ui_state.custom_terminal_args.text.clone(),
+                        ),
+                    };
+                    pills = pills.child(Self::build_compact_btn(
+                        "Custom",
+                        is_custom,
+                        move |_, _, cx| {
+                            let (p, a) = cur_custom.clone();
+                            v_custom.update(cx, |this, cx| {
+                                this.state.settings_ui.custom_terminal_path.set_text(p.clone());
+                                this.state.settings_ui.custom_terminal_args.set_text(a.clone());
+                                this.set_terminal_app(
+                                    TerminalType::Custom { path: p, args: a },
+                                    cx,
+                                );
+                            });
+                        },
+                    ));
+                    pills
+                },
+            ))
+            .children(if matches!(
+                config.terminal_app,
+                crate::core::terminal_service::TerminalType::Custom { .. }
+            ) {
+                let path_focused = data.ui_state.terminal_focused_field.as_deref() == Some("path");
+                let args_focused = data.ui_state.terminal_focused_field.as_deref() == Some("args");
+                let path_input = {
+                    let mut st = data.ui_state.custom_terminal_path.clone();
+                    if st.text.is_empty()
+                        && let crate::core::terminal_service::TerminalType::Custom { ref path, .. } =
+                            config.terminal_app
+                    {
+                        st.set_text(path.clone());
+                    }
+                    div()
+                        .w(px(280.0))
+                        .cursor_text()
+                        .child(render_text_input(
+                            "settings-custom-terminal-path",
+                            &st,
+                            "e.g. C:\\Program Files\\WezTerm\\wezterm-gui.exe",
+                            path_focused,
+                            false,
+                            TextInputMode::SingleLine,
+                            TextInputStyle::dialog(),
+                            view.clone(),
+                            Rc::new(|app| Some(&mut app.state.settings_ui.custom_terminal_path)),
+                            Some(Rc::new(|app, _win, _cx| {
+                                app.state.settings_ui.search_focused = false;
+                                app.state.settings_ui.actions_search_focused = false;
+                                app.state.settings_ui.ide_focused_field = None;
+                                app.state.settings_ui.terminal_focused_field =
+                                    Some("path".to_string());
+                            })),
+                        ))
+                };
+                let args_input = {
+                    let mut st = data.ui_state.custom_terminal_args.clone();
+                    if st.text.is_empty()
+                        && let crate::core::terminal_service::TerminalType::Custom { ref args, .. } =
+                            config.terminal_app
+                    {
+                        st.set_text(args.clone());
+                    }
+                    div()
+                        .w(px(280.0))
+                        .cursor_text()
+                        .child(render_text_input(
+                            "settings-custom-terminal-args",
+                            &st,
+                            "Optional, e.g. start --cwd {dir}",
+                            args_focused,
+                            false,
+                            TextInputMode::SingleLine,
+                            TextInputStyle::dialog(),
+                            view.clone(),
+                            Rc::new(|app| Some(&mut app.state.settings_ui.custom_terminal_args)),
+                            Some(Rc::new(|app, _win, _cx| {
+                                app.state.settings_ui.search_focused = false;
+                                app.state.settings_ui.actions_search_focused = false;
+                                app.state.settings_ui.ide_focused_field = None;
+                                app.state.settings_ui.terminal_focused_field =
+                                    Some("args".to_string());
+                            })),
+                        ))
+                };
+                let v_test = view.clone();
+                vec![
+                    Self::settings_card(
+                        None,
+                        "Custom terminal executable",
+                        Some("Full path or executable name available in PATH"),
+                        path_input,
+                    )
+                    .into_any_element(),
+                    Self::settings_card(
+                        None,
+                        "Custom terminal arguments",
+                        Some("Optional arguments. Use {dir} for the current folder path"),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(args_input)
+                            .child(Self::build_compact_btn(
+                                "Test",
+                                false,
+                                move |_, _, cx| {
+                                    v_test.update(cx, |this, cx| {
+                                        this.apply_custom_terminal_settings(cx);
+                                        this.open_terminal_at_current(cx);
+                                    });
+                                },
+                            )),
+                    )
+                    .into_any_element(),
+                ]
+            } else {
+                vec![]
+            })
             // Scrolling
             .child(Self::settings_section_heading("Scrolling"))
             .child(Self::settings_card(

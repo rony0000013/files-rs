@@ -118,10 +118,14 @@ impl crate::ui::components::dialogs::DialogsView {
         let v_copypath = view.clone();
 
         let mut active_child_panel: Option<gpui::Stateful<Div>> = None;
-        let menu_top: f32 = position.y.into();
+        let click_y: f32 = position.y.into();
         let menu_left: f32 = position.x.into();
         let win_w = if win_w > 100.0 { win_w } else { 1280.0 };
         let win_h = if win_h > 100.0 { win_h } else { 800.0 };
+        let top_limit = 40.0f32;
+        let bottom_limit = (win_h - 36.0).max(top_limit + 120.0);
+        // Temporary menu_top used while building classic rows below; refined once total height is known.
+        let mut menu_top: f32 = click_y.clamp(top_limit, (bottom_limit - 160.0).max(top_limit));
 
         let sel_paths: Vec<std::path::PathBuf> = if has_selection {
             selected_paths.clone()
@@ -135,7 +139,12 @@ impl crate::ui::components::dialogs::DialogsView {
             std::collections::HashMap::new();
         let mut items_acc_h = 0.0f32;
 
-        let fixed_header: Option<Div>;
+        type ToolbarBtnList = Vec<(
+            &'static str,
+            &'static str,
+            Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>,
+        )>;
+        let toolbar_btns: Option<ToolbarBtnList>;
         let fixed_header_h: f32;
 
         if has_selection {
@@ -238,25 +247,15 @@ impl crate::ui::components::dialogs::DialogsView {
                         this.open_properties_for_selected(cx);
                     });
                 });
-                fixed_header = Some(
-                    div()
-                        .relative()
-                        .w_full()
-                        .pt(px(4.0))
-                        .child(Self::context_menu_toolbar(
-                            vec![
-                                ("\u{E8C6}", "Cut \u{2014} Ctrl+X", cut_btn),
-                                ("\u{E8C8}", "Copy \u{2014} Ctrl+C", copy_btn),
-                                ("\u{E77F}", "Paste \u{2014} Ctrl+V", paste_btn),
-                                ("\u{E8AC}", "Rename \u{2014} F2", rename_btn),
-                                ("\u{E72D}", "Share", share_btn),
-                                ("\u{E74D}", "Delete \u{2014} Del", delete_btn),
-                                ("\u{E713}", "Properties \u{2014} Alt+Enter", props_btn),
-                            ],
-                            view.clone(),
-                        ))
-                        .child(Self::context_menu_separator()),
-                );
+                toolbar_btns = Some(vec![
+                    ("\u{E8C6}", "Cut \u{2014} Ctrl+X", cut_btn),
+                    ("\u{E8C8}", "Copy \u{2014} Ctrl+C", copy_btn),
+                    ("\u{E77F}", "Paste \u{2014} Ctrl+V", paste_btn),
+                    ("\u{E8AC}", "Rename \u{2014} F2", rename_btn),
+                    ("\u{E72D}", "Share", share_btn),
+                    ("\u{E74D}", "Delete \u{2014} Del", delete_btn),
+                    ("\u{E713}", "Properties \u{2014} Alt+Enter", props_btn),
+                ]);
                 fixed_header_h = 45.0f32;
             }
 
@@ -649,7 +648,7 @@ impl crate::ui::components::dialogs::DialogsView {
             // ═══════════════════════════════════════════════════════════
             // FILES LAYOUT — background (empty space) context menu
             // ═══════════════════════════════════════════════════════════
-            fixed_header = None;
+            toolbar_btns = None;
             fixed_header_h = 0.0f32;
             let v_sub = view.clone();
 
@@ -796,8 +795,8 @@ impl crate::ui::components::dialogs::DialogsView {
             items.push(Self::context_menu_separator().into_any_element());
             items_acc_h += 7.0;
 
-            // Open in Windows Terminal (Ctrl+`)
-            items.push(Self::context_menu_row("\u{E756}", "Open in Windows Terminal", MenuTrailing::Hint("Ctrl+`"), {
+            // Open in Terminal (Ctrl+`)
+            items.push(Self::context_menu_row("\u{E756}", "Open in Terminal", MenuTrailing::Hint("Ctrl+`"), {
                 let v = v_close.clone();
                 move |_, _, cx| {
                     v.update(cx, |this, cx| {
@@ -902,12 +901,24 @@ impl crate::ui::components::dialogs::DialogsView {
 
         let total_items_h = items_acc_h + 4.0;
         let total_menu_h = fixed_header_h + total_items_h;
-        let bottom_limit = (win_h - 36.0).max(100.0);
-        let available_h = (bottom_limit - menu_top).max(160.0);
-        let card_h = if total_menu_h > available_h {
-            available_h
+        let space_below = (bottom_limit - click_y).max(0.0);
+        let space_above = (click_y - top_limit).max(0.0);
+        let open_upward = total_menu_h > space_below && space_above > space_below;
+        let card_h = if open_upward {
+            total_menu_h.min(space_above.max(160.0))
         } else {
-            total_menu_h
+            total_menu_h.min(space_below.max(160.0))
+        };
+        menu_top = if open_upward {
+            (click_y - card_h).max(top_limit)
+        } else {
+            click_y.clamp(top_limit, (bottom_limit - card_h).max(top_limit))
+        };
+        let toolbar_at_bottom = has_selection && open_upward;
+        let header_top_h = if has_selection && !toolbar_at_bottom {
+            fixed_header_h
+        } else {
+            0.0
         };
         let available_items_h = (card_h - fixed_header_h).max(40.0);
         let max_scroll = (total_items_h - available_items_h).max(0.0);
@@ -918,7 +929,11 @@ impl crate::ui::components::dialogs::DialogsView {
         if active_submenu_card.is_none()
             && let Some(kind) = open_submenu
                 && let Some(&row_y) = submenu_offsets.get(&kind) {
-                    let header_or_pad_h = if has_selection { fixed_header_h } else { 4.0 };
+                    let header_or_pad_h = if has_selection && !toolbar_at_bottom {
+                        fixed_header_h
+                    } else {
+                        4.0
+                    };
                     let row_card_y = header_or_pad_h + row_y - current_scroll;
                     active_submenu_card = match kind {
                         SubmenuKind::Layout => Some(Self::layout_submenu(
@@ -1094,8 +1109,36 @@ impl crate::ui::components::dialogs::DialogsView {
         let mut card = flyout_card_shell(menu_left, menu_top, 284.0, card_h, mica_geo.as_ref())
             .id("ctx-menu-card");
 
-        // 1. Fixed Header (Toolbar + separator, stays anchored at top when scrolled)
-        if let Some(header) = fixed_header {
+        // Build the Cut/Copy/Paste toolbar either at the top (opening down) or bottom (opening up)
+        // so it always stays closest to the point of click to minimize cursor travel distance.
+        let fixed_toolbar = toolbar_btns.map(|btns| {
+            let mut bar = div().relative().w_full();
+            if toolbar_at_bottom {
+                bar = bar
+                    .pb(px(4.0))
+                    .child(Self::context_menu_separator())
+                    .child(Self::context_menu_toolbar(btns, view.clone()));
+            } else {
+                bar = bar
+                    .pt(px(4.0))
+                    .child(Self::context_menu_toolbar(btns, view.clone()))
+                    .child(Self::context_menu_separator());
+            }
+            bar
+        });
+
+        // 1. Fixed Header (when toolbar is at top)
+        if !toolbar_at_bottom
+            && let Some(header) = fixed_toolbar.as_ref()
+        {
+            let _ = header;
+        }
+        let (top_toolbar, bottom_toolbar) = if toolbar_at_bottom {
+            (None, fixed_toolbar)
+        } else {
+            (fixed_toolbar, None)
+        };
+        if let Some(header) = top_toolbar {
             card = card.child(header);
         }
 
@@ -1105,7 +1148,7 @@ impl crate::ui::components::dialogs::DialogsView {
             .w_full()
             .flex_col()
             .top(px(-current_scroll));
-        if !has_selection {
+        if !has_selection || toolbar_at_bottom {
             items_inner = items_inner.pt(px(4.0));
         }
         for row in items {
@@ -1132,7 +1175,7 @@ impl crate::ui::components::dialogs::DialogsView {
             let thumb = div()
                 .absolute()
                 .right(px(3.0))
-                .top(px(fixed_header_h + thumb_top))
+                .top(px(header_top_h + thumb_top))
                 .w(px(3.0))
                 .h(px(thumb_h))
                 .rounded(px(1.5))
@@ -1165,6 +1208,11 @@ impl crate::ui::components::dialogs::DialogsView {
 
         card = card.child(items_viewport);
 
+        // 4b. Fixed Footer Toolbar (when menu opened upward near bottom edge)
+        if let Some(footer) = bottom_toolbar {
+            card = card.child(footer);
+        }
+
         // 5. Active Submenu Flyout (attached directly to card shell, unclipped)
         if let Some(sub) = active_submenu_card {
             let sub_el = if submenu_progress < 0.999 {
@@ -1181,7 +1229,12 @@ impl crate::ui::components::dialogs::DialogsView {
             card = card.child(sub_el);
         }
 
-        card
+        div()
+            .absolute()
+            .top(px(menu_top))
+            .left(px(menu_left))
+            .w(px(284.0))
+            .child(card)
     }
 
     pub(crate) fn context_menu_item(
@@ -1806,6 +1859,303 @@ impl crate::ui::components::dialogs::DialogsView {
                         ));
                 }
                 list
+            }
+            SidebarMenuTarget::HomeDrive {
+                label: _,
+                path,
+                drive_type,
+                is_pinned,
+            } => {
+                let p_open = path.clone();
+                let p_tab = path.clone();
+                let p_win = path.clone();
+                let p_term = path.clone();
+                let p_du = path.clone();
+                let p_pin = path.clone();
+                let p_copy = path.clone();
+                let p_eject = path.clone();
+                let p_props = path.clone();
+                let is_pinned = *is_pinned;
+                let is_removable = *drive_type == crate::platform::drive_service::DriveType::Removable;
+                let v_term = view.clone();
+                let v_du = view.clone();
+                let v_copy = view.clone();
+                let v_eject = view.clone();
+                let _ = (&p_eject, &v_eject);
+                let v_props = view.clone();
+
+                let mut list = div()
+                    .flex_col()
+                    .py(px(4.0))
+                    .child(Self::context_menu_item(
+                        "\u{E8DA}",
+                        "Open",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_open);
+                            v_open.update(cx, |this, cx| {
+                                this.navigate(fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        "\u{E8A7}",
+                        "Open in New Tab",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_tab);
+                            v_new_tab.update(cx, |this, cx| {
+                                this.open_in_new_tab(fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        "\u{E8A7}",
+                        "Open in New Window",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_win);
+                            v_new_window.update(cx, |this, cx| {
+                                this.open_in_new_window(fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        "\u{E756}",
+                        "Open in Terminal",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_term);
+                            v_term.update(cx, |this, cx| {
+                                this.open_terminal_here(&fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .bg(rgba(UiConstants::DIVIDER_RGBA))
+                            .mx(px(8.0))
+                            .my(px(4.0)),
+                    )
+                    .child(Self::context_menu_item(
+                        "\u{E9D2}",
+                        "Analyze Disk Usage",
+                        move |_, _, cx| {
+                            let pb = std::path::PathBuf::from(&p_du);
+                            v_du.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.open_disk_usage_analyzer(pb, cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        if is_pinned { "\u{E77A}" } else { "\u{E718}" },
+                        if is_pinned {
+                            "Unpin from Sidebar"
+                        } else {
+                            "Pin to Sidebar"
+                        },
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_pin);
+                            v_pin.update(cx, |this, cx| {
+                                if is_pinned {
+                                    this.unpin_folder(fp, cx);
+                                } else {
+                                    this.pin_folder(fp, cx);
+                                }
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        "\u{F413}",
+                        "Copy path",
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(p_copy.clone()));
+                            v_copy.update(cx, |this, cx| {
+                                this.push_toast(
+                                    "Copied path to clipboard",
+                                    crate::ui::components::status_center::ToastSeverity::Info,
+                                    cx,
+                                );
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ));
+
+                if is_removable {
+                    let v_e = v_eject.clone();
+                    let t_e = p_eject.clone();
+                    list = list.child(Self::context_menu_item(
+                        "\u{F847}",
+                        "Eject Drive",
+                        move |_, _, cx| {
+                            let target = t_e.clone();
+                            v_e.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.push_toast(
+                                    format!("Eject requested for {target}"),
+                                    crate::ui::components::status_center::ToastSeverity::Info,
+                                    cx,
+                                );
+                                this.refresh(cx);
+                            });
+                        },
+                    ));
+                }
+
+                list.child(
+                    div()
+                        .h(px(1.0))
+                        .bg(rgba(UiConstants::DIVIDER_RGBA))
+                        .mx(px(8.0))
+                        .my(px(4.0)),
+                )
+                .child(Self::context_menu_item(
+                    "\u{E713}",
+                    "Properties",
+                    move |_, _, cx| {
+                        let pb = std::path::PathBuf::from(&p_props);
+                        v_props.update(cx, |this, cx| {
+                            this.close_dialog(cx);
+                            this.open_properties_for_paths(vec![pb], cx);
+                        });
+                    },
+                ))
+            }
+            SidebarMenuTarget::HomeQuickAccess {
+                label: _,
+                path,
+                is_custom_pinned,
+            } => {
+                let p_open = path.clone();
+                let p_tab = path.clone();
+                let p_win = path.clone();
+                let p_term = path.clone();
+                let p_du = path.clone();
+                let p_unpin = path.clone();
+                let p_copy = path.clone();
+                let p_props = path.clone();
+                let is_custom = *is_custom_pinned;
+                let v_term = view.clone();
+                let v_du = view.clone();
+                let v_copy = view.clone();
+                let v_props = view.clone();
+
+                let mut list = div()
+                    .flex_col()
+                    .py(px(4.0))
+                    .child(Self::context_menu_item(
+                        "\u{E8DA}",
+                        "Open",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_open);
+                            v_open.update(cx, |this, cx| {
+                                this.navigate(fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        "\u{E8A7}",
+                        "Open in New Tab",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_tab);
+                            v_new_tab.update(cx, |this, cx| {
+                                this.open_in_new_tab(fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        "\u{E8A7}",
+                        "Open in New Window",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_win);
+                            v_new_window.update(cx, |this, cx| {
+                                this.open_in_new_window(fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::context_menu_item(
+                        "\u{E756}",
+                        "Open in Terminal",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_term);
+                            v_term.update(cx, |this, cx| {
+                                this.open_terminal_here(&fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ))
+                    .child(
+                        div()
+                            .h(px(1.0))
+                            .bg(rgba(UiConstants::DIVIDER_RGBA))
+                            .mx(px(8.0))
+                            .my(px(4.0)),
+                    )
+                    .child(Self::context_menu_item(
+                        "\u{E9D2}",
+                        "Analyze Disk Usage",
+                        move |_, _, cx| {
+                            let pb = std::path::PathBuf::from(&p_du);
+                            v_du.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.open_disk_usage_analyzer(pb, cx);
+                            });
+                        },
+                    ));
+
+                if is_custom {
+                    list = list.child(Self::context_menu_item(
+                        "\u{E77A}",
+                        "Unpin from Quick Access",
+                        move |_, _, cx| {
+                            let fp = crate::core::path_util::FilesPath::new(&p_unpin);
+                            v_unpin.update(cx, |this, cx| {
+                                this.unpin_folder(fp, cx);
+                                this.close_dialog(cx);
+                            });
+                        },
+                    ));
+                }
+
+                list.child(Self::context_menu_item(
+                    "\u{F413}",
+                    "Copy path",
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(p_copy.clone()));
+                        v_copy.update(cx, |this, cx| {
+                            this.push_toast(
+                                "Copied path to clipboard",
+                                crate::ui::components::status_center::ToastSeverity::Info,
+                                cx,
+                            );
+                            this.close_dialog(cx);
+                        });
+                    },
+                ))
+                .child(
+                    div()
+                        .h(px(1.0))
+                        .bg(rgba(UiConstants::DIVIDER_RGBA))
+                        .mx(px(8.0))
+                        .my(px(4.0)),
+                )
+                .child(Self::context_menu_item(
+                    "\u{E713}",
+                    "Properties",
+                    move |_, _, cx| {
+                        let pb = std::path::PathBuf::from(&p_props);
+                        v_props.update(cx, |this, cx| {
+                            this.close_dialog(cx);
+                            this.open_properties_for_paths(vec![pb], cx);
+                        });
+                    },
+                ))
             }
             SidebarMenuTarget::Group { section_id } => {
                 let sid = *section_id;

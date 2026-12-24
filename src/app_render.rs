@@ -705,6 +705,7 @@ impl Render for AppWindow {
                                                         state.main_view.target,
                                                         crate::ui::views::types::ViewTarget::Settings
                                                             | crate::ui::views::types::ViewTarget::Home
+                                                            | crate::ui::views::types::ViewTarget::DiskUsage(_)
                                                     ) {
                                                     vec![div()
                                                         .flex_shrink_0()
@@ -759,6 +760,7 @@ impl Render for AppWindow {
                                                                     && !matches!(
                                                                         state.main_view.target,
                                                                         crate::ui::views::types::ViewTarget::Settings
+                                                                            | crate::ui::views::types::ViewTarget::DiskUsage(_)
                                                                     );
                                                                 let anim_sp = state.main_view.side_pane_anim_width;
                                                                 let side_pane_w = if has_sp || anim_sp > 1.0 {
@@ -780,17 +782,64 @@ impl Render for AppWindow {
                                                             } else {
                                                                 None
                                                             };
-                                                            let tree = MainView::build_with_secondary(
-                                                                &state.main_view,
-                                                                state.file_items.clone(),
-                                                                &state.secondary_view,
-                                                                state.secondary_file_items.clone(),
-                                                                cx.entity(),
-                                                                settings_data,
-                                                                layout_content_w,
-                                                                sidebar_offset_x,
-                                                                status_bar_el,
-                                                            );
+                                                            let tree = if matches!(
+                                                                state.main_view.target,
+                                                                crate::ui::views::types::ViewTarget::DiskUsage(_)
+                                                            ) {
+                                                                let vp_h: f32 = live_size.height.into();
+                                                                let pane_h = (vp_h - 88.0).max(360.0);
+                                                                let du_body = if let Some(ref du_state) = state.disk_usage {
+                                                                    crate::ui::components::dialogs::DialogsView::build_disk_usage_tab_view(
+                                                                        du_state,
+                                                                        cx.entity(),
+                                                                        layout_content_w,
+                                                                        pane_h - if status_bar_el.is_some() { 30.0 } else { 0.0 },
+                                                                    )
+                                                                    .into_any_element()
+                                                                } else {
+                                                                    div()
+                                                                        .w_full()
+                                                                        .h_full()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .text_size(px(13.0))
+                                                                        .text_color(rgba(0xFFFFFF88u32))
+                                                                        .child("Initializing Disk Usage Analyzer…")
+                                                                        .into_any_element()
+                                                                };
+                                                                let mut du_col = div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .flex_grow(1.0)
+                                                                    .w_full()
+                                                                    .h_full()
+                                                                    .min_h(px(0.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .w_full()
+                                                                            .min_h(px(0.0))
+                                                                            .child(du_body),
+                                                                    );
+                                                                if let Some(sb) = status_bar_el {
+                                                                    du_col = du_col.child(sb);
+                                                                }
+                                                                du_col.into_any_element()
+                                                            } else {
+                                                                MainView::build_with_secondary(
+                                                                    &state.main_view,
+                                                                    state.file_items.clone(),
+                                                                    &state.secondary_view,
+                                                                    state.secondary_file_items.clone(),
+                                                                    cx.entity(),
+                                                                    settings_data,
+                                                                    layout_content_w,
+                                                                    sidebar_offset_x,
+                                                                    status_bar_el,
+                                                                )
+                                                                .into_any_element()
+                                                            };
                                                             // NOTE: bounded GPU image-cache wrap
                                                             // (gpui::image_cache) reverted 2026-10-15:
                                                             // it blanked the whole viewport (no files
@@ -798,7 +847,7 @@ impl Render for AppWindow {
                                                             // BoundedImageCache entity stays allocated
                                                             // until the blanking root cause is found.
                                                             let _ = &state.image_cache;
-                                                            tree.into_any_element()
+                                                            tree
                                                         }),
                                                 ),
                                         )
@@ -825,6 +874,7 @@ impl Render for AppWindow {
             && !matches!(
                 state.main_view.target,
                 crate::ui::views::types::ViewTarget::Settings
+                    | crate::ui::views::types::ViewTarget::DiskUsage(_)
             ) {
             state.main_view.side_pane_width.unwrap_or(300.0)
         } else {
@@ -1180,6 +1230,7 @@ impl Render for AppWindow {
                         &state.nav_bar,
                         cx.entity(),
                         breadcrumb_focus.clone(),
+                        f32::from(live_size.width),
                     ) {
                         if !breadcrumb_focus.is_focused(window) {
                             window.focus(&breadcrumb_focus, cx);
@@ -1190,6 +1241,9 @@ impl Render for AppWindow {
                         base = base.child(
                             bd_dropdown
                                 .track_focus(&breadcrumb_focus)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .on_mouse_down_out(move |_, _, cx| {
                                     view2.update(cx, |this, cx| {
                                         this.state.nav_bar.close_breadcrumb_dropdown();
@@ -1200,119 +1254,21 @@ impl Render for AppWindow {
                                     move |_event: &gpui::ScrollEvent,
                                           _window: &mut Window,
                                           cx: &mut App| {
-                                        // Stop scroll propagation so main view doesn't scroll
                                         cx.stop_propagation();
-                                },
-                            )
-                            .on_key_down(
-                                move |event: &gpui::KeyDownEvent,
-                                      _window: &mut Window,
-                                      cx: &mut App| {
-                                    let keystroke = &event.keystroke;
-                                    view.update(cx, |this, cx| {
-                                        if !this.state.nav_bar.breadcrumb_dropdown_open {
-                                            return;
-                                        }
-                                        let key = keystroke.key.as_str();
-                                        match key {
-                                            "escape" | "Escape" => {
-                                                this.state.nav_bar.close_breadcrumb_dropdown();
-                                                cx.notify();
-                                            }
-                                            "enter" | "return" | "Enter" | "Return" => {
-                                                if let Some(idx) =
-                                                    this.state.nav_bar.breadcrumb_dropdown_selected
-                                                {
-                                                    let filtered = this
-                                                        .state
-                                                        .nav_bar
-                                                        .breadcrumb_dropdown_filtered_siblings();
-                                                    if let Some((_, path)) = filtered.get(idx) {
-                                                        let path = (*path).clone();
-                                                        let ctrl = keystroke.modifiers.control;
-                                                        this.state
-                                                            .nav_bar
-                                                            .close_breadcrumb_dropdown();
-                                                        if ctrl {
-                                                            this.open_path_in_new_tab(path, cx);
-                                                        } else {
-                                                            this.navigate(path, cx);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            "up" | "Up" => {
-                                                let count = this
-                                                    .state
-                                                    .nav_bar
-                                                    .breadcrumb_dropdown_filtered_siblings()
-                                                    .len();
-                                                if count > 0 {
-                                                    let current = this
-                                                        .state
-                                                        .nav_bar
-                                                        .breadcrumb_dropdown_selected
-                                                        .unwrap_or(0);
-                                                    this.state
-                                                        .nav_bar
-                                                        .breadcrumb_dropdown_selected =
-                                                        Some(if current > 0 {
-                                                            current - 1
-                                                        } else {
-                                                            count - 1
-                                                        });
-                                                    cx.notify();
-                                                }
-                                            }
-                                            "down" | "Down" => {
-                                                let count = this
-                                                    .state
-                                                    .nav_bar
-                                                    .breadcrumb_dropdown_filtered_siblings()
-                                                    .len();
-                                                if count > 0 {
-                                                    let current = this
-                                                        .state
-                                                        .nav_bar
-                                                        .breadcrumb_dropdown_selected
-                                                        .unwrap_or(0);
-                                                    this.state
-                                                        .nav_bar
-                                                        .breadcrumb_dropdown_selected =
-                                                        Some(if current + 1 < count {
-                                                            current + 1
-                                                        } else {
-                                                            0
-                                                        });
-                                                    cx.notify();
-                                                }
-                                            }
-                                            "backspace" | "Backspace" => {
-                                                this.state.nav_bar.breadcrumb_dropdown_filter.pop();
-                                                this.state.nav_bar.breadcrumb_dropdown_selected =
-                                                    Some(0);
-                                                cx.notify();
-                                            }
-                                            _ => {
-                                                if !keystroke.modifiers.control
-                                                    && !keystroke.modifiers.alt
-                                                    && !keystroke.modifiers.platform
-                                                    && keystroke.key.chars().count() == 1 {
-                                                        this.state
-                                                            .nav_bar
-                                                            .breadcrumb_dropdown_filter
-                                                            .push_str(&keystroke.key);
-                                                        this.state
-                                                            .nav_bar
-                                                            .breadcrumb_dropdown_selected = Some(0);
-                                                        cx.notify();
-                                                    }
-                                            }
-                                        }
-                                    });
-                                },
-                            ),
-                    );
+                                    },
+                                )
+                                .on_key_down(
+                                    move |event: &gpui::KeyDownEvent,
+                                          _window: &mut Window,
+                                          cx: &mut App| {
+                                        cx.stop_propagation();
+                                        let ks = event.keystroke.clone();
+                                        view.update(cx, |this, cx| {
+                                            this.handle_breadcrumb_dropdown_key(&ks, cx);
+                                        });
+                                    },
+                                ),
+                        );
                     }
 
         // Render file preview tooltip on hover (at app level, outside overflow containers)

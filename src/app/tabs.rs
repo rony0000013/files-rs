@@ -26,6 +26,28 @@ impl AppWindow {
         self.refresh_thumbnail_disk_stats(cx);
     }
 
+    /// Open a new tab with the WizTree-style Disk Usage Analyzer for `path`.
+    pub fn open_disk_usage_tab(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let existing_index = self.state.navigation.read(cx).tabs.tabs.iter().position(|t| {
+            matches!(&t.target, crate::ui::views::types::ViewTarget::DiskUsage(p) if p == &path)
+        });
+        if let Some(idx) = existing_index {
+            self.switch_tab(idx, cx);
+            return;
+        }
+        let new_idx = self.state.navigation.update(cx, |nav, _cx| {
+            nav.tabs.add_disk_usage_tab(path.clone());
+            nav.tabs.active_tab_index
+        });
+        self.state.tab_drag.new_tab_anim = Some((new_idx, 0.0));
+        self.state.main_view.target = crate::ui::views::types::ViewTarget::DiskUsage(path.clone());
+        self.state.nav_bar.update_path(FilesPath::new(&path));
+        self.start_disk_usage_scan(path, Vec::new(), cx);
+        self.ensure_active_tab_visible(cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
         let home_path = FilesPath::new("Home");
         let mode = self.state.active_view().view_mode;
@@ -205,6 +227,7 @@ impl AppWindow {
             matches!(
                 nav.tabs.active_tab().target,
                 crate::ui::views::types::ViewTarget::Settings
+                    | crate::ui::views::types::ViewTarget::DiskUsage(_)
             )
         });
         if is_settings_tab {
@@ -245,7 +268,11 @@ impl AppWindow {
             )
         };
         let same_primary = new_path == self.state.main_view.primary_path
-            && !matches!(tab_target, crate::ui::views::types::ViewTarget::Settings);
+            && !matches!(
+                tab_target,
+                crate::ui::views::types::ViewTarget::Settings
+                    | crate::ui::views::types::ViewTarget::DiskUsage(_)
+            );
         if self.has_active_search_or_filter() {
             self.reset_search_and_filter_state(same_primary, cx);
         }
@@ -272,6 +299,19 @@ impl AppWindow {
             crate::ui::views::types::ViewTarget::Settings => {
                 self.state.nav_bar.update_path(FilesPath::from("Settings"));
                 cx.notify();
+            }
+            crate::ui::views::types::ViewTarget::DiskUsage(du_path) => {
+                self.state.nav_bar.update_path(FilesPath::new(&du_path));
+                let needs_scan = self
+                    .state
+                    .disk_usage
+                    .as_ref()
+                    .is_none_or(|d| d.root_path != du_path);
+                if needs_scan {
+                    self.start_disk_usage_scan(du_path, Vec::new(), cx);
+                } else {
+                    cx.notify();
+                }
             }
             _ => {
                 self.navigate_pane(
@@ -780,6 +820,7 @@ impl AppWindow {
                         self.state.pane_view(pane_focus).target,
                         crate::ui::views::types::ViewTarget::Home
                             | crate::ui::views::types::ViewTarget::Settings
+                            | crate::ui::views::types::ViewTarget::DiskUsage(_)
                             | crate::ui::views::types::ViewTarget::RecycleBin
                     );
                 if is_real_dir {

@@ -1,6 +1,104 @@
 ﻿use super::*;
 
 impl AppWindow {
+    /// Unified keyboard handler for the omnibar breadcrumb chevron dropdown.
+    /// Uses `keystroke.key_char` when available so uppercase, spaces, and symbols all work.
+    pub fn handle_breadcrumb_dropdown_key(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.nav_bar.breadcrumb_dropdown_open {
+            return;
+        }
+        let key = keystroke.key.as_str();
+        match key {
+            "escape" | "Escape" => {
+                self.state.nav_bar.close_breadcrumb_dropdown();
+                cx.notify();
+            }
+            "enter" | "return" | "Enter" | "Return" => {
+                if let Some(idx) = self.state.nav_bar.breadcrumb_dropdown_selected {
+                    let filtered = self.state.nav_bar.breadcrumb_dropdown_filtered_siblings();
+                    if let Some((_, path)) = filtered.get(idx) {
+                        let path = (*path).clone();
+                        let ctrl = keystroke.modifiers.control;
+                        self.state.nav_bar.close_breadcrumb_dropdown();
+                        if ctrl {
+                            self.open_path_in_new_tab(path, cx);
+                        } else {
+                            self.navigate(path, cx);
+                        }
+                    }
+                }
+            }
+            "up" | "Up" => {
+                let count = self
+                    .state
+                    .nav_bar
+                    .breadcrumb_dropdown_filtered_siblings()
+                    .len();
+                if count > 0 {
+                    let current = self.state.nav_bar.breadcrumb_dropdown_selected.unwrap_or(0);
+                    self.state.nav_bar.breadcrumb_dropdown_selected = Some(if current > 0 {
+                        current - 1
+                    } else {
+                        count - 1
+                    });
+                    cx.notify();
+                }
+            }
+            "down" | "Down" => {
+                let count = self
+                    .state
+                    .nav_bar
+                    .breadcrumb_dropdown_filtered_siblings()
+                    .len();
+                if count > 0 {
+                    let current = self.state.nav_bar.breadcrumb_dropdown_selected.unwrap_or(0);
+                    self.state.nav_bar.breadcrumb_dropdown_selected =
+                        Some(if current + 1 < count { current + 1 } else { 0 });
+                    cx.notify();
+                }
+            }
+            "backspace" | "Backspace" => {
+                if keystroke.modifiers.control {
+                    self.state.nav_bar.breadcrumb_dropdown_filter.clear();
+                } else {
+                    self.state.nav_bar.breadcrumb_dropdown_filter.pop();
+                }
+                let visible = self.state.nav_bar.breadcrumb_dropdown_filtered_count();
+                self.state.nav_bar.breadcrumb_dropdown_selected =
+                    if visible == 0 { None } else { Some(0) };
+                cx.notify();
+            }
+            _ => {
+                if !keystroke.modifiers.control
+                    && !keystroke.modifiers.alt
+                    && !keystroke.modifiers.platform
+                {
+                    let ch_opt = keystroke.key_char.as_deref().filter(|s| !s.is_empty());
+                    let fallback = if keystroke.key.chars().count() == 1 {
+                        Some(keystroke.key.as_str())
+                    } else if key.eq_ignore_ascii_case("space") {
+                        Some(" ")
+                    } else {
+                        None
+                    };
+                    if let Some(text) = ch_opt.or(fallback)
+                        && text.chars().all(|c| !c.is_control())
+                    {
+                        self.state.nav_bar.breadcrumb_dropdown_filter.push_str(text);
+                        let visible = self.state.nav_bar.breadcrumb_dropdown_filtered_count();
+                        self.state.nav_bar.breadcrumb_dropdown_selected =
+                            if visible == 0 { None } else { Some(0) };
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
     /// Handle a keyboard event by dispatching to the appropriate handler.
     pub fn handle_key_event(
         &mut self,
@@ -56,6 +154,12 @@ impl AppWindow {
             && keystroke.key.as_str().eq_ignore_ascii_case("escape")
         {
             self.cancel_tab_drag(cx);
+            return;
+        }
+
+        // Intercept keyboard input while the omnibar breadcrumb chevron dropdown is open
+        if self.state.nav_bar.breadcrumb_dropdown_open {
+            self.handle_breadcrumb_dropdown_key(keystroke, cx);
             return;
         }
 
@@ -630,16 +734,25 @@ impl AppWindow {
         }
 
         // Keybinding recorder was already handled at the top of `handle_key_event`.
-        // Intercept Settings sidebar search, Actions filter search, or New Tag name input
+        // Intercept Settings sidebar search, Actions filter search, New Tag name input, or Custom Terminal inputs
         if matches!(
             self.state.main_view.target,
             crate::ui::views::main_view::ViewTarget::Settings
         ) && (self.state.settings_ui.search_focused
             || self.state.settings_ui.actions_search_focused
-            || self.state.settings_ui.is_creating_tag)
+            || self.state.settings_ui.is_creating_tag
+            || self.state.settings_ui.terminal_focused_field.is_some())
         {
             use crate::ui::components::text_input::{TextInputKeyOptions, TextInputKeyOutcome};
-            let target_input = if self.state.settings_ui.is_creating_tag {
+            let is_term_path =
+                self.state.settings_ui.terminal_focused_field.as_deref() == Some("path");
+            let is_term_args =
+                self.state.settings_ui.terminal_focused_field.as_deref() == Some("args");
+            let target_input = if is_term_path {
+                &mut self.state.settings_ui.custom_terminal_path
+            } else if is_term_args {
+                &mut self.state.settings_ui.custom_terminal_args
+            } else if self.state.settings_ui.is_creating_tag {
                 &mut self.state.settings_ui.new_tag_input
             } else if self.state.settings_ui.actions_search_focused {
                 &mut self.state.settings_ui.actions_search_input
@@ -648,7 +761,9 @@ impl AppWindow {
             };
             match target_input.handle_keystroke(keystroke, cx, &TextInputKeyOptions::default()) {
                 TextInputKeyOutcome::Cancelled => {
-                    if self.state.settings_ui.is_creating_tag {
+                    if is_term_path || is_term_args {
+                        self.state.settings_ui.terminal_focused_field = None;
+                    } else if self.state.settings_ui.is_creating_tag {
                         self.state.settings_ui.is_creating_tag = false;
                     } else if self.state.settings_ui.actions_search_focused {
                         self.state.settings_ui.actions_search_focused = false;
@@ -661,7 +776,10 @@ impl AppWindow {
                     return;
                 }
                 TextInputKeyOutcome::Submitted => {
-                    if self.state.settings_ui.is_creating_tag {
+                    if is_term_path || is_term_args {
+                        self.state.settings_ui.terminal_focused_field = None;
+                        self.apply_custom_terminal_settings(cx);
+                    } else if self.state.settings_ui.is_creating_tag {
                         self.commit_create_tag(cx);
                     } else {
                         self.state.settings_ui.search_focused = false;
@@ -674,7 +792,11 @@ impl AppWindow {
                 | TextInputKeyOutcome::AutocompleteAccepted
                 | TextInputKeyOutcome::AutocompleteCycle { .. }
                 | TextInputKeyOutcome::Handled => {
-                    self.state.settings_ui.sync_from_inputs();
+                    if is_term_path || is_term_args {
+                        self.apply_custom_terminal_settings(cx);
+                    } else {
+                        self.state.settings_ui.sync_from_inputs();
+                    }
                     cx.notify();
                     return;
                 }

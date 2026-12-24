@@ -203,6 +203,29 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Set and persist the default terminal application used by `Open in Terminal` and `Ctrl+``.
+    pub fn set_terminal_app(
+        &mut self,
+        terminal: crate::core::terminal_service::TerminalType,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.settings.update(cx, |s, _| {
+            s.config.terminal_app = terminal;
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
+
+    /// Save the custom terminal executable path & arguments from `SettingsUiState`.
+    pub fn apply_custom_terminal_settings(&mut self, cx: &mut Context<Self>) {
+        let path = self.state.settings_ui.custom_terminal_path.text.clone();
+        let args = self.state.settings_ui.custom_terminal_args.text.clone();
+        self.set_terminal_app(
+            crate::core::terminal_service::TerminalType::Custom { path, args },
+            cx,
+        );
+    }
+
     pub fn toggle_setting(&mut self, key: &str, cx: &mut Context<Self>) {
         // Handle toolbar button visibility toggles (stored in main_view, not config)
         if key.starts_with("toolbar_") {

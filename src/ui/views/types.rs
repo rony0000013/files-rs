@@ -23,6 +23,7 @@ pub enum ViewTarget {
     RecycleBin,
     ThisPc,
     Settings,
+    DiskUsage(std::path::PathBuf),
 }
 
 

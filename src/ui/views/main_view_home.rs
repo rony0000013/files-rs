@@ -625,9 +625,12 @@ impl MainView {
 
             let v_click = view.clone();
             let v_mid = view.clone();
+            let v_rclick = view.clone();
             let v_unpin = view.clone();
             let p_click = path_fp.clone();
             let p_mid = path_fp.clone();
+            let p_rclick = card.path.to_string_lossy().into_owned();
+            let label_rclick = card.label.clone();
             let p_unpin = path_fp.clone();
             let is_custom_pinned = card.is_custom_pinned;
 
@@ -666,6 +669,35 @@ impl MainView {
                         let p = p_mid.clone();
                         v_mid.update(cx, |this, cx| {
                             this.open_in_new_tab(p, cx);
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                        cx.stop_propagation();
+                        let win_h = f32::from(window.viewport_size().height);
+                        let win_w = f32::from(window.viewport_size().width);
+                        let click_y = f32::from(ev.position.y);
+                        let click_x = f32::from(ev.position.x).min((win_w - 288.0).max(8.0));
+                        let bottom_y = if click_y + 290.0 > win_h {
+                            (win_h - click_y).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let label = label_rclick.clone();
+                        let path = p_rclick.clone();
+                        v_rclick.update(cx, |this, cx| {
+                            this.state.active_dialog =
+                                Some(crate::ui::components::dialogs::DialogType::SidebarContextMenu {
+                                    target: crate::ui::components::dialogs::SidebarMenuTarget::HomeQuickAccess {
+                                        label,
+                                        path,
+                                        is_custom_pinned,
+                                    },
+                                    position: point(px(click_x), ev.position.y),
+                                    reorder_mode: false,
+                                    hidden_sections: Vec::new(),
+                                    bottom_y,
+                                });
+                            cx.notify();
                         });
                     })
                     .child(
@@ -781,9 +813,13 @@ impl MainView {
 
         let v_click = view.clone();
         let v_mid = view.clone();
+        let v_rclick = view.clone();
         let v_info = view.clone();
         let p_click = root_fp.clone();
         let p_mid = root_fp.clone();
+        let p_rclick = root_fp.to_string_lossy().into_owned();
+        let label_rclick = display_title.clone();
+        let drive_type_rclick = drive.drive_type;
         let p_info = root_fp;
 
         div()
@@ -815,6 +851,47 @@ impl MainView {
             .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
                 let p = p_mid.clone();
                 v_mid.update(cx, |this, cx| this.open_in_new_tab(p, cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                cx.stop_propagation();
+                let win_h = f32::from(window.viewport_size().height);
+                let win_w = f32::from(window.viewport_size().width);
+                let click_y = f32::from(ev.position.y);
+                let click_x = f32::from(ev.position.x).min((win_w - 288.0).max(8.0));
+                let bottom_y = if click_y + 320.0 > win_h {
+                    (win_h - click_y).max(0.0)
+                } else {
+                    0.0
+                };
+                let label = label_rclick.clone();
+                let path = p_rclick.clone();
+                let dt = drive_type_rclick;
+                v_rclick.update(cx, |this, cx| {
+                    let target_fp = FilesPath::new(&path);
+                    let is_pinned = this.state.sidebar.sections.iter().any(|sec| {
+                        sec.items.iter().any(|it| {
+                            matches!(
+                                &it.id,
+                                crate::ui::components::sidebar_state::SidebarItemId::Pinned(p)
+                                    if p == &target_fp
+                            )
+                        })
+                    });
+                    this.state.active_dialog =
+                        Some(crate::ui::components::dialogs::DialogType::SidebarContextMenu {
+                            target: crate::ui::components::dialogs::SidebarMenuTarget::HomeDrive {
+                                label,
+                                path,
+                                drive_type: dt,
+                                is_pinned,
+                            },
+                            position: point(px(click_x), ev.position.y),
+                            reorder_mode: false,
+                            hidden_sections: Vec::new(),
+                            bottom_y,
+                        });
+                    cx.notify();
+                });
             })
             .child(render_home_icon_32(icon_path, icon_glyph, 0x60CDFF))
             .child(
@@ -1301,7 +1378,7 @@ impl MainView {
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         let p = FilesPath::new(&p_open);
                         v_open.update(cx, |this, cx| {
-                            this.navigate(p, cx);
+                            this.open_home_recent_entry(p, cx);
                         });
                     })
                     .child(

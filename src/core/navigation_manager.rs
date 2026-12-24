@@ -313,6 +313,16 @@ impl TabManagerState {
         self.record_mru(self.active_tab_index);
     }
 
+    /// Add a new tab that displays the WizTree-style Disk Usage Treemap for `path`.
+    pub fn add_disk_usage_tab(&mut self, path: std::path::PathBuf) {
+        use crate::ui::views::types::ViewTarget;
+        let mut tab = TabState::new(FilesPath::new(&path), ViewMode::Details);
+        tab.target = ViewTarget::DiskUsage(path);
+        self.tabs.push(tab);
+        self.active_tab_index = self.tabs.len() - 1;
+        self.record_mru(self.active_tab_index);
+    }
+
     pub fn close_tab(&mut self, index: usize) {
         if self.tabs.len() <= 1 || index >= self.tabs.len() {
             return;

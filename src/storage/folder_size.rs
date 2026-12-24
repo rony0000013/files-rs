@@ -115,6 +115,22 @@ pub fn cached_size(dir: &Path) -> Option<u64> {
     None
 }
 
+/// Insert or update a computed folder size in the in-memory hashed cache.
+pub fn store_cached_size(dir: &Path, size: u64) {
+    let key = normalize_key(dir);
+    let sig = fast_dir_signature(dir).unwrap_or(0);
+    let mut guard = size_cache().write();
+    guard.insert(
+        key,
+        CacheEntry {
+            sig,
+            size,
+            dirty: false,
+        },
+    );
+    CACHED_FOLDER_COUNT.store(guard.len(), Ordering::Relaxed);
+}
+
 /// Returns the number of folders currently stored in the hashed size cache.
 #[inline]
 pub fn cached_folder_count() -> usize {

@@ -1596,6 +1596,7 @@ impl MainView {
         let is_recycle_bin = matches!(state.target, ViewTarget::RecycleBin);
         let is_home = matches!(state.target, ViewTarget::Home);
         let is_settings = matches!(state.target, ViewTarget::Settings);
+        let is_disk_usage = matches!(state.target, ViewTarget::DiskUsage(_));
 
         let has_filter_header = state.show_filter_bar
             || !state.filter_text.is_empty()
@@ -1635,13 +1636,16 @@ impl MainView {
 
         outer = outer.child(Self::filter_header(state, pane_focus, view.clone()));
 
-        if visible.is_empty() && !state.loading && !is_home && !is_settings && !is_recycle_bin {
+        if visible.is_empty() && !state.loading && !is_home && !is_settings && !is_recycle_bin && !is_disk_usage {
             return outer
                 .child(Self::empty_state(state))
                 .into_any_element();
         }
 
-        let content: gpui::AnyElement = if is_settings {
+        let content: gpui::AnyElement = if is_disk_usage {
+            // Disk Usage tab view is injected directly from `AppWindow::render` via `disk_usage` state
+            div().w_full().h_full().into_any_element()
+        } else if is_settings {
             if let Some(data) = settings_data {
                 Self::render_settings_view(state, data, view.clone()).into_any_element()
             } else {

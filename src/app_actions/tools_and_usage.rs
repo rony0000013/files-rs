@@ -509,44 +509,61 @@ impl AppWindow {
             .detach();
     }
 
-    /// Open or drill into the WizTree-style 2D Squarified Treemap dialog for `path`.
-    pub fn open_disk_usage_analyzer(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let (history, next_req_id) = match &self.state.active_dialog {
-            Some(DialogType::DiskUsage { state }) => {
-                let mut h = state.history.clone();
-                if state.root_path != path {
-                    h.push(state.root_path.clone());
-                }
-                (h, state.request_id.wrapping_add(1))
-            }
-            _ => (Vec::new(), 1u64),
-        };
+    /// Start a background rich WizTree-style scan into `self.state.disk_usage`.
+    pub(crate) fn start_disk_usage_scan(
+        &mut self,
+        path: PathBuf,
+        history: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let next_req_id = self
+            .state
+            .disk_usage
+            .as_ref()
+            .map(|d| d.request_id.wrapping_add(1))
+            .unwrap_or(1);
+        let prev_view_mode = self
+            .state
+            .disk_usage
+            .as_ref()
+            .map(|d| d.view_mode)
+            .unwrap_or_default();
+        let prev_list_tab = self
+            .state
+            .disk_usage
+            .as_ref()
+            .map(|d| d.list_tab)
+            .unwrap_or_default();
 
         let mut new_state = DiskUsageDialogState::new(path.clone(), next_req_id);
         new_state.history = history;
+        new_state.view_mode = prev_view_mode;
+        new_state.list_tab = prev_list_tab;
         new_state.win_w = f32::from(self.state.last_window_size.width).max(960.0);
         new_state.win_h = f32::from(self.state.last_window_size.height).max(640.0);
-        self.state.active_dialog = Some(DialogType::DiskUsage {
-            state: Box::new(new_state),
+        self.state.disk_usage = Some(new_state);
+        self.state.navigation.update(cx, |nav, _| {
+            let tab = nav.tabs.active_tab_mut();
+            if matches!(tab.target, crate::ui::views::types::ViewTarget::DiskUsage(_)) {
+                tab.target = crate::ui::views::types::ViewTarget::DiskUsage(path.clone());
+                tab.path = crate::core::path_util::FilesPath::new(&path);
+            }
         });
         cx.notify();
 
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
         let bg = cx.background_executor().spawn(async move {
-            crate::core::disk_usage::collect_directory_usage(&path)
+            crate::core::disk_usage::collect_directory_usage_rich(&path)
         });
         cx.foreground_executor()
             .spawn(async move {
-                let nodes = bg.await;
-                let total_bytes: u64 = nodes.iter().map(|n| n.size).sum();
+                let res = bg.await;
                 let _ = weak.update(&mut async_cx, |this, cx| {
-                    if let Some(DialogType::DiskUsage { ref mut state }) = this.state.active_dialog
+                    if let Some(ref mut state) = this.state.disk_usage
                         && state.request_id == next_req_id
                     {
-                        state.nodes = nodes;
-                        state.total_bytes = total_bytes;
-                        state.loading = false;
+                        state.apply_scan_result(res);
                         cx.notify();
                     }
                 });
@@ -554,62 +571,89 @@ impl AppWindow {
             .detach();
     }
 
+    /// Open the WizTree-style Disk Usage Analyzer in a **new tab**, or drill down if already on a Disk Usage tab.
+    pub fn open_disk_usage_analyzer(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if matches!(
+            self.state.main_view.target,
+            crate::ui::views::types::ViewTarget::DiskUsage(_)
+        ) {
+            let history = match &self.state.disk_usage {
+                Some(state) => {
+                    let mut h = state.history.clone();
+                    if state.root_path != path {
+                        h.push(state.root_path.clone());
+                    }
+                    h
+                }
+                None => Vec::new(),
+            };
+            self.state.main_view.target =
+                crate::ui::views::types::ViewTarget::DiskUsage(path.clone());
+            self.state.nav_bar.update_path(crate::core::path_util::FilesPath::new(&path));
+            self.start_disk_usage_scan(path, history, cx);
+        } else {
+            self.open_disk_usage_tab(path, cx);
+        }
+    }
+
     pub fn disk_usage_drill_up(&mut self, cx: &mut Context<Self>) {
-        let parent = match &self.state.active_dialog {
-            Some(DialogType::DiskUsage { state }) => state.root_path.parent().map(|p| p.to_path_buf()),
-            _ => None,
-        };
+        let parent = self
+            .state
+            .disk_usage
+            .as_ref()
+            .and_then(|s| s.root_path.parent().map(|p| p.to_path_buf()));
         if let Some(p) = parent {
             self.open_disk_usage_analyzer(p, cx);
         }
     }
 
     pub fn disk_usage_navigate_back(&mut self, cx: &mut Context<Self>) {
-        let prev = match &mut self.state.active_dialog {
-            Some(DialogType::DiskUsage { state }) => state.history.pop(),
-            _ => None,
-        };
-        if let Some(p) = prev {
-            // Re-run scan for popped path without pushing back onto history.
-            let next_req_id = match &mut self.state.active_dialog {
-                Some(DialogType::DiskUsage { state }) => {
-                    state.root_path = p.clone();
-                    state.loading = true;
-                    state.hovered_index = None;
-                    state.selected_index = None;
-                    state.request_id = state.request_id.wrapping_add(1);
-                    state.request_id
-                }
-                _ => return,
-            };
-            cx.notify();
-            let weak = cx.weak_entity();
-            let mut async_cx = cx.to_async();
-            let bg = cx.background_executor().spawn(async move {
-                crate::core::disk_usage::collect_directory_usage(&p)
-            });
-            cx.foreground_executor()
-                .spawn(async move {
-                    let nodes = bg.await;
-                    let total_bytes: u64 = nodes.iter().map(|n| n.size).sum();
-                    let _ = weak.update(&mut async_cx, |this, cx| {
-                        if let Some(DialogType::DiskUsage { ref mut state }) = this.state.active_dialog
-                            && state.request_id == next_req_id
-                        {
-                            state.nodes = nodes;
-                            state.total_bytes = total_bytes;
-                            state.loading = false;
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
+        let popped = self
+            .state
+            .disk_usage
+            .as_mut()
+            .map(|s| (s.history.pop(), s.history.clone()));
+        if let Some((Some(prev), remaining_history)) = popped {
+            self.state.main_view.target =
+                crate::ui::views::types::ViewTarget::DiskUsage(prev.clone());
+            self.state.nav_bar.update_path(crate::core::path_util::FilesPath::new(&prev));
+            self.start_disk_usage_scan(prev, remaining_history, cx);
+        }
+    }
+
+    pub fn disk_usage_hover_item(
+        &mut self,
+        idx: Option<usize>,
+        node: Option<crate::core::disk_usage::TreemapNode>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut state) = self.state.disk_usage {
+            let changed = state.hovered_index != idx
+                || state.hovered_node.as_ref().map(|n| &n.path) != node.as_ref().map(|n| &n.path);
+            if changed {
+                state.hovered_index = idx;
+                state.hovered_node = node;
+                cx.notify();
+            }
         }
     }
 
     pub fn disk_usage_select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if let Some(DialogType::DiskUsage { ref mut state }) = self.state.active_dialog {
+        if let Some(ref mut state) = self.state.disk_usage {
             state.selected_index = Some(idx);
+            state.selected_node = state.nodes.get(idx).cloned();
+            cx.notify();
+        }
+    }
+
+    pub fn disk_usage_select_node(
+        &mut self,
+        node: crate::core::disk_usage::TreemapNode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut state) = self.state.disk_usage {
+            state.selected_index = None;
+            state.selected_node = Some(node);
             cx.notify();
         }
     }
@@ -619,16 +663,38 @@ impl AppWindow {
         mode: crate::ui::components::dialogs::disk_usage_dialog::DiskUsageViewMode,
         cx: &mut Context<Self>,
     ) {
-        if let Some(DialogType::DiskUsage { ref mut state }) = self.state.active_dialog {
+        if let Some(ref mut state) = self.state.disk_usage {
             state.view_mode = mode;
             cx.notify();
         }
     }
 
+    pub fn disk_usage_set_list_tab(
+        &mut self,
+        tab: crate::ui::components::dialogs::disk_usage_dialog::DiskUsageListTab,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut state) = self.state.disk_usage {
+            state.list_tab = tab;
+            cx.notify();
+        }
+    }
+
+    pub fn disk_usage_set_filter_category(
+        &mut self,
+        cat: Option<crate::core::disk_usage::FileTypeCategory>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut state) = self.state.disk_usage {
+            state.filter_category = cat;
+            cx.notify();
+        }
+    }
+
     pub fn disk_usage_trash_item(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let root_to_refresh = match &self.state.active_dialog {
-            Some(DialogType::DiskUsage { state }) => state.root_path.clone(),
-            _ => return,
+        let Some(root_to_refresh) = self.state.disk_usage.as_ref().map(|s| s.root_path.clone())
+        else {
+            return;
         };
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
@@ -636,16 +702,22 @@ impl AppWindow {
         cx.foreground_executor()
             .spawn(async move {
                 let res = bg.await;
-                let _ = weak.update(&mut async_cx, |this, cx| {
-                    match res {
-                        Ok(()) => {
-                            this.push_toast("Moved item to Recycle Bin / Trash.", ToastSeverity::Info, cx);
-                            this.open_disk_usage_analyzer(root_to_refresh, cx);
-                            this.refresh(cx);
-                        }
-                        Err(e) => {
-                            this.push_toast(format!("Failed to trash item: {e}"), ToastSeverity::Error, cx);
-                        }
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(()) => {
+                        this.push_toast(
+                            "Moved item to Recycle Bin / Trash.",
+                            ToastSeverity::Info,
+                            cx,
+                        );
+                        this.open_disk_usage_analyzer(root_to_refresh, cx);
+                        this.refresh(cx);
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format!("Failed to trash item: {e}"),
+                            ToastSeverity::Error,
+                            cx,
+                        );
                     }
                 });
             })
