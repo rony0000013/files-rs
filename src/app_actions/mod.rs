@@ -549,17 +549,30 @@ impl AppWindow {
     // === Clipboard operations ===
 
     pub fn cut_selected(&mut self, cx: &mut Context<Self>) {
-        let active_view = self.state.active_view();
-        let indices: Vec<usize> = active_view
-            .selected_indices
-            .iter()
-            .copied()
-            .collect();
-        let paths: Vec<FilesPath> = indices
-            .iter()
-            .filter_map(|&idx| active_view.items.get(idx))
-            .map(|item| item.path.clone())
-            .collect();
+        let ctx_paths: Option<Vec<FilesPath>> = match self.state.active_dialog.as_ref() {
+            Some(crate::ui::components::dialogs::DialogType::ContextMenu {
+                selected_paths,
+                ..
+            }) if matches!(
+                self.state.main_view.target,
+                crate::ui::views::types::ViewTarget::DiskUsage(_)
+            ) && !selected_paths.is_empty() =>
+            {
+                Some(selected_paths.iter().map(FilesPath::new).collect())
+            }
+            _ => None,
+        };
+        let paths: Vec<FilesPath> = if let Some(p) = ctx_paths {
+            p
+        } else {
+            let active_view = self.state.active_view();
+            let indices: Vec<usize> = active_view.selected_indices.iter().copied().collect();
+            indices
+                .iter()
+                .filter_map(|&idx| active_view.items.get(idx))
+                .map(|item| item.path.clone())
+                .collect()
+        };
         let items: Vec<ClipboardItem> = paths
             .iter()
             .map(|p| ClipboardItem::new(p.as_path().to_path_buf()))
@@ -592,17 +605,30 @@ impl AppWindow {
     pub fn copy_selected(&mut self, cx: &mut Context<Self>) {
         self.state.main_view.cut_paths.clear();
         self.state.secondary_view.cut_paths.clear();
-        let active_view = self.state.active_view();
-        let indices: Vec<usize> = active_view
-            .selected_indices
-            .iter()
-            .copied()
-            .collect();
-        let paths: Vec<FilesPath> = indices
-            .iter()
-            .filter_map(|&idx| active_view.items.get(idx))
-            .map(|item| item.path.clone())
-            .collect();
+        let ctx_paths: Option<Vec<FilesPath>> = match self.state.active_dialog.as_ref() {
+            Some(crate::ui::components::dialogs::DialogType::ContextMenu {
+                selected_paths,
+                ..
+            }) if matches!(
+                self.state.main_view.target,
+                crate::ui::views::types::ViewTarget::DiskUsage(_)
+            ) && !selected_paths.is_empty() =>
+            {
+                Some(selected_paths.iter().map(FilesPath::new).collect())
+            }
+            _ => None,
+        };
+        let paths: Vec<FilesPath> = if let Some(p) = ctx_paths {
+            p
+        } else {
+            let active_view = self.state.active_view();
+            let indices: Vec<usize> = active_view.selected_indices.iter().copied().collect();
+            indices
+                .iter()
+                .filter_map(|&idx| active_view.items.get(idx))
+                .map(|item| item.path.clone())
+                .collect()
+        };
         let items: Vec<ClipboardItem> = paths
             .iter()
             .map(|p| ClipboardItem::new(p.as_path().to_path_buf()))
@@ -631,14 +657,36 @@ impl AppWindow {
     /// Copy all selected items' full paths as text (Files parity:
     /// "Copy item path", Ctrl+Shift+C). Falls back to the current folder.
     pub fn copy_item_path(&mut self, cx: &mut Context<Self>) {
+        let ctx_paths: Option<Vec<String>> = match self.state.active_dialog.as_ref() {
+            Some(crate::ui::components::dialogs::DialogType::ContextMenu {
+                selected_paths,
+                ..
+            }) if matches!(
+                self.state.main_view.target,
+                crate::ui::views::types::ViewTarget::DiskUsage(_)
+            ) && !selected_paths.is_empty() =>
+            {
+                Some(
+                    selected_paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect(),
+                )
+            }
+            _ => None,
+        };
         let active_view = self.state.active_view();
-        let mut indices: Vec<usize> = active_view.selected_indices.iter().copied().collect();
-        indices.sort_unstable();
-        let selected_paths: Vec<String> = indices
-            .into_iter()
-            .filter_map(|idx| active_view.items.get(idx))
-            .map(|item| item.path.as_path().to_string_lossy().to_string())
-            .collect();
+        let selected_paths: Vec<String> = if let Some(p) = ctx_paths {
+            p
+        } else {
+            let mut indices: Vec<usize> = active_view.selected_indices.iter().copied().collect();
+            indices.sort_unstable();
+            indices
+                .into_iter()
+                .filter_map(|idx| active_view.items.get(idx))
+                .map(|item| item.path.as_path().to_string_lossy().to_string())
+                .collect()
+        };
         let count = selected_paths.len();
         let path_str = if selected_paths.is_empty() {
             active_view

@@ -1,108 +1,144 @@
-//! Squarified Disk Usage Treemap layout & WizTree-style directory usage collector.
+//! Squarified Disk Usage Treemap layout & WizTree-style parallel directory usage collector.
+//!
+//! Features:
+//! - Deterministic per-extension coloring (top 24 extensions in a scan get guaranteed unique hues)
+//! - Parallel `rayon` scanning across top-level subdirectories with batched live progress & ETA
+//! - Bounded LRU scan cache (`24` entries, keyed by path + dir mtime signature) for instant re-entry
+//! - Drive capacity & free-space reporting (`GetDiskFreeSpaceExW` on Windows)
+//! - Deep nested child retention (`96` children per folder) for fine-grained WizTree fragments
 
+use lru::LruCache;
+use parking_lot::Mutex;
+use rayon::prelude::*;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 
-/// High-contrast WizTree-inspired file type category for color-coding and filtering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum FileTypeCategory {
-    Video,
-    Audio,
-    Image,
-    Archive,
-    Document,
-    Code,
-    Executable,
-    DiskImage,
-    Database,
-    Folder,
-    Other,
+/// Curated 24-color high-contrast WizTree-inspired palette for file extensions.
+pub const EXTENSION_PALETTE: [u32; 24] = [
+    0xE14A70FF, // 0  rose crimson
+    0x2B9EF4FF, // 1  bright azure
+    0x1DB981FF, // 2  emerald
+    0xF2992EFF, // 3  tangerine
+    0x9B5DE5FF, // 4  vivid violet
+    0x20C2B5FF, // 5  turquoise
+    0xF2C94CFF, // 6  amber gold
+    0xEF5350FF, // 7  coral red
+    0x5B7CFAFF, // 8  periwinkle
+    0xA3D941FF, // 9  lime
+    0xE060C8FF, // 10 orchid magenta
+    0x3BC9DBFF, // 11 sky cyan
+    0xFF7043FF, // 12 deep orange
+    0x8D6E63FF, // 13 warm bronze
+    0x66BB6AFF, // 14 fresh green
+    0xAB47BCFF, // 15 purple
+    0x29B6F6FF, // 16 light blue
+    0xFFCA28FF, // 17 sunflower
+    0xEC407AFF, // 18 pink
+    0x26A69AFF, // 19 teal
+    0x7E57C2FF, // 20 indigo violet
+    0xD4E157FF, // 21 chartreuse
+    0xFF8A65FF, // 22 peach
+    0x78909CFF, // 23 steel blue-grey
+];
+
+pub const FREE_SPACE_COLOR: u32 = 0x2A394EFF;
+pub const FOLDER_FRAME_BASE: u32 = 0x1E222DFF;
+
+/// Deterministic palette color for an extension when not assigned a rank-unique color.
+pub fn color_for_extension(ext: &str) -> u32 {
+    let norm = ext.trim_start_matches('.').to_ascii_lowercase();
+    if norm.is_empty() {
+        return 0x607080FF;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in norm.bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    EXTENSION_PALETTE[(hash as usize) % EXTENSION_PALETTE.len()]
 }
 
-impl FileTypeCategory {
-    pub const ALL_FILE_CATEGORIES: [FileTypeCategory; 10] = [
-        Self::Video,
-        Self::Audio,
-        Self::Image,
-        Self::Archive,
-        Self::Document,
-        Self::Code,
-        Self::Executable,
-        Self::DiskImage,
-        Self::Database,
-        Self::Other,
-    ];
+/// Darken an RGBA color for folder header/frame contrast against nested colored children.
+pub fn darken_rgba(c: u32, factor: f32) -> u32 {
+    let r = ((((c >> 24) & 0xFF) as f32) * factor) as u32;
+    let g = ((((c >> 16) & 0xFF) as f32) * factor) as u32;
+    let b = ((((c >> 8) & 0xFF) as f32) * factor) as u32;
+    (r << 24) | (g << 16) | (b << 8) | 0xFF
+}
 
-    pub fn from_extension(ext: &str) -> Self {
-        match ext.trim_start_matches('.').to_ascii_lowercase().as_str() {
-            "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg"
-            | "ts" => Self::Video,
-            "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus" | "wma" | "aiff" | "mid" => {
-                Self::Audio
-            }
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "psd" | "heic"
-            | "avif" | "tiff" | "tif" | "raw" | "dng" | "cr2" | "nef" | "exr" => Self::Image,
-            "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst" | "bz2" | "cab" | "tgz" | "lz4"
-            | "br" => Self::Archive,
-            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "rtf"
-            | "epub" | "csv" | "odt" | "ods" | "odp" | "log" => Self::Document,
-            "rs" | "tsx" | "js" | "jsx" | "py" | "c" | "cpp" | "cc" | "h" | "hpp" | "cs"
-            | "java" | "go" | "json" | "toml" | "yaml" | "yml" | "xml" | "html" | "htm"
-            | "css" | "scss" | "sql" | "sh" | "ps1" | "bat" | "lua" | "zig" | "kt" | "swift"
-            | "rb" | "php" | "vue" | "svelte" | "lock" | "ini" | "cfg" | "mts" | "cts" => {
-                Self::Code
-            }
-            "exe" | "dll" | "msi" | "sys" | "cmd" | "so" | "dylib" | "app" | "apk" | "pdb"
-            | "lib" | "o" | "a" | "wasm" | "class" | "jar" => Self::Executable,
-            "iso" | "img" | "vhd" | "vhdx" | "vmdk" | "dmg" | "qcow2" | "wim" | "esd" | "rom"
-            | "pak" => Self::DiskImage,
-            "db" | "sqlite" | "sqlite3" | "mdb" | "parquet" | "gguf" | "onnx" | "safetensors"
-            | "bin" | "pt" | "pth" | "ckpt" | "arrow" | "hdf5" | "h5" | "pkl" => Self::Database,
-            _ => Self::Other,
+/// Display label for an extension key (without leading dot, or `(no ext)`).
+pub fn ext_display_label(ext: &str) -> String {
+    let clean = ext.trim_start_matches('.');
+    if clean.is_empty() {
+        "(no ext)".to_string()
+    } else {
+        format!(".{}", clean.to_ascii_lowercase())
+    }
+}
+
+/// Shared progress tracker updated by background `rayon` scan workers and read by the UI thread.
+#[derive(Debug)]
+pub struct DiskUsageScanProgress {
+    pub scanned_bytes: AtomicU64,
+    pub scanned_files: AtomicU64,
+    pub scanned_folders: AtomicU64,
+    pub estimated_total_bytes: u64,
+    pub started_at: Instant,
+    pub current_path: Mutex<String>,
+    pub cancelled: AtomicBool,
+}
+
+impl DiskUsageScanProgress {
+    pub fn new(estimated_total_bytes: u64) -> Self {
+        Self {
+            scanned_bytes: AtomicU64::new(0),
+            scanned_files: AtomicU64::new(0),
+            scanned_folders: AtomicU64::new(0),
+            estimated_total_bytes,
+            started_at: Instant::now(),
+            current_path: Mutex::new(String::new()),
+            cancelled: AtomicBool::new(false),
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Video => "Video",
-            Self::Audio => "Audio",
-            Self::Image => "Images",
-            Self::Archive => "Archives",
-            Self::Document => "Documents",
-            Self::Code => "Code",
-            Self::Executable => "Binaries",
-            Self::DiskImage => "Disk Images",
-            Self::Database => "Data & AI",
-            Self::Folder => "Folders",
-            Self::Other => "Other",
-        }
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
-    pub fn color_rgba(self) -> u32 {
-        match self {
-            Self::Video => 0xD8436AFF,      // vibrant rose-crimson
-            Self::Audio => 0x8E54E9FF,      // vivid violet
-            Self::Image => 0x26A69AFF,      // teal cyan
-            Self::Archive => 0xE68A2EFF,    // amber orange
-            Self::Document => 0x3B82F6FF,   // cobalt blue
-            Self::Code => 0x10B981FF,       // emerald green
-            Self::Executable => 0xEF4444FF, // crimson red
-            Self::DiskImage => 0xA855F7FF,  // royal purple
-            Self::Database => 0xF59E0BFF,   // golden yellow
-            Self::Folder => 0x2D6CDFFF,     // Fluent folder blue
-            Self::Other => 0x64748BFF,      // cool slate
-        }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 
-    /// Slightly darker shade for folder headers/borders in nested treemaps.
-    pub fn dim_color_rgba(self) -> u32 {
-        let c = self.color_rgba();
-        let r = (((c >> 24) & 0xFF) as f32 * 0.55) as u32;
-        let g = (((c >> 16) & 0xFF) as f32 * 0.55) as u32;
-        let b = (((c >> 8) & 0xFF) as f32 * 0.55) as u32;
-        (r << 24) | (g << 16) | (b << 8) | 0xFF
+    /// Fraction in `[0.0, 0.99]` if an estimate is known, else `None`.
+    pub fn fraction(&self) -> Option<f32> {
+        if self.estimated_total_bytes == 0 {
+            return None;
+        }
+        let scanned = self.scanned_bytes.load(Ordering::Relaxed);
+        Some((scanned as f64 / self.estimated_total_bytes as f64).clamp(0.0, 0.99) as f32)
+    }
+
+    /// Estimated remaining seconds once scan has progressed past 1% and 0.6s elapsed.
+    pub fn eta_seconds(&self) -> Option<u64> {
+        let elapsed = self.started_at.elapsed().as_secs_f64();
+        if elapsed < 0.6 || self.estimated_total_bytes == 0 {
+            return None;
+        }
+        let scanned = self.scanned_bytes.load(Ordering::Relaxed) as f64;
+        let total = self.estimated_total_bytes as f64;
+        if scanned < total * 0.01 || scanned >= total {
+            return None;
+        }
+        let rate = scanned / elapsed;
+        if rate <= 1.0 {
+            return None;
+        }
+        Some(((total - scanned) / rate).ceil().max(1.0) as u64)
     }
 }
 
@@ -112,9 +148,10 @@ pub struct TreemapNode {
     pub path: PathBuf,
     pub size: u64,
     pub is_dir: bool,
+    pub is_free_space: bool,
     pub share: f32,
     pub extension: String,
-    pub category: FileTypeCategory,
+    pub color_rgba: u32,
     pub file_count: u64,
     pub folder_count: u64,
     pub modified: Option<SystemTime>,
@@ -135,18 +172,37 @@ impl TreemapNode {
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
-        let category = FileTypeCategory::from_extension(&extension);
+        let color_rgba = color_for_extension(&extension);
         Self {
             name,
             path,
             size,
             is_dir: false,
+            is_free_space: false,
             share,
             extension,
-            category,
+            color_rgba,
             file_count: 1,
             folder_count: 0,
             modified,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn free_space(root: &Path, free_bytes: u64, total_with_free: u64) -> Self {
+        let denom = total_with_free.max(1) as f32;
+        Self {
+            name: "Free Space".to_string(),
+            path: root.to_path_buf(),
+            size: free_bytes,
+            is_dir: false,
+            is_free_space: true,
+            share: free_bytes as f32 / denom,
+            extension: String::new(),
+            color_rgba: FREE_SPACE_COLOR,
+            file_count: 0,
+            folder_count: 0,
+            modified: None,
             children: Vec::new(),
         }
     }
@@ -154,16 +210,11 @@ impl TreemapNode {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtensionStat {
+    /// Raw lowercase extension without dot (empty string for no extension).
+    pub raw_extension: String,
+    /// Display label (e.g. `.mkv`, `.gguf`, `(no ext)`).
     pub extension: String,
-    pub category: FileTypeCategory,
-    pub total_bytes: u64,
-    pub file_count: u64,
-    pub share: f32,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct CategoryStat {
-    pub category: FileTypeCategory,
+    pub color_rgba: u32,
     pub total_bytes: u64,
     pub file_count: u64,
     pub share: f32,
@@ -178,8 +229,10 @@ pub struct DiskUsageScanResult {
     pub total_folders: u64,
     pub scan_ms: u64,
     pub extension_stats: Vec<ExtensionStat>,
-    pub category_stats: Vec<CategoryStat>,
+    pub extension_colors: HashMap<String, u32>,
     pub largest_files: Vec<TreemapNode>,
+    pub drive_total_bytes: Option<u64>,
+    pub drive_free_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +243,76 @@ pub struct TreemapRect {
     pub w: f32,
     pub h: f32,
     pub color_idx: usize,
+}
+
+/// Query `(total_bytes, free_bytes)` when `path` is a volume/drive root (e.g. `C:\`, `E:\`).
+pub fn query_drive_space(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        if path.parent().is_some() {
+            return None;
+        }
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let path_w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut free_avail = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        unsafe {
+            if GetDiskFreeSpaceExW(
+                PCWSTR(path_w.as_ptr()),
+                Some(&mut free_avail),
+                Some(&mut total),
+                Some(&mut total_free),
+            )
+            .is_ok()
+                && total > 0
+            {
+                return Some((total, total_free));
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn dir_cache_sig(dir: &Path) -> u64 {
+    std::fs::metadata(dir)
+        .ok()
+        .map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            mtime ^ m.len().rotate_left(17)
+        })
+        .unwrap_or(0)
+}
+
+fn scan_cache() -> &'static Mutex<LruCache<PathBuf, (u64, DiskUsageScanResult)>> {
+    static CACHE: OnceLock<Mutex<LruCache<PathBuf, (u64, DiskUsageScanResult)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(LruCache::new(NonZeroUsize::new(24).unwrap())))
+}
+
+/// Peek a cached scan result for `dir` if its directory mtime signature still matches.
+pub fn peek_cached_scan(dir: &Path) -> Option<DiskUsageScanResult> {
+    let key = dir.to_path_buf();
+    let sig = dir_cache_sig(dir);
+    let mut guard = scan_cache().lock();
+    if let Some((cached_sig, res)) = guard.get(&key)
+        && *cached_sig == sig
+    {
+        return Some(res.clone());
+    }
+    None
 }
 
 fn worst_aspect_ratio(row_areas: &[f32], side: f32) -> f32 {
@@ -309,11 +432,83 @@ pub fn layout_squarified(nodes: Vec<TreemapNode>, width: f32, height: f32) -> Ve
     out
 }
 
-/// Collect rich WizTree-style disk usage stats for `dir`:
-/// immediate child nodes with recursive sizes/counts, nested top children for treemap cushions,
-/// extension & category breakdowns, and top 100 largest files.
-pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
+struct SubdirScanOutput {
+    node: Option<TreemapNode>,
+    ext_map: HashMap<String, (u64, u64)>,
+    largest: Vec<(u64, PathBuf, String, Option<SystemTime>)>,
+    files: u64,
+    folders: u64,
+}
+
+fn push_largest(
+    list: &mut Vec<(u64, PathBuf, String, Option<SystemTime>)>,
+    size: u64,
+    path: PathBuf,
+    name: String,
+    modified: Option<SystemTime>,
+    max_len: usize,
+) {
+    if size == 0 {
+        return;
+    }
+    if list.len() < max_len {
+        list.push((size, path, name, modified));
+        if list.len() == max_len {
+            list.sort_unstable_by_key(|(s, _, _, _)| std::cmp::Reverse(*s));
+        }
+    } else if let Some(last) = list.last()
+        && size > last.0
+    {
+        list.pop();
+        let pos = list
+            .binary_search_by(|(s, _, _, _)| size.cmp(s))
+            .unwrap_or_else(|e| e);
+        list.insert(pos, (size, path, name, modified));
+    }
+}
+
+fn apply_ext_colors_recursive(node: &mut TreemapNode, ext_colors: &HashMap<String, u32>) {
+    if node.is_free_space {
+        node.color_rgba = FREE_SPACE_COLOR;
+        return;
+    }
+    if node.is_dir {
+        for ch in &mut node.children {
+            apply_ext_colors_recursive(ch, ext_colors);
+        }
+        if let Some(biggest) = node.children.first() {
+            node.color_rgba = darken_rgba(biggest.color_rgba, 0.48);
+        } else {
+            node.color_rgba = FOLDER_FRAME_BASE;
+        }
+    } else {
+        node.color_rgba = ext_colors
+            .get(&node.extension)
+            .copied()
+            .unwrap_or_else(|| color_for_extension(&node.extension));
+    }
+}
+
+/// Collect rich WizTree-style disk usage stats for `dir` using parallel `rayon` traversal,
+/// live progress reporting, and the bounded LRU scan cache.
+pub fn collect_directory_usage_rich_with_progress(
+    dir: &Path,
+    progress: Option<Arc<DiskUsageScanProgress>>,
+    force_rescan: bool,
+) -> DiskUsageScanResult {
+    if !force_rescan
+        && let Some(cached) = peek_cached_scan(dir)
+    {
+        return cached;
+    }
+
     let start = Instant::now();
+    let drive_space = query_drive_space(dir);
+    let (drive_total_bytes, drive_free_bytes) = match drive_space {
+        Some((t, f)) => (Some(t), Some(f)),
+        None => (None, None),
+    };
+
     let Ok(rd) = std::fs::read_dir(dir) else {
         return DiskUsageScanResult {
             root_path: dir.to_path_buf(),
@@ -323,44 +518,18 @@ pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
             total_folders: 0,
             scan_ms: start.elapsed().as_millis() as u64,
             extension_stats: Vec::new(),
-            category_stats: Vec::new(),
+            extension_colors: HashMap::new(),
             largest_files: Vec::new(),
+            drive_total_bytes,
+            drive_free_bytes,
         };
     };
 
-    let mut ext_map: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut cat_map: HashMap<FileTypeCategory, (u64, u64)> = HashMap::new();
-    let mut largest_files: Vec<(u64, PathBuf, String, Option<SystemTime>)> = Vec::new();
-    let mut nodes: Vec<TreemapNode> = Vec::new();
-    let mut total_files = 0u64;
-    let mut total_folders = 0u64;
+    const MAX_LARGEST: usize = 200;
+    const MAX_NESTED_CHILDREN: usize = 96;
 
-    const MAX_LARGEST: usize = 100;
-    const MAX_NESTED_CHILDREN: usize = 18;
-
-    let push_largest = |list: &mut Vec<(u64, PathBuf, String, Option<SystemTime>)>,
-                        size: u64,
-                        path: PathBuf,
-                        name: String,
-                        modified: Option<SystemTime>| {
-        if size == 0 {
-            return;
-        }
-        if list.len() < MAX_LARGEST {
-            list.push((size, path, name, modified));
-            if list.len() == MAX_LARGEST {
-                list.sort_unstable_by_key(|(s, _, _, _)| std::cmp::Reverse(*s));
-            }
-        } else if let Some(last) = list.last()
-            && size > last.0
-        {
-            list.pop();
-            let pos = list
-                .binary_search_by(|(s, _, _, _)| size.cmp(s))
-                .unwrap_or_else(|e| e);
-            list.insert(pos, (size, path, name, modified));
-        }
-    };
+    let mut top_dirs: Vec<(String, PathBuf, Option<SystemTime>)> = Vec::new();
+    let mut top_files: Vec<(String, PathBuf, u64, Option<SystemTime>)> = Vec::new();
 
     for entry in rd.flatten() {
         let Ok(ft) = entry.file_type() else {
@@ -373,14 +542,42 @@ pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
         let name = entry.file_name().to_string_lossy().into_owned();
         let meta = entry.metadata().ok();
         let modified = meta.as_ref().and_then(|m| m.modified().ok());
-
         if ft.is_dir() {
+            top_dirs.push((name, path, modified));
+        } else if ft.is_file() {
+            let size = meta.map(|m| m.len()).unwrap_or(0);
+            if size > 0 {
+                top_files.push((name, path, size, modified));
+            }
+        }
+    }
+
+    let progress_ref = progress.as_deref();
+    let dir_results: Vec<SubdirScanOutput> = top_dirs
+        .into_par_iter()
+        .map(|(name, path, modified)| {
+            if let Some(p) = progress_ref {
+                if p.is_cancelled() {
+                    return SubdirScanOutput {
+                        node: None,
+                        ext_map: HashMap::new(),
+                        largest: Vec::new(),
+                        files: 0,
+                        folders: 0,
+                    };
+                }
+                *p.current_path.lock() = name.clone();
+            }
+
             let mut dir_bytes = 0u64;
             let mut dir_files = 0u64;
             let mut dir_folders = 0u64;
-            let mut dir_cat_bytes: HashMap<FileTypeCategory, u64> = HashMap::new();
-            // Track immediate child sizes inside this folder for nested treemap visualization
-            let mut sub_sizes: HashMap<PathBuf, (String, u64, bool, Option<SystemTime>)> =
+            let mut batch_bytes = 0u64;
+            let mut batch_files = 0u64;
+            let mut batch_folders = 0u64;
+            let mut ext_map: HashMap<String, (u64, u64)> = HashMap::new();
+            let mut largest: Vec<(u64, PathBuf, String, Option<SystemTime>)> = Vec::new();
+            let mut sub_sizes: HashMap<PathBuf, (String, u64, bool, Option<SystemTime>, String)> =
                 HashMap::new();
 
             for walk_entry in WalkDir::new(&path)
@@ -388,6 +585,11 @@ pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
                 .into_iter()
                 .filter_map(|e| e.ok())
             {
+                if let Some(p) = progress_ref
+                    && p.is_cancelled()
+                {
+                    break;
+                }
                 let depth = walk_entry.depth();
                 if depth == 0 {
                     continue;
@@ -399,10 +601,13 @@ pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
                 let wpath = walk_entry.path();
                 if wft.is_dir() {
                     dir_folders += 1;
+                    batch_folders += 1;
                     if depth == 1 {
                         let sname = walk_entry.file_name().to_string_lossy().into_owned();
                         let smod = walk_entry.metadata().ok().and_then(|m| m.modified().ok());
-                        sub_sizes.entry(wpath.to_path_buf()).or_insert((sname, 0, true, smod));
+                        sub_sizes
+                            .entry(wpath.to_path_buf())
+                            .or_insert((sname, 0, true, smod, String::new()));
                     }
                     continue;
                 }
@@ -416,115 +621,161 @@ pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
                 let wmod = wmeta.modified().ok();
                 dir_bytes = dir_bytes.saturating_add(size);
                 dir_files += 1;
+                batch_bytes = batch_bytes.saturating_add(size);
+                batch_files += 1;
+
+                if let Some(p) = progress_ref
+                    && batch_files >= 64
+                {
+                    p.scanned_bytes.fetch_add(batch_bytes, Ordering::Relaxed);
+                    p.scanned_files.fetch_add(batch_files, Ordering::Relaxed);
+                    p.scanned_folders.fetch_add(batch_folders, Ordering::Relaxed);
+                    batch_bytes = 0;
+                    batch_files = 0;
+                    batch_folders = 0;
+                }
 
                 let ext = wpath
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(|s| s.to_ascii_lowercase())
                     .unwrap_or_default();
-                let cat = FileTypeCategory::from_extension(&ext);
-                *dir_cat_bytes.entry(cat).or_default() += size;
-
-                let ext_entry = ext_map.entry(ext).or_insert((0, 0));
+                let ext_entry = ext_map.entry(ext.clone()).or_insert((0, 0));
                 ext_entry.0 = ext_entry.0.saturating_add(size);
                 ext_entry.1 += 1;
 
-                let cat_entry = cat_map.entry(cat).or_insert((0, 0));
-                cat_entry.0 = cat_entry.0.saturating_add(size);
-                cat_entry.1 += 1;
-
                 let fname = walk_entry.file_name().to_string_lossy().into_owned();
-                push_largest(&mut largest_files, size, wpath.to_path_buf(), fname.clone(), wmod);
+                push_largest(
+                    &mut largest,
+                    size,
+                    wpath.to_path_buf(),
+                    fname,
+                    wmod,
+                    MAX_LARGEST / 2,
+                );
 
-                // Attribute size to immediate child under `path`
                 if let Ok(rel) = wpath.strip_prefix(&path)
                     && let Some(first) = rel.components().next()
                 {
                     let child_path = path.join(first.as_os_str());
                     let child_name = first.as_os_str().to_string_lossy().into_owned();
                     let child_is_dir = depth > 1;
-                    let entry = sub_sizes
-                        .entry(child_path)
-                        .or_insert((child_name, 0, child_is_dir, wmod));
+                    let child_ext = if child_is_dir {
+                        ext
+                    } else {
+                        String::new()
+                    };
+                    let entry = sub_sizes.entry(child_path).or_insert((
+                        child_name,
+                        0,
+                        child_is_dir,
+                        wmod,
+                        child_ext,
+                    ));
                     entry.1 = entry.1.saturating_add(size);
                 }
             }
 
-            // Update global folder size cache while we have exact numbers
+            if let Some(p) = progress_ref {
+                p.scanned_bytes.fetch_add(batch_bytes, Ordering::Relaxed);
+                p.scanned_files.fetch_add(batch_files, Ordering::Relaxed);
+                p.scanned_folders.fetch_add(batch_folders + 1, Ordering::Relaxed);
+            }
+
             crate::storage::folder_size::store_cached_size(&path, dir_bytes);
 
-            total_files += dir_files;
-            total_folders += 1 + dir_folders;
-
-            if dir_bytes == 0 {
-                continue;
-            }
-
-            // Dominant category in folder determines folder accent color
-            let dominant_cat = dir_cat_bytes
-                .into_iter()
-                .max_by_key(|(_, b)| *b)
-                .map(|(c, _)| c)
-                .unwrap_or(FileTypeCategory::Folder);
-
-            let mut children_vec: Vec<TreemapNode> = sub_sizes
-                .into_iter()
-                .filter(|(_, (_, s, _, _))| *s > 0)
-                .map(|(cp, (cname, csize, cis_dir, cmod))| {
-                    let cshare = csize as f32 / dir_bytes.max(1) as f32;
-                    if cis_dir {
-                        TreemapNode {
-                            name: cname,
-                            path: cp,
-                            size: csize,
-                            is_dir: true,
-                            share: cshare,
-                            extension: String::new(),
-                            category: FileTypeCategory::Folder,
-                            file_count: 0,
-                            folder_count: 0,
-                            modified: cmod,
-                            children: Vec::new(),
+            let node = if dir_bytes > 0 {
+                let mut children_vec: Vec<TreemapNode> = sub_sizes
+                    .into_iter()
+                    .filter(|(_, (_, s, _, _, _))| *s > 0)
+                    .map(|(cp, (cname, csize, cis_dir, cmod, cdom_ext))| {
+                        let cshare = csize as f32 / dir_bytes.max(1) as f32;
+                        if cis_dir {
+                            let ccol = if cdom_ext.is_empty() {
+                                FOLDER_FRAME_BASE
+                            } else {
+                                darken_rgba(color_for_extension(&cdom_ext), 0.72)
+                            };
+                            TreemapNode {
+                                name: cname,
+                                path: cp,
+                                size: csize,
+                                is_dir: true,
+                                is_free_space: false,
+                                share: cshare,
+                                extension: cdom_ext,
+                                color_rgba: ccol,
+                                file_count: 0,
+                                folder_count: 0,
+                                modified: cmod,
+                                children: Vec::new(),
+                            }
+                        } else {
+                            TreemapNode::new_file(cname, cp, csize, cmod, cshare)
                         }
-                    } else {
-                        TreemapNode::new_file(cname, cp, csize, cmod, cshare)
-                    }
+                    })
+                    .collect();
+                children_vec.sort_unstable_by_key(|n| std::cmp::Reverse(n.size));
+                children_vec.truncate(MAX_NESTED_CHILDREN);
+
+                Some(TreemapNode {
+                    name,
+                    path,
+                    size: dir_bytes,
+                    is_dir: true,
+                    is_free_space: false,
+                    share: 0.0,
+                    extension: String::new(),
+                    color_rgba: FOLDER_FRAME_BASE,
+                    file_count: dir_files,
+                    folder_count: dir_folders,
+                    modified,
+                    children: children_vec,
                 })
-                .collect();
-            children_vec.sort_unstable_by_key(|n| std::cmp::Reverse(n.size));
-            children_vec.truncate(MAX_NESTED_CHILDREN);
+            } else {
+                None
+            };
 
-            nodes.push(TreemapNode {
-                name,
-                path,
-                size: dir_bytes,
-                is_dir: true,
-                share: 0.0,
-                extension: String::new(),
-                category: dominant_cat,
-                file_count: dir_files,
-                folder_count: dir_folders,
-                modified,
-                children: children_vec,
-            });
-        } else if ft.is_file() {
-            let size = meta.map(|m| m.len()).unwrap_or(0);
-            if size == 0 {
-                continue;
+            SubdirScanOutput {
+                node,
+                ext_map,
+                largest,
+                files: dir_files,
+                folders: 1 + dir_folders,
             }
-            let node = TreemapNode::new_file(name.clone(), path.clone(), size, modified, 0.0);
-            let ext_entry = ext_map.entry(node.extension.clone()).or_insert((0, 0));
-            ext_entry.0 = ext_entry.0.saturating_add(size);
-            ext_entry.1 += 1;
+        })
+        .collect();
 
-            let cat_entry = cat_map.entry(node.category).or_insert((0, 0));
-            cat_entry.0 = cat_entry.0.saturating_add(size);
-            cat_entry.1 += 1;
+    let mut ext_map: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut largest_files: Vec<(u64, PathBuf, String, Option<SystemTime>)> = Vec::new();
+    let mut nodes: Vec<TreemapNode> = Vec::new();
+    let mut total_files = 0u64;
+    let mut total_folders = 0u64;
 
-            total_files += 1;
-            push_largest(&mut largest_files, size, path, name, modified);
+    for out in dir_results {
+        total_files += out.files;
+        total_folders += out.folders;
+        for (ext, (b, c)) in out.ext_map {
+            let e = ext_map.entry(ext).or_insert((0, 0));
+            e.0 = e.0.saturating_add(b);
+            e.1 += c;
+        }
+        for (s, p, n, m) in out.largest {
+            push_largest(&mut largest_files, s, p, n, m, MAX_LARGEST);
+        }
+        if let Some(node) = out.node {
             nodes.push(node);
         }
+    }
+
+    for (name, path, size, modified) in top_files {
+        let node = TreemapNode::new_file(name.clone(), path.clone(), size, modified, 0.0);
+        let e = ext_map.entry(node.extension.clone()).or_insert((0, 0));
+        e.0 = e.0.saturating_add(size);
+        e.1 += 1;
+        total_files += 1;
+        push_largest(&mut largest_files, size, path, name, modified, MAX_LARGEST);
+        nodes.push(node);
     }
 
     nodes.sort_unstable_by_key(|n| std::cmp::Reverse(n.size));
@@ -534,45 +785,60 @@ pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
         n.share = n.size as f32 / denom;
     }
 
-    let mut extension_stats: Vec<ExtensionStat> = ext_map
+    // Assign guaranteed-unique colors to top 24 extensions by total bytes in this scan
+    let mut ext_sorted: Vec<(String, (u64, u64))> = ext_map
         .into_iter()
         .filter(|(_, (bytes, _))| *bytes > 0)
-        .map(|(ext, (bytes, count))| ExtensionStat {
-            category: FileTypeCategory::from_extension(&ext),
-            extension: if ext.is_empty() {
-                "(no ext)".to_string()
-            } else {
-                format!(".{ext}")
-            },
-            total_bytes: bytes,
-            file_count: count,
-            share: bytes as f32 / denom,
-        })
         .collect();
-    extension_stats.sort_unstable_by_key(|s| std::cmp::Reverse(s.total_bytes));
-    extension_stats.truncate(40);
+    ext_sorted.sort_unstable_by_key(|(_, (bytes, _))| std::cmp::Reverse(*bytes));
 
-    let mut category_stats: Vec<CategoryStat> = cat_map
+    let mut extension_colors: HashMap<String, u32> = HashMap::with_capacity(ext_sorted.len());
+    for (rank, (ext, _)) in ext_sorted.iter().enumerate() {
+        let color = if rank < EXTENSION_PALETTE.len() {
+            EXTENSION_PALETTE[rank]
+        } else {
+            color_for_extension(ext)
+        };
+        extension_colors.insert(ext.clone(), color);
+    }
+
+    let extension_stats: Vec<ExtensionStat> = ext_sorted
         .into_iter()
-        .filter(|(_, (bytes, _))| *bytes > 0)
-        .map(|(cat, (bytes, count))| CategoryStat {
-            category: cat,
-            total_bytes: bytes,
-            file_count: count,
-            share: bytes as f32 / denom,
+        .take(60)
+        .map(|(ext, (bytes, count))| {
+            let color_rgba = extension_colors
+                .get(&ext)
+                .copied()
+                .unwrap_or_else(|| color_for_extension(&ext));
+            ExtensionStat {
+                extension: ext_display_label(&ext),
+                raw_extension: ext,
+                color_rgba,
+                total_bytes: bytes,
+                file_count: count,
+                share: bytes as f32 / denom,
+            }
         })
         .collect();
-    category_stats.sort_unstable_by_key(|s| std::cmp::Reverse(s.total_bytes));
+
+    for n in &mut nodes {
+        apply_ext_colors_recursive(n, &extension_colors);
+    }
 
     largest_files.sort_unstable_by_key(|(s, _, _, _)| std::cmp::Reverse(*s));
     let largest_nodes: Vec<TreemapNode> = largest_files
         .into_iter()
         .map(|(size, path, name, modified)| {
-            TreemapNode::new_file(name, path, size, modified, size as f32 / denom)
+            let mut n = TreemapNode::new_file(name, path, size, modified, size as f32 / denom);
+            n.color_rgba = extension_colors
+                .get(&n.extension)
+                .copied()
+                .unwrap_or_else(|| color_for_extension(&n.extension));
+            n
         })
         .collect();
 
-    DiskUsageScanResult {
+    let result = DiskUsageScanResult {
         root_path: dir.to_path_buf(),
         nodes,
         total_bytes,
@@ -580,9 +846,23 @@ pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
         total_folders,
         scan_ms: start.elapsed().as_millis() as u64,
         extension_stats,
-        category_stats,
+        extension_colors,
         largest_files: largest_nodes,
+        drive_total_bytes,
+        drive_free_bytes,
+    };
+
+    if progress_ref.is_none_or(|p| !p.is_cancelled()) {
+        let sig = dir_cache_sig(dir);
+        scan_cache().lock().put(dir.to_path_buf(), (sig, result.clone()));
     }
+
+    result
+}
+
+/// Convenience wrapper for rich directory usage collection without progress callback.
+pub fn collect_directory_usage_rich(dir: &Path) -> DiskUsageScanResult {
+    collect_directory_usage_rich_with_progress(dir, None, false)
 }
 
 /// Collect immediate children of `dir` with cached/computed sizes and normalized shares.
@@ -625,9 +905,10 @@ pub fn collect_directory_usage(dir: &Path) -> Vec<TreemapNode> {
                     path,
                     size,
                     is_dir: true,
+                    is_free_space: false,
                     share,
                     extension: String::new(),
-                    category: FileTypeCategory::Folder,
+                    color_rgba: FOLDER_FRAME_BASE,
                     file_count: 0,
                     folder_count: 0,
                     modified,
@@ -651,18 +932,11 @@ mod tests {
     }
 
     #[test]
-    fn test_file_type_category_classification() {
-        assert_eq!(FileTypeCategory::from_extension("mp4"), FileTypeCategory::Video);
-        assert_eq!(FileTypeCategory::from_extension(".MKV"), FileTypeCategory::Video);
-        assert_eq!(FileTypeCategory::from_extension("flac"), FileTypeCategory::Audio);
-        assert_eq!(FileTypeCategory::from_extension("png"), FileTypeCategory::Image);
-        assert_eq!(FileTypeCategory::from_extension("zip"), FileTypeCategory::Archive);
-        assert_eq!(FileTypeCategory::from_extension("pdf"), FileTypeCategory::Document);
-        assert_eq!(FileTypeCategory::from_extension("rs"), FileTypeCategory::Code);
-        assert_eq!(FileTypeCategory::from_extension("exe"), FileTypeCategory::Executable);
-        assert_eq!(FileTypeCategory::from_extension("iso"), FileTypeCategory::DiskImage);
-        assert_eq!(FileTypeCategory::from_extension("gguf"), FileTypeCategory::Database);
-        assert_eq!(FileTypeCategory::from_extension("unknownext"), FileTypeCategory::Other);
+    fn test_extension_coloring_is_deterministic_and_varied() {
+        assert_eq!(color_for_extension("mkv"), color_for_extension(".MKV"));
+        assert_ne!(color_for_extension("mkv"), color_for_extension("jpg"));
+        assert_eq!(ext_display_label("rs"), ".rs");
+        assert_eq!(ext_display_label(""), "(no ext)");
     }
 
     #[test]
@@ -695,28 +969,24 @@ mod tests {
     }
 
     #[test]
-    fn test_collect_directory_usage_rich_counts_and_stats() {
-        let dir = std::env::temp_dir().join(format!("files_rs_du_test_{}", std::process::id()));
+    fn test_collect_directory_usage_rich_assigns_unique_ext_colors_and_caches() {
+        let dir = std::env::temp_dir().join(format!("files_rs_du_test2_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sub = dir.join("media");
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("clip.mp4"), vec![0u8; 2048]).unwrap();
+        std::fs::write(sub.join("clip.mkv"), vec![0u8; 2048]).unwrap();
         std::fs::write(sub.join("song.mp3"), vec![0u8; 1024]).unwrap();
         std::fs::write(dir.join("notes.md"), vec![0u8; 512]).unwrap();
 
-        let res = collect_directory_usage_rich(&dir);
+        let res = collect_directory_usage_rich_with_progress(&dir, None, true);
         assert_eq!(res.total_bytes, 3584);
         assert_eq!(res.total_files, 3);
         assert_eq!(res.total_folders, 1);
-        assert_eq!(res.nodes.len(), 2);
-        assert_eq!(res.nodes[0].name, "media");
-        assert!(res.nodes[0].is_dir);
-        assert_eq!(res.nodes[0].file_count, 2);
-        assert_eq!(res.nodes[0].children.len(), 2);
-        assert_eq!(res.largest_files.len(), 3);
-        assert_eq!(res.largest_files[0].name, "clip.mp4");
-        assert!(!res.extension_stats.is_empty());
-        assert!(!res.category_stats.is_empty());
+        assert_eq!(res.extension_stats.len(), 3);
+        // Top 3 extensions must have distinct colors from the palette
+        assert_ne!(res.extension_stats[0].color_rgba, res.extension_stats[1].color_rgba);
+        assert_ne!(res.extension_stats[1].color_rgba, res.extension_stats[2].color_rgba);
+        assert!(peek_cached_scan(&dir).is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

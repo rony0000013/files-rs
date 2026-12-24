@@ -869,6 +869,20 @@ impl AppWindow {
 
     /// Open the Properties dialog for the currently selected item(s) or current folder (Alt+Enter).
     pub fn open_properties_for_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(crate::ui::components::dialogs::DialogType::ContextMenu {
+            selected_paths,
+            ..
+        }) = self.state.active_dialog.as_ref()
+            && matches!(
+                self.state.main_view.target,
+                crate::ui::views::types::ViewTarget::DiskUsage(_)
+            )
+            && !selected_paths.is_empty()
+        {
+            let paths = selected_paths.clone();
+            self.open_properties_for_paths(paths, cx);
+            return;
+        }
         let pane_focus = self.state.active_pane_focus();
         let mut indices: Vec<usize> = self
             .state
@@ -1534,26 +1548,39 @@ impl AppWindow {
     }
     /// Delete selected items (move to trash)
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let active_view = self.state.active_view();
-        if active_view.selected_indices.is_empty() {
-            return;
-        }
-
-        // Get selected items
-        let items: Vec<_> = active_view
-            .selected_indices
-            .iter()
-            .filter_map(|&i| active_view.items.get(i))
-            .collect();
-
-        if items.is_empty() {
-            return;
-        }
-
-        let bufs: Vec<std::path::PathBuf> = items
-            .iter()
-            .map(|item| item.path.as_path().to_path_buf())
-            .collect();
+        let du_paths: Option<Vec<std::path::PathBuf>> = match self.state.active_dialog.as_ref() {
+            Some(crate::ui::components::dialogs::DialogType::ContextMenu {
+                selected_paths,
+                ..
+            }) if matches!(
+                self.state.main_view.target,
+                crate::ui::views::types::ViewTarget::DiskUsage(_)
+            ) && !selected_paths.is_empty() =>
+            {
+                Some(selected_paths.clone())
+            }
+            _ => None,
+        };
+        let bufs: Vec<std::path::PathBuf> = if let Some(p) = du_paths {
+            p
+        } else {
+            let active_view = self.state.active_view();
+            if active_view.selected_indices.is_empty() {
+                return;
+            }
+            let items: Vec<_> = active_view
+                .selected_indices
+                .iter()
+                .filter_map(|&i| active_view.items.get(i))
+                .collect();
+            if items.is_empty() {
+                return;
+            }
+            items
+                .iter()
+                .map(|item| item.path.as_path().to_path_buf())
+                .collect()
+        };
         let engine = self.state.progress_engine.clone();
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();

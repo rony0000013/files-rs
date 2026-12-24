@@ -531,6 +531,43 @@ impl crate::ui::components::dialogs::DialogsView {
                     view.clone(),
                 ),
             ))
+            // Permissions & Elevation
+            .child(Self::settings_section_heading("Permissions & Elevation"))
+            .child(Self::settings_card(
+                Some("\u{E83D}"),
+                "Always run as Administrator (UAC on launch)",
+                Some(if crate::platform::shell::is_process_elevated() {
+                    "Currently running as Administrator. Protected folders & files are unlocked."
+                } else {
+                    "When off, Files asks for UAC permission once per exploration window when opening a protected folder."
+                }),
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .children(if !crate::platform::shell::is_process_elevated() {
+                        let v_elev = view.clone();
+                        vec![Self::build_compact_btn(
+                            "Restart as Admin",
+                            false,
+                            move |_, _, cx| {
+                                v_elev.update(cx, |this, cx| {
+                                    let p = this.state.main_view.primary_path.as_path().to_path_buf();
+                                    this.relaunch_as_admin_at(Some(p), cx);
+                                });
+                            },
+                        )
+                        .into_any_element()]
+                    } else {
+                        vec![]
+                    })
+                    .child(Self::settings_toggle_switch(
+                        config.preferences.always_run_as_admin,
+                        "always_run_as_admin",
+                        view.clone(),
+                    )),
+            ))
             // Terminal
             .child(Self::settings_section_heading("Terminal"))
             .child(Self::settings_card(

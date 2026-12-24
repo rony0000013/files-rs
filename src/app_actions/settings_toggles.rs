@@ -203,6 +203,30 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Relaunch the app with Windows UAC elevation, optionally opening at `target_path`.
+    pub fn relaunch_as_admin_at(
+        &mut self,
+        target_path: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::platform::shell::relaunch_elevated(target_path.as_deref()) {
+            Ok(()) => {
+                self.push_toast(
+                    "Opening elevated Administrator window…",
+                    crate::ui::components::status_center::ToastSeverity::Info,
+                    cx,
+                );
+            }
+            Err(e) => {
+                self.push_toast(
+                    e,
+                    crate::ui::components::status_center::ToastSeverity::Warning,
+                    cx,
+                );
+            }
+        }
+    }
+
     /// Set and persist the default terminal application used by `Open in Terminal` and `Ctrl+``.
     pub fn set_terminal_app(
         &mut self,
@@ -360,6 +384,10 @@ impl AppWindow {
                 "open_properties_in_separate_window" => {
                     s.config.preferences.open_properties_in_separate_window =
                         !s.config.preferences.open_properties_in_separate_window
+                }
+                "always_run_as_admin" => {
+                    s.config.preferences.always_run_as_admin =
+                        !s.config.preferences.always_run_as_admin
                 }
                 "show_file_extension_warning" => {
                     s.config.preferences.show_file_extension_warning =

@@ -181,6 +181,132 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Open the standard cursor-anchored context menu (with bottom-flipped Cut/Copy/Paste toolbar
+    /// and classic shell submenu preload) for arbitrary paths — used by the WizTree treemap tab
+    /// for single and Ctrl+Click multi-selected items.
+    pub fn show_context_menu_for_paths(
+        &mut self,
+        selected_paths: Vec<std::path::PathBuf>,
+        current_dir: std::path::PathBuf,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if selected_paths.is_empty() {
+            return;
+        }
+        let vp = window.viewport_size();
+        let max_h = (f32::from(vp.height) - 16.0).max(200.0);
+        let menu_style = self
+            .state
+            .settings
+            .read(cx)
+            .config
+            .preferences
+            .context_menu_style;
+        let expanded = menu_style == crate::config::config::ContextMenuStyle::Expanded;
+        let mut x: f32 = position.x.into();
+        let y: f32 = position.y.into();
+        let vpw: f32 = vp.width.into();
+        let vph: f32 = vp.height.into();
+        if x + 292.0 > vpw {
+            x = (vpw - 292.0).max(8.0);
+        }
+        let position = Point { x: px(x), y: px(y) };
+        let flip = x + 292.0 + 268.0 > vpw;
+
+        self.hover_tooltip = None;
+        self.hover_item_index = None;
+        self.hover_timer_task = None;
+        self.submenu_grace = None;
+        self.submenu_intent = None;
+        self.state.context_menu_gen = self.state.context_menu_gen.wrapping_add(1);
+        self.state.submenu_entrance_progress = 1.0;
+
+        #[cfg(windows)]
+        {
+            if menu_style == crate::config::config::ContextMenuStyle::WindowsClassic {
+                let (sx, sy) = {
+                    use windows::Win32::Foundation::POINT;
+                    use windows::Win32::Graphics::Gdi::ClientToScreen;
+                    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+                    let hwnd = unsafe { GetForegroundWindow() };
+                    let mut pt = POINT {
+                        x: f32::from(position.x) as i32,
+                        y: f32::from(position.y) as i32,
+                    };
+                    if unsafe { ClientToScreen(hwnd, &mut pt) }.as_bool() {
+                        (pt.x, pt.y)
+                    } else {
+                        (i32::MIN, i32::MIN)
+                    }
+                };
+                std::thread::spawn(move || {
+                    crate::platform::windows::shell_menu_service::show_classic_menu(
+                        selected_paths,
+                        current_dir,
+                        sx,
+                        sy,
+                    );
+                });
+                return;
+            }
+        }
+
+        let selected_count = selected_paths.len();
+        let selected_path = selected_paths
+            .first()
+            .map(crate::core::path_util::FilesPath::new);
+        let is_dir = selected_count == 1 && selected_paths[0].is_dir();
+        let current_sort = self.state.active_view().sort.column.clone();
+        let current_group = self.state.active_view().group_by;
+        let is_pinned_to_sidebar = selected_path.as_ref().is_some_and(|pin_target| {
+            self.state.sidebar.sections.iter().any(|sec| {
+                sec.items.iter().any(|item| {
+                    matches!(
+                        &item.id,
+                        crate::ui::components::sidebar_state::SidebarItemId::Pinned(p)
+                            if p == pin_target
+                    )
+                })
+            })
+        });
+        let available_tags = self.state.settings.read(cx).config.tag_definitions.clone();
+
+        self.state.active_dialog = Some(crate::ui::components::dialogs::DialogType::ContextMenu {
+            item_index: None,
+            position,
+            has_selection: true,
+            selected_path,
+            selected_count,
+            is_dir,
+            open_submenu: None,
+            selected_paths: selected_paths.clone(),
+            current_dir: current_dir.clone(),
+            classic: None,
+            classic_loading: false,
+            classic_open: Vec::new(),
+            flip,
+            expanded,
+            max_h,
+            win_w: vpw,
+            win_h: vph,
+            scroll_offset: 0.0,
+            current_sort,
+            current_group,
+            is_pinned_to_sidebar,
+            available_tags,
+            item_tags: Vec::new(),
+        });
+
+        #[cfg(windows)]
+        {
+            self.load_classic_entries(selected_paths, current_dir, cx);
+        }
+        self.menu_tip = None;
+        cx.notify();
+    }
+
     /// Switch the open flyout submenu inside the context menu (hover-driven,
     /// Files-community parity). No-op unless a context menu is showing.
     pub fn set_open_submenu(

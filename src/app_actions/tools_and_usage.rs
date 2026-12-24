@@ -509,13 +509,30 @@ impl AppWindow {
             .detach();
     }
 
-    /// Start a background rich WizTree-style scan into `self.state.disk_usage`.
+    /// Start a background parallel WizTree-style scan with live progress & ETA into `self.state.disk_usage`.
     pub(crate) fn start_disk_usage_scan(
         &mut self,
         path: PathBuf,
         history: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        self.start_disk_usage_scan_opts(path, history, false, cx);
+    }
+
+    pub(crate) fn start_disk_usage_scan_opts(
+        &mut self,
+        path: PathBuf,
+        history: Vec<PathBuf>,
+        force_rescan: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Cancel any previous in-flight scan
+        if let Some(ref prev) = self.state.disk_usage
+            && let Some(ref p) = prev.progress
+        {
+            p.cancel();
+        }
+
         let next_req_id = self
             .state
             .disk_usage
@@ -534,11 +551,27 @@ impl AppWindow {
             .as_ref()
             .map(|d| d.list_tab)
             .unwrap_or_default();
+        let prev_show_free = self
+            .state
+            .disk_usage
+            .as_ref()
+            .map(|d| d.show_free_space)
+            .unwrap_or(false);
+
+        let est_total = crate::core::disk_usage::query_drive_space(&path)
+            .map(|(t, f)| t.saturating_sub(f))
+            .or_else(|| crate::storage::folder_size::peek_cached_size(&path))
+            .unwrap_or(0);
+        let progress = std::sync::Arc::new(
+            crate::core::disk_usage::DiskUsageScanProgress::new(est_total),
+        );
 
         let mut new_state = DiskUsageDialogState::new(path.clone(), next_req_id);
         new_state.history = history;
         new_state.view_mode = prev_view_mode;
         new_state.list_tab = prev_list_tab;
+        new_state.show_free_space = prev_show_free;
+        new_state.progress = Some(progress.clone());
         new_state.win_w = f32::from(self.state.last_window_size.width).max(960.0);
         new_state.win_h = f32::from(self.state.last_window_size.height).max(640.0);
         self.state.disk_usage = Some(new_state);
@@ -551,10 +584,44 @@ impl AppWindow {
         });
         cx.notify();
 
+        // Lightweight progress ticker so the UI shows live scanned GB, files, and ETA
+        let weak_tick = cx.weak_entity();
+        let mut tick_cx = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                loop {
+                    tick_cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_millis(85))
+                        .await;
+                    let keep_going = weak_tick
+                        .update(&mut tick_cx, |this, cx| {
+                            if let Some(ref state) = this.state.disk_usage
+                                && state.request_id == next_req_id
+                                && state.loading
+                            {
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
         let bg = cx.background_executor().spawn(async move {
-            crate::core::disk_usage::collect_directory_usage_rich(&path)
+            crate::core::disk_usage::collect_directory_usage_rich_with_progress(
+                &path,
+                Some(progress),
+                force_rescan,
+            )
         });
         cx.foreground_executor()
             .spawn(async move {
@@ -569,6 +636,18 @@ impl AppWindow {
                 });
             })
             .detach();
+    }
+
+    /// Force a fresh uncached rescan of the current Disk Usage folder.
+    pub fn disk_usage_force_rescan(&mut self, cx: &mut Context<Self>) {
+        let info = self
+            .state
+            .disk_usage
+            .as_ref()
+            .map(|s| (s.root_path.clone(), s.history.clone()));
+        if let Some((path, history)) = info {
+            self.start_disk_usage_scan_opts(path, history, true, cx);
+        }
     }
 
     /// Open the WizTree-style Disk Usage Analyzer in a **new tab**, or drill down if already on a Disk Usage tab.
@@ -638,8 +717,34 @@ impl AppWindow {
         }
     }
 
+    /// Restore hover details to `fallback` (e.g. parent folder) only if the cursor just left `leaving_path`.
+    pub fn disk_usage_hover_leave_child(
+        &mut self,
+        leaving_path: &std::path::Path,
+        fallback_idx: usize,
+        fallback_node: crate::core::disk_usage::TreemapNode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut state) = self.state.disk_usage
+            && state
+                .hovered_node
+                .as_ref()
+                .is_some_and(|n| n.path == leaving_path)
+        {
+            state.hovered_index = Some(fallback_idx);
+            state.hovered_node = Some(fallback_node);
+            cx.notify();
+        }
+    }
+
     pub fn disk_usage_select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
         if let Some(ref mut state) = self.state.disk_usage {
+            state.selected_paths.clear();
+            if let Some(n) = state.nodes.get(idx)
+                && !n.is_free_space
+            {
+                state.selected_paths.insert(n.path.clone());
+            }
             state.selected_index = Some(idx);
             state.selected_node = state.nodes.get(idx).cloned();
             cx.notify();
@@ -652,8 +757,40 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(ref mut state) = self.state.disk_usage {
+            state.selected_paths.clear();
+            if !node.is_free_space {
+                state.selected_paths.insert(node.path.clone());
+            }
             state.selected_index = None;
             state.selected_node = Some(node);
+            cx.notify();
+        }
+    }
+
+    /// Toggle `path` in Ctrl+Click multi-selection inside the Disk Usage treemap/list.
+    pub fn disk_usage_toggle_select_path(
+        &mut self,
+        path: PathBuf,
+        node: crate::core::disk_usage::TreemapNode,
+        cx: &mut Context<Self>,
+    ) {
+        if node.is_free_space {
+            return;
+        }
+        if let Some(ref mut state) = self.state.disk_usage {
+            if !state.selected_paths.remove(&path) {
+                state.selected_paths.insert(path);
+                state.selected_node = Some(node);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn disk_usage_clear_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref mut state) = self.state.disk_usage {
+            state.selected_paths.clear();
+            state.selected_index = None;
+            state.selected_node = None;
             cx.notify();
         }
     }
@@ -680,48 +817,70 @@ impl AppWindow {
         }
     }
 
-    pub fn disk_usage_set_filter_category(
+    pub fn disk_usage_set_filter_extension(
         &mut self,
-        cat: Option<crate::core::disk_usage::FileTypeCategory>,
+        ext: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if let Some(ref mut state) = self.state.disk_usage {
-            state.filter_category = cat;
+            state.filter_extension = ext;
             cx.notify();
         }
     }
 
-    pub fn disk_usage_trash_item(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn disk_usage_toggle_free_space(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref mut state) = self.state.disk_usage {
+            state.show_free_space = !state.show_free_space;
+            cx.notify();
+        }
+    }
+
+    pub fn disk_usage_trash_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
         let Some(root_to_refresh) = self.state.disk_usage.as_ref().map(|s| s.root_path.clone())
         else {
             return;
         };
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
-        let bg = cx.background_executor().spawn(async move { trash::delete(&path) });
+        let count = paths.len();
+        let bg = cx.background_executor().spawn(async move {
+            let mut errs = Vec::new();
+            for p in paths {
+                if let Err(e) = trash::delete(&p) {
+                    errs.push(e.to_string());
+                }
+            }
+            errs
+        });
         cx.foreground_executor()
             .spawn(async move {
-                let res = bg.await;
-                let _ = weak.update(&mut async_cx, |this, cx| match res {
-                    Ok(()) => {
+                let errs = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if errs.is_empty() {
                         this.push_toast(
-                            "Moved item to Recycle Bin / Trash.",
+                            format!("Moved {count} item(s) to Recycle Bin / Trash."),
                             ToastSeverity::Info,
                             cx,
                         );
-                        this.open_disk_usage_analyzer(root_to_refresh, cx);
-                        this.refresh(cx);
-                    }
-                    Err(e) => {
+                    } else {
                         this.push_toast(
-                            format!("Failed to trash item: {e}"),
+                            format!("{} item(s) failed to trash: {}", errs.len(), errs[0]),
                             ToastSeverity::Error,
                             cx,
                         );
                     }
+                    this.start_disk_usage_scan_opts(root_to_refresh, Vec::new(), true, cx);
+                    this.refresh(cx);
                 });
             })
             .detach();
+    }
+
+    pub fn disk_usage_trash_item(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.disk_usage_trash_paths(vec![path], cx);
     }
 
     /// Open the Filee-style cursor-centered 2-level Radial "Donut" Dial for `paths`.

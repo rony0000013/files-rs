@@ -1042,6 +1042,12 @@ pub struct MainViewState {
     pub show_system_files: bool,
     /// Whether we are loading items (shows spinner placeholder)
     pub loading: bool,
+    /// True when the last directory read failed with `PermissionDenied` / OS Access Denied.
+    #[serde(skip)]
+    pub access_denied: bool,
+    /// Human-readable error message from the last directory read, if any.
+    #[serde(skip)]
+    pub load_error: Option<String>,
     /// Side pane mode (Preview / Info / Details / None)
     pub side_pane: SidePaneMode,
     /// Width of the side pane

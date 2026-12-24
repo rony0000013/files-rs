@@ -1587,6 +1587,132 @@ pub fn is_process_elevated() -> bool {
     }
 }
 
+/// Enable `SeBackupPrivilege` and `SeRestorePrivilege` when running elevated so protected
+/// system/admin folders (`System Volume Information`, `WindowsApps`, `ServiceProfiles`, etc.)
+/// can be inspected and edited. No-op when not elevated or on non-Windows.
+pub fn enable_backup_restore_privileges() {
+    #[cfg(windows)]
+    {
+        if !is_process_elevated() {
+            return;
+        }
+        use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+        use windows::Win32::Security::{
+            AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                &mut token,
+            )
+            .is_err()
+            {
+                return;
+            }
+            for priv_name in ["SeBackupPrivilege", "SeRestorePrivilege"] {
+                let name_w: Vec<u16> = priv_name.encode_utf16().chain([0]).collect();
+                let mut luid = LUID::default();
+                if LookupPrivilegeValueW(None, windows::core::PCWSTR(name_w.as_ptr()), &mut luid)
+                    .is_ok()
+                {
+                    let mut tp = TOKEN_PRIVILEGES {
+                        PrivilegeCount: 1,
+                        ..Default::default()
+                    };
+                    tp.Privileges[0].Luid = luid;
+                    tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+                    let _ = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
+                }
+            }
+            let _ = CloseHandle(token);
+        }
+    }
+}
+
+/// Relaunch the current `files-rs` executable with UAC elevation (`runas`), optionally opening
+/// directly at `target_path`. Passes `--elevated-launch` so the new instance does not forward
+/// back to a non-elevated window via IPC.
+pub fn relaunch_elevated(target_path: Option<&std::path::Path>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+        let mut params = String::from("--elevated-launch");
+        if let Some(p) = target_path {
+            params.push(' ');
+            params.push('"');
+            params.push_str(&p.to_string_lossy().replace('"', ""));
+            params.push('"');
+        }
+        let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
+        let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+        let params_w: Vec<u16> = params.encode_utf16().chain([0]).collect();
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(exe_w.as_ptr()),
+                PCWSTR(params_w.as_ptr()),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) > 32 {
+            Ok(())
+        } else {
+            Err("UAC elevation was cancelled or failed.".to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target_path;
+        Err("Elevation is only supported on Windows.".to_string())
+    }
+}
+
+/// Open a protected file with UAC elevation (`runas`).
+pub fn open_file_as_admin(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file_w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb_w.as_ptr()),
+                PCWSTR(file_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) > 32 {
+            Ok(())
+        } else {
+            Err("UAC elevation was cancelled or failed.".to_string())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Elevation is only supported on Windows.".to_string())
+    }
+}
+
 /// Initiate a cross-platform native OS Drag-and-Drop operation when the user drags files
 /// out of the `files-rs` window toward another application (Explorer, Desktop, Discord, Browser, VS Code, etc.).
 /// - On Windows: Releases GPUI mouse capture, creates a real Shell `IDataObject` (`SHCreateDataObject` + `GMEM_MOVEABLE` `CF_HDROP`),

@@ -597,6 +597,10 @@ pub struct UserPreferences {
     /// When true, open the modern Properties panel in a separate OS window instead of an in-app overlay.
     #[serde(default)]
     pub open_properties_in_separate_window: bool,
+    /// When true, automatically request UAC elevation on launch so protected/admin folders
+    /// and files are accessible once for the entire app session.
+    #[serde(default)]
+    pub always_run_as_admin: bool,
 }
 
 impl Default for UserPreferences {
@@ -634,6 +638,7 @@ impl Default for UserPreferences {
             show_button_tooltips: true,
             use_classic_properties_dialog: false,
             open_properties_in_separate_window: false,
+            always_run_as_admin: false,
         }
     }
 }

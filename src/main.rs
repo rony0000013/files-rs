@@ -14,7 +14,13 @@ use std::sync::{Arc, Mutex};
 fn main() {
     let startup_t0 = std::time::Instant::now();
     let _logger = files_rs::core::logger::Logger::init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let is_elevated_launch = raw_args.iter().any(|a| a == "--elevated-launch");
+    let no_auto_elevate = raw_args.iter().any(|a| a == "--no-auto-elevate");
+    let args: Vec<String> = raw_args
+        .into_iter()
+        .filter(|a| a != "--elevated-launch" && a != "--no-auto-elevate")
+        .collect();
     let (positional_path, picker_config) = PickerConfig::from_args(&args);
     let picker_output_file = picker_config.as_ref().and_then(|c| c.output_file.clone());
     let is_picker_mode = picker_config.is_some();
@@ -59,12 +65,26 @@ fn main() {
     };
 
     let config_early = AppConfig::load();
+    #[cfg(windows)]
+    {
+        if files_rs::platform::shell::is_process_elevated() {
+            files_rs::platform::shell::enable_backup_restore_privileges();
+        } else if config_early.preferences.always_run_as_admin
+            && !is_elevated_launch
+            && !no_auto_elevate
+            && !is_picker_mode
+            && files_rs::platform::shell::relaunch_elevated(positional_path.as_deref()).is_ok()
+        {
+            return;
+        }
+    }
     files_rs::core::transfer::set_transfer_options(
         config_early.experimental.verify_copied_files,
         config_early.experimental.copy_speed_limit_mbps,
     );
     let keep_in_bg = config_early.experimental.leave_app_running_in_background;
     if !is_picker_mode
+        && !is_elevated_launch
         && keep_in_bg
         && std::env::var_os("FILES_RS_MULTI_INSTANCE").is_none()
         && files_rs::core::ipc::try_forward_to_running_instance(positional_path.as_deref())

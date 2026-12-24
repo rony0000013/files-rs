@@ -743,11 +743,11 @@ impl AppWindow {
                             ) {
                                 Ok(v_items) => {
                                     let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
-                                    let _ = p1_tx.send((v_items, None, None, true, Vec::new(), tags_map));
+                                    let _ = p1_tx.send((v_items, None, None, false, true, Vec::new(), tags_map));
                                     return;
                                 }
                                 Err(e) => {
-                                    let _ = p1_tx.send((Vec::new(), None, Some(e.to_string()), true, Vec::new(), Default::default()));
+                                    let _ = p1_tx.send((Vec::new(), None, Some(e.to_string()), false, true, Vec::new(), Default::default()));
                                     return;
                                 }
                             }
@@ -755,6 +755,7 @@ impl AppWindow {
                         let mut items = Vec::new();
                         let mut needs_phase2: Vec<(usize, FilesPath)> = Vec::new();
                         let mut read_err = None;
+                        let mut is_access_denied = false;
                         let mut used_fast_list = false;
                         #[cfg(windows)]
                         {
@@ -816,6 +817,11 @@ impl AppWindow {
                                     ) =>
                                 {
                                     used_fast_list = true;
+                                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                                        || e.raw_os_error() == Some(5)
+                                    {
+                                        is_access_denied = true;
+                                    }
                                     read_err = Some(format!(
                                         "Could not read {}: {}",
                                         p.as_path().display(),
@@ -921,6 +927,11 @@ impl AppWindow {
                                     }
                                 }
                                 Err(e) => {
+                                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                                        || e.raw_os_error() == Some(5)
+                                    {
+                                        is_access_denied = true;
+                                    }
                                     read_err = Some(format!(
                                         "Could not read {}: {}",
                                         p.as_path().display(),
@@ -931,13 +942,14 @@ impl AppWindow {
                         }
                         let ini = crate::storage::desktop_ini::DesktopIni::load(p.as_path());
                         let tags_map = tag_svc.get_all_file_tags_map().unwrap_or_default();
-                        let _ = p1_tx.send((items, ini, read_err, false, needs_phase2, tags_map));
+                        let _ = p1_tx.send((items, ini, read_err, is_access_denied, false, needs_phase2, tags_map));
                     });
                 }
-                let Ok((fast_items, desktop_ini_opt, read_err, is_virtual_archive, indexed_paths, all_tags_map)) = p1_rx.await else {
+                let Ok((fast_items, desktop_ini_opt, read_err, is_access_denied, is_virtual_archive, indexed_paths, all_tags_map)) = p1_rx.await else {
                     return;
                 };
 
+                let load_error_for_view = read_err.clone();
                 if let Some(err) = read_err {
                     tracing::warn!("{}", err);
                     let mut err_cx = async_cx.clone();
@@ -1031,6 +1043,8 @@ impl AppWindow {
                                     this.state.secondary_view.primary_path = p1.clone();
                                     this.state.main_view.secondary_path = Some(p1.clone());
                                     this.state.secondary_view.folder_background = new_bg;
+                                    this.state.secondary_view.access_denied = is_access_denied;
+                                    this.state.secondary_view.load_error = load_error_for_view.clone();
                                 } else {
                                     if matches!(this.state.main_view.view_mode, crate::config::config::ViewMode::Tree) {
                                         this.state.main_view.tree_top_items = fast_items.clone();
@@ -1049,6 +1063,8 @@ impl AppWindow {
                                     });
                                     this.state.main_view.primary_path = p1.clone();
                                     this.state.main_view.folder_background = new_bg;
+                                    this.state.main_view.access_denied = is_access_denied;
+                                    this.state.main_view.load_error = load_error_for_view.clone();
                                 }
 
                                 if this.state.active_pane_focus() == pane_focus {
@@ -1496,8 +1512,9 @@ impl AppWindow {
                     self.navigate_pane(item.path.clone(), pane_focus, cx);
                 }
                 FileType::File => {
-                    // Windows Explorer-style: double-clicking an archive opens it as a browsable virtual folder
-                    if crate::storage::archive_service::ArchiveService::is_browsable_archive(
+                    // Windows Explorer-style: double-clicking a pure archive opens it as a browsable virtual folder.
+                    // Installer/app packages (.msix, .appx, .jar, .vsix, .epub, etc.) launch with their OS handler.
+                    if crate::storage::archive_service::ArchiveService::should_open_as_archive_on_activate(
                         item.path.as_path(),
                     ) {
                         self.navigate_pane(item.path.clone(), pane_focus, cx);
@@ -1525,7 +1542,9 @@ impl AppWindow {
                                 .spawn(async move {
                                     match bg.await {
                                         Ok(temp_path) => {
-                                            Self::open_os_path(&temp_path);
+                                            let _ = weak.update(&mut async_cx, |this, cx| {
+                                                this.open_os_path_with_feedback(&temp_path, cx);
+                                            });
                                         }
                                         Err(e) => {
                                             let _ = weak.update(&mut async_cx, |this, cx| {
@@ -1544,28 +1563,52 @@ impl AppWindow {
                             return;
                         }
 
-                    Self::open_os_path(item.path.as_path());
+                    self.open_os_path_with_feedback(item.path.as_path(), cx);
                 }
                 FileType::Symlink => {
                     if item.path.as_path().is_dir() {
                         self.navigate_pane(item.path.clone(), pane_focus, cx);
                     } else {
-                        Self::open_os_path(item.path.as_path());
+                        self.open_os_path_with_feedback(item.path.as_path(), cx);
                     }
                 }
             }
         }
     }
 
-    fn open_os_path(path: &std::path::Path) {
+    /// Open a Home Recent entry: navigate if it's a directory or pure archive, otherwise launch via the OS.
+    pub fn open_home_recent_entry(&mut self, path: FilesPath, cx: &mut Context<Self>) {
+        let p = path.as_path().to_path_buf();
+        if p.is_dir()
+            || crate::storage::archive_service::ArchiveService::should_open_as_archive_on_activate(
+                &p,
+            )
+        {
+            self.navigate(path, cx);
+        } else {
+            self.open_os_path_with_feedback(&p, cx);
+        }
+    }
+
+    fn open_os_path_with_feedback(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         #[cfg(windows)]
         {
             let path_buf = dunce::simplified(path).to_path_buf();
-            std::thread::spawn(move || {
+            let display_name = path_buf
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path_buf.display().to_string());
+            let weak = cx.weak_entity();
+            let mut async_cx = cx.to_async();
+
+            let bg = cx.background_executor().spawn(async move {
                 use std::ffi::OsStr;
                 use std::os::windows::ffi::OsStrExt;
-                use windows::Win32::UI::Shell::ShellExecuteW;
-                use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+                use windows::Win32::Foundation::GetLastError;
+                use windows::Win32::UI::Shell::{
+                    ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_UNICODE, SHELLEXECUTEINFOW,
+                };
+                use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
                 let _com = crate::platform::windows_interop::ComGuard::sta();
 
@@ -1579,31 +1622,109 @@ impl AppWindow {
                         .chain(std::iter::once(0))
                         .collect()
                 });
+                let open_verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
 
-                let res = unsafe {
-                    ShellExecuteW(
-                        None,
-                        windows::core::PCWSTR::null(),
-                        windows::core::PCWSTR(path_wide.as_ptr()),
-                        windows::core::PCWSTR::null(),
-                        dir_wide
+                let run_shell_exec = |verb: windows::core::PCWSTR| -> Result<(), u32> {
+                    let mut sei = SHELLEXECUTEINFOW {
+                        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                        // SEE_MASK_NOASYNC ensures the worker thread waits for COM/DDE/UAC launch
+                        // completion before dropping ComGuard and returning.
+                        fMask: SEE_MASK_NOASYNC | SEE_MASK_UNICODE,
+                        lpVerb: verb,
+                        lpFile: windows::core::PCWSTR(path_wide.as_ptr()),
+                        lpDirectory: dir_wide
                             .as_ref()
                             .map(|d| windows::core::PCWSTR(d.as_ptr()))
                             .unwrap_or(windows::core::PCWSTR::null()),
-                        SW_SHOW,
-                    )
+                        nShow: SW_SHOWNORMAL.0,
+                        ..Default::default()
+                    };
+                    match unsafe { ShellExecuteExW(&mut sei) } {
+                        Ok(()) => Ok(()),
+                        Err(_) => {
+                            let code = unsafe { GetLastError().0 };
+                            Err(code)
+                        }
+                    }
                 };
-                if (res.0 as isize) <= 32 {
-                    tracing::warn!(
-                        "ShellExecuteW failed for {:?} (code {})",
-                        path_buf,
-                        res.0 as isize
-                    );
+
+                let first_res = run_shell_exec(windows::core::PCWSTR::null());
+                let final_res = match first_res {
+                    Ok(()) => Ok(()),
+                    // Retry explicitly with "open" if the default verb is missing/unassociated.
+                    Err(code @ (1155 | 31 | 2)) => {
+                        let is_exec = path_buf
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|e| {
+                                matches!(
+                                    e.to_ascii_lowercase().as_str(),
+                                    "exe" | "bat" | "cmd" | "com" | "msi" | "scr"
+                                )
+                            })
+                            .unwrap_or(false);
+                        if is_exec {
+                            run_shell_exec(windows::core::PCWSTR(open_verb.as_ptr()))
+                        } else {
+                            Err(code)
+                        }
+                    }
+                    Err(code) => Err(code),
+                };
+
+                if let Err(code) = final_res {
+                    let detail = match code {
+                        // ERROR_CANCELLED: user dismissed UAC prompt
+                        1223 => return (path_buf, display_name, Some((code, String::new()))),
+                        2 | 3 => "The file or path could not be found.".to_string(),
+                        5 => "Access was denied by Windows or another policy.".to_string(),
+                        26 | 32 => {
+                            "The file is currently in use or locked by another program (sharing violation)."
+                                .to_string()
+                        }
+                        740 => "Administrator privileges are required to run this file.".to_string(),
+                        1155 | 31 => "No app is associated with this file type.".to_string(),
+                        1260 => "Blocked by Windows Group Policy or SmartScreen.".to_string(),
+                        _ => format!("Windows shell launch failed (error {}).", code),
+                    };
+                    return (path_buf, display_name, Some((code, detail)));
                 }
+                (path_buf, display_name, None)
             });
+
+            cx.foreground_executor()
+                .spawn(async move {
+                    let (path_buf, display_name, err_opt) = bg.await;
+                    if let Some((code, detail)) = err_opt {
+                        if code == 1223 {
+                            tracing::info!(
+                                "ShellExecuteExW cancelled by user for {:?}",
+                                path_buf
+                            );
+                            return;
+                        }
+                        tracing::warn!(
+                            "ShellExecuteExW failed for {:?} (error {}): {}",
+                            path_buf,
+                            code,
+                            detail
+                        );
+                        let _ = weak.update(&mut async_cx, |this, cx| {
+                            this.state.status_center.push_notification(
+                                format!("Could not open {}", display_name),
+                                detail,
+                                crate::ui::components::status_center::ToastSeverity::Error,
+                                None,
+                            );
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
         }
         #[cfg(target_os = "macos")]
         {
+            let _ = cx;
             let _ = std::process::Command::new("open")
                 .arg(path)
                 .stdin(std::process::Stdio::null())
@@ -1613,6 +1734,7 @@ impl AppWindow {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            let _ = cx;
             let _ = std::process::Command::new("xdg-open")
                 .arg(path)
                 .stdin(std::process::Stdio::null())

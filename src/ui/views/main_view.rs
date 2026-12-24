@@ -40,6 +40,8 @@ impl MainViewState {
             show_extensions: true,
             show_system_files: false,
             loading: false,
+            access_denied: false,
+            load_error: None,
             side_pane: SidePaneMode::None,
             side_pane_width: Some(300.0),
             side_pane_resize_start_x: None,
@@ -1638,7 +1640,7 @@ impl MainView {
 
         if visible.is_empty() && !state.loading && !is_home && !is_settings && !is_recycle_bin && !is_disk_usage {
             return outer
-                .child(Self::empty_state(state))
+                .child(Self::empty_state(state, view.clone()))
                 .into_any_element();
         }
 
@@ -2271,11 +2273,125 @@ impl MainView {
         Some(container.into_any_element())
     }
 
-    fn empty_state(state: &MainViewState) -> impl IntoElement {
-        let (icon, msg) = if !state.filter_text.is_empty() {
-            ("\u{E721}", "No items match your search") // Search icon
+    fn empty_state(
+        state: &MainViewState,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        if state.access_denied {
+            let p_once = state.primary_path.as_path().to_path_buf();
+            let p_always = state.primary_path.as_path().to_path_buf();
+            let v_once = view.clone();
+            let v_always = view.clone();
+            let already_elevated = crate::platform::shell::is_process_elevated();
+
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .flex_grow(1.0)
+                .w_full()
+                .h_full()
+                .px(px(28.0))
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .text_size(AbsoluteLength::Pixels(px(48.0)))
+                        .font_family(UiConstants::FONT_MDL2)
+                        .text_color(rgb(0xF7B93E))
+                        .child("\u{E83D}"), // Shield icon
+                )
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .child("Administrator permission required"),
+                )
+                .child(
+                    div()
+                        .max_w(px(500.0))
+                        .text_size(px(12.5))
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .child(if already_elevated {
+                            format!(
+                                "Access to \"{}\" is restricted by Windows system ownership or ACL rules even while elevated.",
+                                state.primary_path.to_string_lossy()
+                            )
+                        } else {
+                            format!(
+                                "You need Administrator permission (UAC) to view or edit \"{}\".",
+                                state.primary_path.to_string_lossy()
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .mt(px(6.0))
+                        .children(if !already_elevated {
+                            vec![
+                                div()
+                                    .id("access-denied-elevate-once")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(UiConstants::ACCENT_RGBA))
+                                    .hover(|s| s.opacity(0.9))
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let p = p_once.clone();
+                                        v_once.update(cx, |this, cx| {
+                                            this.relaunch_as_admin_at(Some(p), cx);
+                                        });
+                                    })
+                                    .child("Continue as Administrator (UAC)")
+                                    .into_any_element(),
+                                div()
+                                    .id("access-denied-elevate-always")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0xFFFFFF14u32))
+                                    .border_1()
+                                    .border_color(rgba(0xFFFFFF22u32))
+                                    .hover(|s| s.bg(rgba(0xFFFFFF20u32)))
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(0xF0F0F3))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        let p = p_always.clone();
+                                        v_always.update(cx, |this, cx| {
+                                            this.state.settings.update(cx, |s, _| {
+                                                s.config.preferences.always_run_as_admin = true;
+                                                let _ = s.config.save();
+                                            });
+                                            this.relaunch_as_admin_at(Some(p), cx);
+                                        });
+                                    })
+                                    .child("Always Run as Admin")
+                                    .into_any_element(),
+                            ]
+                        } else {
+                            vec![]
+                        }),
+                );
+        }
+
+        let (icon, msg) = if let Some(ref err) = state.load_error {
+            ("\u{E783}", err.clone())
+        } else if !state.filter_text.is_empty() {
+            ("\u{E721}", "No items match your search".to_string())
         } else {
-            ("\u{E8B7}", "This folder is empty") // Folder icon
+            ("\u{E8B7}", "This folder is empty".to_string())
         };
 
         div()
