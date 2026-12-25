@@ -43,6 +43,7 @@ impl AppWindow {
     ) -> Self {
         let mut window_view = Self {
             state,
+            last_window_title: "Files".to_string(),
             hover_item_index: None,
             hover_tooltip: None,
             button_tooltip: None,
@@ -110,6 +111,12 @@ impl AppWindow {
                 ),
             )
         }));
+
+        // Give the native window a title immediately. GPUI creates the HWND with
+        // an empty title when `titlebar: None`, which makes shells that filter
+        // top-level windows by `GetWindowTextW` (including Smooth) drop the
+        // window from their taskbar and Alt+Tab lists entirely.
+        _window.set_window_title("Files");
 
         // Capture Win32 HWND for this window
         #[cfg(windows)]
@@ -1065,7 +1072,8 @@ impl AppWindow {
                     window_background,
                     ..Default::default()
                 };
-                cx.open_window(opts, move |_win, cx| {
+                cx.open_window(opts, move |win, cx| {
+                    win.set_window_title("Properties");
                     cx.new(|cx| {
                         crate::ui::components::dialogs_panels::PropertiesWindow::new(
                             parent_view,

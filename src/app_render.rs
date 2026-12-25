@@ -92,6 +92,17 @@ impl Render for AppWindow {
             let tc = nav_read.tabs.tabs.len();
             let pc = nav_read.tabs.tabs.iter().filter(|t| t.pinned).count();
             let active_idx = nav_read.tabs.active_tab_index;
+            let active_title = nav_read
+                .tabs
+                .tabs
+                .get(active_idx)
+                .map(crate::ui::components::tab_bar::tab_display_label)
+                .unwrap_or_else(|| "Files".to_string());
+            let native_title = format!("Files — {active_title}");
+            if self.last_window_title != native_title {
+                window.set_window_title(&native_title);
+                self.last_window_title = native_title;
+            }
             let sig = (
                 f32::from(win_bounds.origin.x).round() as i32,
                 f32::from(win_bounds.origin.y).round() as i32,
@@ -104,12 +115,6 @@ impl Render for AppWindow {
                 (self.state.tab_drag.scroll_offset * 10.0).round() as i32,
             );
             if self.last_registry_sig != Some(sig) || self.state.tab_drag.is_dragging {
-                let active_title = nav_read
-                    .tabs
-                    .tabs
-                    .get(active_idx)
-                    .map(crate::ui::components::tab_bar::tab_display_label)
-                    .unwrap_or_else(|| "Files".to_string());
                 self.last_registry_sig = Some(sig);
                 crate::ui::components::tab_interactions::WindowTabRegistry::upsert(
                     crate::ui::components::tab_interactions::RegisteredWindowInfo {

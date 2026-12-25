@@ -411,7 +411,8 @@ impl AppWindow {
                 window_background,
                 ..Default::default()
             };
-            cx.open_window(opts, move |_win, cx| {
+            cx.open_window(opts, move |win, cx| {
+                win.set_window_title("Preview");
                 cx.new(|cx| crate::ui::components::dialogs_panels::PeekWindow::new(parent_view, cx))
             })
             .detach();
