@@ -1220,4 +1220,110 @@ impl AppWindow {
             })
             .detach();
     }
+
+    /// Calculate sizes for every folder in the active pane on demand, stopping immediately if
+    /// the user navigates away (cooperative `CancelGuard`, mirroring `Files-community/CalculateFolderSizeAction.cs`).
+    pub fn calculate_folder_sizes_on_demand(&mut self, cx: &mut Context<Self>) {
+        let pane_focus = self.state.active_pane_focus();
+        let is_secondary = matches!(
+            pane_focus,
+            crate::core::navigation_manager::PaneFocus::Secondary
+        );
+        let cancel_token = if is_secondary {
+            self.state.nav_cancel_guard_secondary.token()
+        } else {
+            self.state.nav_cancel_guard.token()
+        };
+        let folders: Vec<(usize, std::path::PathBuf)> = self
+            .state
+            .pane_view(pane_focus)
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| matches!(it.file_type, crate::storage::storage::FileType::Directory))
+            .map(|(i, it)| (i, it.path.as_path().to_path_buf()))
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let mut results = Vec::new();
+            for (idx, path) in folders {
+                if cancel_token.is_cancelled() {
+                    break;
+                }
+                let size = crate::storage::folder_size::compute_and_store(&path);
+                results.push((idx, path, size));
+            }
+            results
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let computed = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    let count = computed.len();
+                    if count == 0 {
+                        return;
+                    }
+                    let view = this.state.pane_view_mut(pane_focus);
+                    for (idx, path, size) in computed {
+                        if let Some(item) = view.items.get_mut(idx)
+                            && item.path.as_path() == path.as_path()
+                        {
+                            item.size = size;
+                        }
+                    }
+                    view.bump_items_revision();
+                    let updated = view.items.clone();
+                    this.state.pane_file_items(pane_focus).update(cx, |m, _| {
+                        m.items = updated;
+                    });
+                    this.push_toast(
+                        format!("Calculated sizes for {count} folder(s)"),
+                        ToastSeverity::Info,
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Initialize a new Git repository in the active pane's current folder (`git init`).
+    pub fn git_init_current_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = self.state.active_view().primary_path.as_path().to_path_buf();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            git2::Repository::init(&dir).map(|_| dir)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(_) => {
+                        this.push_toast(
+                            "Initialized Git repository".to_string(),
+                            ToastSeverity::Success,
+                            cx,
+                        );
+                        this.refresh(cx);
+                    }
+                    Err(e) => this.push_toast(
+                        format!("git init failed: {e}"),
+                        ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    /// One-click Git Sync (`pull` then `push`) in the current repository.
+    pub fn git_sync_current_folder(&mut self, cx: &mut Context<Self>) {
+        self.run_git_sync_action("pull", cx);
+        self.run_git_sync_action("push", cx);
+    }
 }

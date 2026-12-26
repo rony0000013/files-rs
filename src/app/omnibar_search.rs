@@ -914,7 +914,22 @@ impl AppWindow {
                     return;
                 }
 
-                let expanded = crate::domain::search::expand_path_input(&raw);
+                let normalized = normalize_omnibar_path(&raw);
+                let custom_aliases = self
+                    .state
+                    .settings
+                    .read(cx)
+                    .config()
+                    .preferences
+                    .folder_aliases
+                    .clone();
+                let expanded = if let Some(alias_path) =
+                    resolve_folder_alias(&normalized, &custom_aliases)
+                {
+                    alias_path.to_string_lossy().into_owned()
+                } else {
+                    crate::domain::search::expand_path_input(&normalized)
+                };
                 self.state.nav_bar.exit_search_or_palette();
                 if !expanded.is_empty() {
                     if expanded.eq_ignore_ascii_case("settings") {
@@ -959,4 +974,88 @@ impl AppWindow {
         self.state.main_view.search_state.is_searching
     }
 
+}
+
+/// Strip surrounding single/double quotes and whitespace from pasted Omnibar paths (`Files v4.4 #19415`).
+pub fn normalize_omnibar_path(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s[1..s.len() - 1].trim().to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Resolve built-in (`@home`, `@desktop`, `@downloads`, `@documents`, `@pictures`, `@music`, `@videos`, `@temp`)
+/// or user-configured `folder_aliases` (supporting subpaths like `@downloads/sub`).
+pub fn resolve_folder_alias(
+    raw: &str,
+    custom: &std::collections::HashMap<String, String>,
+) -> Option<std::path::PathBuf> {
+    let s = raw.trim();
+    if !s.starts_with('@') {
+        return None;
+    }
+    let (alias_part, sub_part) = match s.find(['/', '\\']) {
+        Some(idx) => (&s[..idx], Some(&s[idx + 1..])),
+        None => (s, None),
+    };
+    let lower = alias_part.to_ascii_lowercase();
+    let base: std::path::PathBuf = if let Some(mapped) = custom
+        .iter()
+        .find(|(k, _)| {
+            let kl = k.to_ascii_lowercase();
+            kl == lower || format!("@{kl}") == lower
+        })
+        .map(|(_, v)| v)
+    {
+        std::path::PathBuf::from(mapped)
+    } else {
+        match lower.as_str() {
+            "@home" => dirs::home_dir()?,
+            "@desktop" => dirs::desktop_dir()?,
+            "@downloads" => dirs::download_dir()?,
+            "@documents" => dirs::document_dir()?,
+            "@pictures" => dirs::picture_dir()?,
+            "@music" => dirs::audio_dir()?,
+            "@videos" => dirs::video_dir()?,
+            "@temp" => std::env::temp_dir(),
+            _ => return None,
+        }
+    };
+    if let Some(sub) = sub_part.filter(|x| !x.is_empty()) {
+        Some(base.join(sub))
+    } else {
+        Some(base)
+    }
+}
+
+#[cfg(test)]
+mod omnibar_alias_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn test_normalize_omnibar_path_strips_quotes() {
+        assert_eq!(normalize_omnibar_path(r#"  "C:\My Folder\a.txt"  "#), r"C:\My Folder\a.txt");
+        assert_eq!(normalize_omnibar_path("'/tmp/test'"), "/tmp/test");
+        assert_eq!(normalize_omnibar_path("plain/path"), "plain/path");
+    }
+
+    #[::core::prelude::v1::test]
+    fn test_resolve_folder_alias_custom_and_subpath() {
+        let mut custom = std::collections::HashMap::new();
+        custom.insert("work".to_string(), r"C:\Projects\Work".to_string());
+        assert_eq!(
+            resolve_folder_alias("@work", &custom).unwrap(),
+            std::path::PathBuf::from(r"C:\Projects\Work")
+        );
+        assert_eq!(
+            resolve_folder_alias("@work/docs", &custom).unwrap(),
+            std::path::PathBuf::from(r"C:\Projects\Work").join("docs")
+        );
+        assert!(resolve_folder_alias("@temp", &custom).is_some());
+        assert!(resolve_folder_alias("not_an_alias", &custom).is_none());
+    }
 }

@@ -659,6 +659,33 @@ impl SidebarView {
                     .child(title.to_string()),
             );
 
+        if section_id == SectionId::Network && !reorder_mode {
+            let v_conn = view.clone();
+            header = header.child(
+                div()
+                    .id("sidebar-network-connect-btn")
+                    .ml_auto()
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                    .text_size(px(11.0))
+                    .font_family(UiConstants::FONT_ICONS)
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        v_conn.update(cx, |this, cx| {
+                            this.open_connect_remote_dialog(cx);
+                        });
+                    })
+                    .child("\u{E710}"),
+            );
+        }
+
         if reorder_mode {
             let visible_count = state
                 .sections

@@ -566,6 +566,73 @@ impl crate::ui::components::dialogs::DialogsView {
                 && let Some(ref p) = selected_path
             {
                 let target_pb = p.as_path().to_path_buf();
+                if crate::platform::windows::install_service::InstallService::is_supported_package(
+                    p.as_path(),
+                ) {
+                    let pkg_pb = target_pb.clone();
+                    let v_inst = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E896}",
+                            "Install",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let pp = pkg_pb.clone();
+                                v_inst.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.install_package_action(pp, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+                if p.as_path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("ps1"))
+                {
+                    let ps_pb = target_pb.clone();
+                    let v_ps = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E756}",
+                            "Run with PowerShell",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let sp = ps_pb.clone();
+                                v_ps.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.run_with_powershell_action(sp, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+                if crate::storage::archive_service::ArchiveService::is_supported_archive(p.as_path())
+                {
+                    let arch_pb = target_pb.clone();
+                    let v_ext = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{F012}",
+                            "Extract Here (Smart)",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let ap = arch_pb.clone();
+                                v_ext.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.extract_archive_here_smart(ap, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
                 let v_pin_start = v_close.clone();
                 items.push(
                     Self::context_menu_row(
@@ -1009,6 +1076,26 @@ impl crate::ui::components::dialogs::DialogsView {
 
             items.push(Self::context_menu_separator().into_any_element());
             items_acc_h += 7.0;
+
+            // Calculate Folder Sizes on demand (background menu — Files v4.4 CalculateFolderSizeAction)
+            items.push(
+                Self::context_menu_row(
+                    "\u{E9F9}",
+                    "Calculate folder sizes",
+                    MenuTrailing::None,
+                    {
+                        let v = v_close.clone();
+                        move |_, _, cx| {
+                            v.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.calculate_folder_sizes_on_demand(cx);
+                            });
+                        }
+                    },
+                )
+                .into_any_element(),
+            );
+            items_acc_h += 32.0;
 
             // Open in Terminal (Ctrl+`)
             if ctx_show_open_terminal {

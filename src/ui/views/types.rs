@@ -1038,6 +1038,9 @@ pub struct MainViewState {
     pub sort: SortState,
     /// Filter text (shown in filter header)
     pub filter_text: String,
+    /// Active drag-select target state for checkboxes (`Some(true)` = check, `Some(false)` = uncheck)
+    #[serde(skip)]
+    pub checkbox_drag_target: Option<bool>,
     /// Show dot-prefixed files
     pub show_dot_files: bool,
     /// Show hidden (system-hidden) files

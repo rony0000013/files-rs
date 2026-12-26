@@ -447,6 +447,7 @@ impl Render for AppWindow {
                                                 &state.tab_drag,
                                                 state.is_maximized,
                                                 f32::from(live_size.width),
+                                                state.settings.read(cx).config().appearance.show_tab_actions,
                                             )
                                             .into_any_element()
                                         };

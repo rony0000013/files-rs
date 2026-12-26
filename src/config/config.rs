@@ -601,6 +601,9 @@ pub struct UserPreferences {
     /// and files are accessible once for the entire app session.
     #[serde(default)]
     pub always_run_as_admin: bool,
+    /// User-defined folder aliases (`@work` -> `C:\Projects\Work`) for Omnibar quick jump.
+    #[serde(default)]
+    pub folder_aliases: std::collections::HashMap<String, String>,
 }
 
 impl Default for UserPreferences {
@@ -639,6 +642,7 @@ impl Default for UserPreferences {
             use_classic_properties_dialog: false,
             open_properties_in_separate_window: false,
             always_run_as_admin: false,
+            folder_aliases: std::collections::HashMap::new(),
         }
     }
 }

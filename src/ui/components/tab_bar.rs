@@ -312,6 +312,7 @@ impl TabBarView {
         tab_drag: &crate::app_state::TabDragState,
         is_maximized: bool,
         window_width: f32,
+        show_tab_actions: bool,
     ) -> impl IntoElement {
         let tab_count = state.tabs.tabs.len();
         let pinned_count = state.tabs.tabs.iter().filter(|t| t.pinned).count();
@@ -1168,7 +1169,7 @@ impl TabBarView {
             // Scrollable overflow strip: `#tab-strip` is a fixed-width clipped viewport, and its
             // inner track has `.flex_shrink_0().w(px(metrics.total_tabs_w))` so Taffy never shrinks
             // the tabs below `tab_w`!
-            bar.child(actions_btn)
+            bar.children(show_tab_actions.then_some(actions_btn))
                 .child(scroll_l)
                 .child(
                     div()
@@ -1224,7 +1225,7 @@ impl TabBarView {
                 .children(in_strip_drag_pill)
                 .child(caption)
         } else {
-            bar.child(actions_btn)
+            bar.children(show_tab_actions.then_some(actions_btn))
                 .child(
                     div()
                         .id("tab-strip")

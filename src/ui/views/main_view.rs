@@ -35,6 +35,7 @@ impl MainViewState {
             selected_indices: HashSet::default(),
             sort: SortState::default(),
             filter_text: String::new(),
+            checkbox_drag_target: None,
             show_dot_files: false,
             show_hidden_files: false,
             show_extensions: true,

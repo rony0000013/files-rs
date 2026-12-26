@@ -402,6 +402,57 @@ impl SidebarState {
         self.apply_section_item_orders(&config.sidebar.section_item_order);
     }
 
+    #[cfg(windows)]
+    pub fn apply_mtp_and_network_items(
+        &mut self,
+        mtp_devices: &[crate::platform::windows::mtp_device_service::MtpDeviceInfo],
+        net_locations: &[crate::core::network_locations_service::NetworkLocation],
+    ) {
+        if let Some(sec) = self.sections.iter_mut().find(|s| s.id == SectionId::ThisPc) {
+            for dev in mtp_devices {
+                let Some(ref shell_path) = dev.shell_path else {
+                    continue;
+                };
+                let fp = FilesPath::new(shell_path);
+                let exists = sec.items.iter().any(|it| {
+                    matches!(&it.id, SidebarItemId::Pinned(p) | SidebarItemId::Drive { root: p, .. } if p == &fp)
+                });
+                if !exists {
+                    sec.items.push(SidebarItem {
+                        id: SidebarItemId::Pinned(fp),
+                        label: dev.name.clone(),
+                        icon: "\u{E8EA}".to_string(),
+                        badge: None,
+                    });
+                }
+            }
+        }
+        if let Some(sec) = self.sections.iter_mut().find(|s| s.id == SectionId::Network) {
+            for loc in net_locations {
+                let fp = FilesPath::new(&loc.path);
+                let exists = sec.items.iter().any(|it| {
+                    matches!(&it.id, SidebarItemId::Pinned(p) if p == &fp)
+                });
+                if !exists {
+                    sec.items.push(SidebarItem {
+                        id: SidebarItemId::Pinned(fp),
+                        label: loc.name.clone(),
+                        icon: "\u{E8CE}".to_string(),
+                        badge: None,
+                    });
+                }
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn apply_mtp_and_network_items(
+        &mut self,
+        _mtp_devices: &[()],
+        _net_locations: &[()],
+    ) {
+    }
+
     #[cfg(not(windows))]
     pub fn apply_async_hydration(
         &mut self,

@@ -797,17 +797,17 @@ impl AppWindow {
                 crate::platform::windows::quick_access_service::update_quick_access_cache(
                     qa_pins.clone(),
                 );
-                let _mtp_devices =
+                let mtp_devices =
                     crate::platform::windows::mtp_device_service::MtpDeviceService::enumerate_devices()
                         .unwrap_or_default();
                 let mut net_svc =
                     crate::core::network_locations_service::NetworkLocationsService::new();
-                let _net_locations = net_svc.enumerate();
-                (drives, cloud, wsl_distros, wsl_running, qa_pins)
+                let net_locations = net_svc.enumerate();
+                (drives, cloud, wsl_distros, wsl_running, qa_pins, mtp_devices, net_locations)
             });
             cx.foreground_executor()
                 .spawn(async move {
-                    let (drives, cloud, wsl_distros, wsl_running, qa_pins) = bg.await;
+                    let (drives, cloud, wsl_distros, wsl_running, qa_pins, mtp_devices, net_locations) = bg.await;
                     let should_index_drives = weak
                         .update(&mut async_cx, |this, cx| {
                             this.state.main_view.cached_drives = drives.clone();
@@ -821,6 +821,9 @@ impl AppWindow {
                                 wsl_running,
                                 &qa_pins,
                             );
+                            this.state
+                                .sidebar
+                                .apply_mtp_and_network_items(&mtp_devices, &net_locations);
                             this.load_sidebar_shell_icons(cx);
                             cx.notify();
                             is_primary_launch_window && cfg.view.index_all_drives_folder_sizes
@@ -1435,6 +1438,131 @@ impl AppWindow {
                     Ok(_) => this.refresh(cx),
                     Err(e) => this.push_toast(
                         format!("Template create failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    /// Install a font, certificate, or INF driver using `InstallService` off-thread.
+    pub fn install_package_action(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let svc = crate::platform::windows::install_service::InstallService::new();
+            crate::core::transfer::io_handle().block_on(svc.install(&path))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(r) if r.success => this.push_toast(
+                        "Package installed".to_string(),
+                        crate::ui::components::status_center::ToastSeverity::Success,
+                        cx,
+                    ),
+                    Ok(r) => this.push_toast(
+                        r.error_message
+                            .unwrap_or_else(|| "Install failed".to_string()),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                    Err(e) => this.push_toast(
+                        format!("Install failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    /// Run a PowerShell `.ps1` script in a visible terminal (`Files-community v4.4 RunWithPowershellAction`).
+    pub fn run_with_powershell_action(
+        &mut self,
+        path: std::path::PathBuf,
+        _cx: &mut Context<Self>,
+    ) {
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoExit", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&path)
+                .spawn();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            self.push_toast(
+                "Run with PowerShell is only supported on Windows".to_string(),
+                crate::ui::components::status_center::ToastSeverity::Info,
+                cx,
+            );
+        }
+    }
+
+    /// Smart-extract an archive: extracts directly into parent if it has 1 top-level root entry,
+    /// otherwise extracts into `<parent>/<raw_file_stem>/` (`Files-community DecompressArchiveHereSmart`).
+    pub fn extract_archive_here_smart(
+        &mut self,
+        archive: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(parent) = archive.parent().map(|p| p.to_path_buf()) else {
+            return;
+        };
+        let raw_stem = archive
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "extracted".to_string());
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            use crate::storage::archive_service::{
+                ArchiveSafetyPolicy, ArchiveService, ExtractOptions,
+            };
+            let inv = ArchiveService::list_entries_detailed(&archive, None)?;
+            let mut roots = std::collections::HashSet::new();
+            for e in inv.entries.iter() {
+                if let Some(first) = e.relative_path.split(['/', '\\']).find(|seg| !seg.is_empty()) {
+                    roots.insert(first.to_string());
+                }
+            }
+            let dest = if roots.len() <= 1 {
+                parent
+            } else {
+                parent.join(&raw_stem)
+            };
+            let _ = std::fs::create_dir_all(&dest);
+            let opts = ExtractOptions {
+                archive_path: archive,
+                destination: dest.clone(),
+                selected_entries: None,
+                create_subfolder: false,
+                overwrite: false,
+                password: None,
+                policy: ArchiveSafetyPolicy::default(),
+            };
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            ArchiveService::extract_archive_with_options(&opts, |_| {}, &cancel)?;
+            Ok::<_, anyhow::Error>(dest)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(dest) => {
+                        this.push_toast(
+                            format!("Extracted to {}", dest.display()),
+                            crate::ui::components::status_center::ToastSeverity::Success,
+                            cx,
+                        );
+                        this.refresh(cx);
+                    }
+                    Err(e) => this.push_toast(
+                        format!("Smart extract failed: {e}"),
                         crate::ui::components::status_center::ToastSeverity::Warning,
                         cx,
                     ),

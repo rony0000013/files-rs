@@ -1213,6 +1213,23 @@ impl AppWindow {
             }
             return;
         }
+
+        // Ctrl+I toggles the inline Filter Header bar (`Files-community ToggleFilterHeader` / Dolphin `Ctrl+I`)
+        if keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift
+            && keystroke.key.as_str().eq_ignore_ascii_case("i")
+        {
+            let pane_focus = self.state.active_pane_focus();
+            let view = self.state.pane_view_mut(pane_focus);
+            view.show_filter_bar = !view.show_filter_bar;
+            if !view.show_filter_bar && !view.filter_text.is_empty() {
+                view.filter_text.clear();
+                view.bump_items_revision();
+            }
+            cx.notify();
+            return;
+        }
         if self.state.status_bar.git_popover_open {
             use crate::ui::components::text_input::{
                 TextInputKeyOptions, TextInputKeyOutcome, TextInputMode,
