@@ -610,6 +610,12 @@ pub struct UserPreferences {
     /// Show subtle file age color dots next to modified dates in Details view.
     #[serde(default)]
     pub show_age_indicators: bool,
+    /// Show a floating XYplorer-style hover box preview card when hovering files.
+    #[serde(default)]
+    pub show_hover_preview: bool,
+    /// Tint filenames by extension category in Details view.
+    #[serde(default)]
+    pub color_filter_extensions: bool,
 }
 
 impl Default for UserPreferences {
@@ -650,6 +656,8 @@ impl Default for UserPreferences {
             always_run_as_admin: false,
             folder_aliases: std::collections::HashMap::new(),
             show_age_indicators: false,
+            show_hover_preview: false,
+            color_filter_extensions: false,
         }
     }
 }

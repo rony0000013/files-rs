@@ -404,6 +404,9 @@ pub struct AppState {
     pub terminal_input: crate::ui::components::text_input::TextInputState,
     /// Executed command history for the F4 terminal drawer: `(cmd, output, is_err)`
     pub terminal_history: Vec<(String, String, bool)>,
+    /// Floating hover preview card state: `(path, name, size, mouse_pos)`
+    pub hover_preview_item:
+        Option<(std::path::PathBuf, String, u64, gpui::Point<gpui::Pixels>)>,
 }
 
 impl AppState {
@@ -521,6 +524,7 @@ impl AppState {
             terminal_drawer_focused: false,
             terminal_input: crate::ui::components::text_input::TextInputState::new(""),
             terminal_history: Vec::new(),
+            hover_preview_item: None,
         }
     }
 

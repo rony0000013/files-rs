@@ -1648,6 +1648,7 @@ impl DialogsView {
         let v_lr = view.clone();
         let v_rl = view.clone();
         let v_tw = view.clone();
+        let v_dry = view.clone();
 
         let body = if loading {
             div()
@@ -1822,6 +1823,15 @@ impl DialogsView {
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
+                    .child(Self::build_button(
+                        "Preview (Dry Run)",
+                        false,
+                        move |_, _, cx| {
+                            v_dry.update(cx, |this, cx| {
+                                this.preview_folder_sync(SyncDirection::TwoWayNewest, cx);
+                            });
+                        },
+                    ))
                     .child(Self::build_button(
                         if syncing { "Syncing..." } else { "Mirror L → R" },
                         false,

@@ -1491,10 +1491,28 @@ impl AppWindow {
             .detach();
     }
 
-    /// Execute a non-destructive folder sync off-thread for the currently open FolderSync dialog.
+    /// Execute a non-destructive folder sync (or dry-run preview) off-thread for the FolderSync dialog.
     pub fn run_folder_sync(
         &mut self,
         direction: files_core::folder_sync::SyncDirection,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_folder_sync_inner(direction, false, cx);
+    }
+
+    /// Run a non-mutating dry-run preview for the currently open FolderSync dialog.
+    pub fn preview_folder_sync(
+        &mut self,
+        direction: files_core::folder_sync::SyncDirection,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_folder_sync_inner(direction, true, cx);
+    }
+
+    fn run_folder_sync_inner(
+        &mut self,
+        direction: files_core::folder_sync::SyncDirection,
+        dry_run: bool,
         cx: &mut Context<Self>,
     ) {
         let (left_dir, right_dir, report_clone) = match &mut self.state.active_dialog {
@@ -1523,10 +1541,15 @@ impl AppWindow {
                 &right_dir,
                 &report_clone,
                 direction,
-                false,
+                dry_run,
             );
-            let refreshed =
-                files_core::folder_sync::compare_directories(&left_dir, &right_dir, 10_000);
+            let refreshed = if dry_run {
+                None
+            } else {
+                Some(files_core::folder_sync::compare_directories(
+                    &left_dir, &right_dir, 10_000,
+                ))
+            };
             (summary, refreshed)
         });
         cx.foreground_executor()
@@ -1543,19 +1566,31 @@ impl AppWindow {
                     {
                         *syncing = false;
                         *summary = Some(exec_summary.clone());
-                        match refreshed {
-                            Ok(r) => *report = Some(r),
-                            Err(e) => *error = Some(e),
+                        if let Some(ref_res) = refreshed {
+                            match ref_res {
+                                Ok(r) => *report = Some(r),
+                                Err(e) => *error = Some(e),
+                            }
                         }
                     }
-                    this.refresh(cx);
-                    this.push_toast(
+                    if !dry_run {
+                        this.refresh(cx);
+                    }
+                    let msg = if dry_run {
+                        format!(
+                            "Dry run preview: {} to copy, {} to update, {} skipped",
+                            exec_summary.copied, exec_summary.updated, exec_summary.skipped
+                        )
+                    } else {
                         format!(
                             "Folder sync complete: {} copied, {} updated, {} error(s)",
                             exec_summary.copied,
                             exec_summary.updated,
                             exec_summary.errors.len()
-                        ),
+                        )
+                    };
+                    this.push_toast(
+                        msg,
                         if exec_summary.errors.is_empty() {
                             crate::ui::components::status_center::ToastSeverity::Info
                         } else {
@@ -1665,6 +1700,22 @@ impl AppWindow {
                 });
             })
             .detach();
+    }
+
+    /// Clear all paths from a named virtual collection (drop stack).
+    pub fn clear_collection(&mut self, name: String, cx: &mut Context<Self>) {
+        let settings = self.state.settings.clone();
+        let col_name = name.clone();
+        settings.update(cx, |s, _cx| {
+            s.config.collections.remove(&col_name);
+            let _ = s.config.save();
+        });
+        self.push_toast(
+            format!("Cleared collection \"{name}\""),
+            crate::ui::components::status_center::ToastSeverity::Info,
+            cx,
+        );
+        cx.notify();
     }
 
     /// Toggle the embedded F4 tracking terminal/command drawer.

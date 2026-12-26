@@ -1047,6 +1047,12 @@ pub struct MainViewState {
     /// Show subtle 6px file age color dots next to modified dates in Details view
     #[serde(skip)]
     pub show_age_indicators: bool,
+    /// Show floating XYplorer-style hover box preview on row hover
+    #[serde(skip)]
+    pub show_hover_preview: bool,
+    /// Tint filenames by extension category in Details view
+    #[serde(skip)]
+    pub color_filter_extensions: bool,
     /// Show dot-prefixed files
     pub show_dot_files: bool,
     /// Show hidden (system-hidden) files

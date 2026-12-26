@@ -974,6 +974,79 @@ impl AppWindow {
         self.state.main_view.search_state.is_searching
     }
 
+    /// Feed current Omnibar search/path suggestions into the active pane as a virtual flat list
+    /// (Total Commander / DOpus "Feed to Listbox" parity).
+    pub fn feed_search_results_to_pane(&mut self, cx: &mut Context<Self>) {
+        use crate::ui::components::navigation_bar::SuggestionKind;
+        let paths: Vec<std::path::PathBuf> = self
+            .state
+            .nav_bar
+            .suggestions
+            .iter()
+            .filter_map(|s| match &s.kind {
+                SuggestionKind::SearchItem { path, .. } | SuggestionKind::Path { path } => {
+                    Some(path.as_path().to_path_buf())
+                }
+                _ => None,
+            })
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let pane_focus = self.state.active_pane_focus();
+        self.state.nav_bar.exit_search_or_palette();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let mut items = Vec::with_capacity(paths.len());
+            for p in paths {
+                let Ok(meta) = std::fs::metadata(&p) else {
+                    continue;
+                };
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                items.push(crate::domain::metadata::FileItem {
+                    name,
+                    path: crate::core::path_util::FilesPath::from(p),
+                    file_type: if meta.is_dir() {
+                        crate::storage::storage::FileType::Directory
+                    } else {
+                        crate::storage::storage::FileType::File
+                    },
+                    size: if meta.is_dir() { 0 } else { meta.len() },
+                    is_hidden: false,
+                    is_system: false,
+                    modified: meta.modified().ok(),
+                    created: meta.created().ok(),
+                    tags: Vec::new(),
+                    cloud_status: Default::default(),
+                });
+            }
+            items
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let items = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    let count = items.len();
+                    let view = this.state.pane_view_mut(pane_focus);
+                    view.items = items;
+                    view.selected_indices.clear();
+                    view.branch_view_active = true;
+                    view.bump_items_revision();
+                    this.push_toast(
+                        format!("Fed {count} search result(s) to pane"),
+                        crate::ui::components::status_center::ToastSeverity::Info,
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
 }
 
 /// Strip surrounding single/double quotes and whitespace from pasted Omnibar paths (`Files v4.4 #19415`).

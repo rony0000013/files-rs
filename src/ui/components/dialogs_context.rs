@@ -1187,6 +1187,55 @@ impl crate::ui::components::dialogs::DialogsView {
             items_acc_h += 32.0;
 
             // Git Init / Git Sync / Open Repo in IDE (background menu)
+            let has_quick_col = view
+                .read(_cx)
+                .state
+                .settings
+                .read(_cx)
+                .config
+                .collections
+                .get("Quick Collection")
+                .is_some_and(|v| !v.is_empty());
+            if has_quick_col {
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E728}",
+                        "Open Quick Collection",
+                        MenuTrailing::None,
+                        {
+                            let v = v_close.clone();
+                            move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.open_collection("Quick Collection".to_string(), cx);
+                                });
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E74D}",
+                        "Clear Quick Collection",
+                        MenuTrailing::None,
+                        {
+                            let v = v_close.clone();
+                            move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.clear_collection("Quick Collection".to_string(), cx);
+                                });
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
+
             let is_git_repo = cur_dir
                 .ancestors()
                 .any(|dir| dir.join(".git").exists());

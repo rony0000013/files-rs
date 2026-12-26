@@ -38,6 +38,8 @@ impl MainViewState {
             checkbox_drag_target: None,
             branch_view_active: false,
             show_age_indicators: false,
+            show_hover_preview: false,
+            color_filter_extensions: false,
             show_dot_files: false,
             show_hidden_files: false,
             show_extensions: true,

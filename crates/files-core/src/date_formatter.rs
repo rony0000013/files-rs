@@ -33,6 +33,17 @@ impl RelativeDateFormatter {
         }
     }
 
+    /// Format a SystemTime as a relative string ONLY when younger than 24 hours;
+    /// timestamps >= 24 hours old freeze to a static `YYYY-MM-DD` date so rows
+    /// older than a day never re-format on clock ticks (`Files-community 9b24aec`).
+    pub fn format_relative_24h_cap(&self, time: SystemTime) -> String {
+        match SystemTime::now().duration_since(time) {
+            Ok(duration) if duration.as_secs() < 86_400 => self.format_duration(duration),
+            Ok(_) => self.format_standard_date(time),
+            Err(_) => "Earlier".to_string(),
+        }
+    }
+
     /// Format a duration since now as a relative string.
     /// Duration is assumed to be in the past.
     pub fn format_duration(&self, duration: Duration) -> String {
@@ -388,5 +399,17 @@ mod tests {
         let now = SystemTime::now();
         let just_under_week = now - Duration::from_secs(518400); // 6 days
         assert_eq!(formatter.format(just_under_week), "6 days ago");
+    }
+
+    #[test]
+    fn test_format_relative_24h_cap_freezes_older_dates() {
+        let formatter = RelativeDateFormatter::new();
+        let now = SystemTime::now();
+        let two_hours_ago = now - Duration::from_secs(7_200);
+        assert_eq!(formatter.format_relative_24h_cap(two_hours_ago), "2 hours ago");
+
+        let two_days_ago = now - Duration::from_secs(2 * 86_400);
+        let frozen = formatter.format_relative_24h_cap(two_days_ago);
+        assert!(!frozen.contains("ago"), "Expected static date >=24h, got: {frozen}");
     }
 }

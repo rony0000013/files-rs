@@ -1225,6 +1225,7 @@ impl Render for AppWindow {
                         }
                         this.state.main_view.checkbox_drag_target = None;
                         this.state.secondary_view.checkbox_drag_target = None;
+                        this.state.hover_preview_item = None;
                         if let Some(DialogType::CustomProperties { ref mut state }) =
                             this.state.active_dialog
                             && state.drag_anchor.is_some()
@@ -1836,6 +1837,63 @@ impl Render for AppWindow {
                 &state.status_bar,
                 cx.entity(),
             ));
+        }
+
+        if let Some((ref hp_path, ref hp_name, hp_size, hp_pos)) = state.hover_preview_item {
+            let vp_w: f32 = live_size.width.into();
+            let vp_h: f32 = live_size.height.into();
+            let card_w = 240.0f32;
+            let px_x: f32 = hp_pos.x.into();
+            let px_y: f32 = hp_pos.y.into();
+            let left = (px_x + 18.0).min((vp_w - card_w - 12.0).max(8.0));
+            let top = (px_y + 18.0).min((vp_h - 210.0).max(8.0));
+            let is_img = hp_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| {
+                    matches!(
+                        e.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+                    )
+                });
+            let mut card = div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(card_w))
+                .p(px(8.0))
+                .rounded(px(8.0))
+                .bg(rgba(0x1E1E1EF2u32))
+                .border(px(1.0))
+                .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                .flex()
+                .flex_col()
+                .gap(px(6.0));
+            if is_img {
+                card = card.child(
+                    gpui::img(hp_path.clone())
+                        .w(px(card_w - 16.0))
+                        .h(px(140.0))
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .rounded(px(4.0)),
+                );
+            }
+            card = card
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .child(hp_name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .child(crate::ui::components::status_bar::format_size(hp_size)),
+                );
+            base = base.child(card);
         }
 
         static SHOW_FPS_ENV: OnceLock<bool> = OnceLock::new();

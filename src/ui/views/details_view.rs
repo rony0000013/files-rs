@@ -174,6 +174,28 @@ impl MainView {
                             }
                         } else if is_hover_select {
                             this.handle_item_hover(idx, cx);
+                        } else if this.state.pane_view(pane_focus).show_hover_preview && !is_dir {
+                            let same = this
+                                .state
+                                .hover_preview_item
+                                .as_ref()
+                                .is_some_and(|(p, _, _, _)| p == p_drop.as_path());
+                            if !same {
+                                let size = this
+                                    .state
+                                    .pane_view(pane_focus)
+                                    .items
+                                    .get(idx)
+                                    .map(|i| i.size)
+                                    .unwrap_or(0);
+                                this.state.hover_preview_item = Some((
+                                    p_drop.as_path().to_path_buf(),
+                                    n_drop.clone(),
+                                    size,
+                                    ev.position,
+                                ));
+                                cx.notify();
+                            }
                         }
                     });
                 }
@@ -421,7 +443,14 @@ impl MainView {
                     .gap(px(6.0))
                     .text_size(px(effective_name_size))
                     .line_height(px(name_line_h))
-                    .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                    .text_color(rgb(
+                        if main_state.color_filter_extensions && !is_dir {
+                            crate::ui::views::helpers::extension_tint_rgb(&ext)
+                                .unwrap_or(UiConstants::TEXT_PRIMARY_RGB)
+                        } else {
+                            UiConstants::TEXT_PRIMARY_RGB
+                        },
+                    ))
                     .child(if renaming_idx == Some(idx) {
                         crate::ui::views::helpers::render_inline_rename_single(
                             &main_state.rename_input,

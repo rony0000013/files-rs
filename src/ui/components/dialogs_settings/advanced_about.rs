@@ -831,6 +831,18 @@ impl crate::ui::components::dialogs::DialogsView {
                 },
             ))
             .child({
+                let v_logs = view.clone();
+                Self::settings_clickable_card(
+                    Some("\u{E838}"),
+                    "Open log folder",
+                    Some("Inspect application logs and diagnostics"),
+                    "\u{E8A7}",
+                    move |_, _, cx| {
+                        v_logs.update(cx, |this, cx| this.open_log_file_location(cx));
+                    },
+                )
+            })
+            .child({
                 let v_upd = view.clone();
                 Self::settings_clickable_card(
                     Some("\u{E895}"),

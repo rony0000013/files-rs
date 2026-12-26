@@ -1264,6 +1264,19 @@ impl AppWindow {
             return;
         }
 
+        // Ctrl+Shift+Enter feeds active Omnibar search suggestions into the pane
+        if self.state.active_dialog.is_none()
+            && self.state.nav_bar.show_suggestions
+            && keystroke.modifiers.control
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && (keystroke.key.as_str().eq_ignore_ascii_case("enter")
+                || keystroke.key.as_str().eq_ignore_ascii_case("return"))
+        {
+            self.feed_search_results_to_pane(cx);
+            return;
+        }
+
         // Ctrl+B toggles read-only Branch View (flat recursive folder listing)
         if self.state.active_dialog.is_none()
             && !self.is_any_text_input_active()

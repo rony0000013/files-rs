@@ -393,6 +393,14 @@ impl AppWindow {
                     s.config.preferences.show_age_indicators =
                         !s.config.preferences.show_age_indicators
                 }
+                "show_hover_preview" => {
+                    s.config.preferences.show_hover_preview =
+                        !s.config.preferences.show_hover_preview
+                }
+                "color_filter_extensions" => {
+                    s.config.preferences.color_filter_extensions =
+                        !s.config.preferences.color_filter_extensions
+                }
                 "show_file_extension_warning" => {
                     s.config.preferences.show_file_extension_warning =
                         !s.config.preferences.show_file_extension_warning
@@ -567,6 +575,9 @@ impl AppWindow {
             show_date,
             show_type,
             show_size,
+            show_age_indicators,
+            show_hover_preview,
+            color_filter_extensions,
         ) = {
             let cfg = &self.state.settings.read(cx).config;
             (
@@ -584,6 +595,9 @@ impl AppWindow {
                 cfg.view.show_date_column,
                 cfg.view.show_type_column,
                 cfg.view.show_size_column,
+                cfg.preferences.show_age_indicators,
+                cfg.preferences.show_hover_preview,
+                cfg.preferences.color_filter_extensions,
             )
         };
         for view in [&mut self.state.main_view, &mut self.state.secondary_view] {
@@ -598,6 +612,9 @@ impl AppWindow {
             view.column_visibility.date = show_date;
             view.column_visibility.type_col = show_type;
             view.column_visibility.size = show_size;
+            view.show_age_indicators = show_age_indicators;
+            view.show_hover_preview = show_hover_preview;
+            view.color_filter_extensions = color_filter_extensions;
             if needs_resort {
                 view.apply_sort();
             }
@@ -1915,6 +1932,23 @@ impl AppWindow {
                 });
             })
             .detach();
+    }
+
+    /// Navigate the active pane to the application's log/config directory (creating `logs/` if needed).
+    pub fn open_log_file_location(&mut self, cx: &mut Context<Self>) {
+        let cfg_path = crate::config::config::AppConfig::config_path();
+        let base_dir = cfg_path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        let logs_dir = base_dir.join("logs");
+        let target = if logs_dir.is_dir() {
+            logs_dir
+        } else {
+            let _ = std::fs::create_dir_all(&logs_dir);
+            if logs_dir.is_dir() { logs_dir } else { base_dir }
+        };
+        self.navigate(crate::core::path_util::FilesPath::from(target), cx);
     }
 
 }
