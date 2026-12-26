@@ -1760,6 +1760,7 @@ impl NavigationBarView {
             status,
             false,
             None,
+            "always",
         )
     }
 
@@ -1774,6 +1775,7 @@ impl NavigationBarView {
         status: &crate::ui::components::status_center::StatusCenterState,
         keytips_visible: bool,
         highlighted_btn: Option<&str>,
+        status_center_visibility: &str,
     ) -> impl IntoElement {
         let v_sidebar_toggle = view.clone();
         let v_back = view.clone();
@@ -2565,7 +2567,18 @@ impl NavigationBarView {
                     )),
             )
             .child(address_bar_pill)
-            .child(Self::status_bell(status, v_bell))
+            .children({
+                let show_bell = match status_center_visibility {
+                    "never" => false,
+                    "when_active" => status.active_job_count() > 0 || status.unread_count > 0 || status.is_open,
+                    _ => true,
+                };
+                if show_bell {
+                    Some(Self::status_bell(status, v_bell))
+                } else {
+                    None
+                }
+            })
     }
 
     /// Render the Back / Forward navigation history flyout (`BackHistoryFlyout` / `ForwardHistoryFlyout`

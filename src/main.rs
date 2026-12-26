@@ -101,6 +101,7 @@ fn main() {
         files_rs::ui::constants::ThemePalette::apply_from_appearance(&config.appearance);
         files_rs::ui::views::helpers::set_date_format_mode(&config.preferences.date_format);
         files_rs::ui::components::status_bar::set_size_unit_mode(&config.preferences.size_unit_format);
+        let _crash_reporter = files_rs::core::crash_reporter::CrashReporter::init();
         #[cfg(windows)]
         {
             let backend_bg = config.experimental.render_backend.clone();
@@ -113,6 +114,10 @@ fn main() {
                     tracing::warn!("apply_render_backend failed: {:?}", e);
                 }
             });
+            files_rs::platform::windows::usn_journal::index_drive_background(
+                std::path::PathBuf::from("C:\\"),
+                false,
+            );
         }
         let initial_view_mode = if picker_config_app.is_some() {
             files_rs::config::config::ViewMode::Grid

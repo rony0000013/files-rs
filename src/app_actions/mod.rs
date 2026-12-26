@@ -940,6 +940,17 @@ impl AppWindow {
                 match outcome {
                     TransferOutcome::Done => {
                         progress_engine.complete_job(job_id).await;
+                        if total >= 2 {
+                            let op_str = op_type.to_string();
+                            async_cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let svc = crate::platform::windows::toast_service::ToastService::new();
+                                    let _ = crate::core::transfer::io_handle()
+                                        .block_on(svc.operation_complete(&op_str, total));
+                                })
+                                .detach();
+                        }
                     }
                     TransferOutcome::Cancelled => {
                         this_weak

@@ -6,6 +6,14 @@ pub struct NavigationService;
 
 impl NavigationService {
     pub fn get_parent_path(path: &FilesPath) -> Result<FilesPath> {
+        let raw = path.as_path().to_string_lossy();
+        if crate::storage::remote_vfs::is_remote_uri(&raw) {
+            let parsed = crate::storage::remote_vfs::parse_remote_uri(&raw)?;
+            let parent = parsed
+                .parent()
+                .ok_or_else(|| anyhow!("Remote URI has no parent"))?;
+            return Ok(FilesPath::new(parent.to_uri_string()));
+        }
         let parent = path
             .as_path()
             .parent()
@@ -297,6 +305,13 @@ mod tests {
                 .as_path(),
             PathBuf::from("/home/downloads")
         );
+    }
+
+    #[test]
+    fn test_get_parent_path_remote_uri() {
+        let p = FilesPath::new("s3://my-bucket/folder/sub");
+        let parent = NavigationService::get_parent_path(&p).unwrap();
+        assert_eq!(parent.to_string_lossy(), "s3://my-bucket/folder");
     }
 
     // === Integration Tests ===

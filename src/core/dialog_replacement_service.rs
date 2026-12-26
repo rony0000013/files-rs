@@ -260,18 +260,82 @@ impl DialogReplacementService {
     /// Open a custom "Save File" dialog.
     pub fn show_save_dialog(
         &self,
-        _title: &str,
+        title: &str,
         _filters: &[FileFilter],
-        _default_name: Option<&str>,
+        default_name: Option<&str>,
     ) -> DialogResult {
-        tracing::info!("Showing custom Save dialog (stub — use native dialog)");
-        DialogResult::default()
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            use std::os::windows::process::CommandExt;
+            let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.SaveFileDialog
+$d.Title = $env:FILES_DLG_TITLE
+if ($env:FILES_DLG_DEFAULT) { $d.FileName = $env:FILES_DLG_DEFAULT }
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }
+"#;
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.creation_flags(0x0800_0000)
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .env("FILES_DLG_TITLE", title)
+                .env("FILES_DLG_DEFAULT", default_name.unwrap_or(""));
+            if let Ok(out) = cmd.output()
+                && out.status.success()
+            {
+                let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !path.is_empty() {
+                    return DialogResult {
+                        path: Some(path),
+                        confirmed: true,
+                        filter_index: 0,
+                    };
+                }
+            }
+            DialogResult::default()
+        }
+        #[cfg(not(all(target_os = "windows", not(test))))]
+        {
+            let _ = (title, default_name);
+            DialogResult::default()
+        }
     }
 
     /// Open a custom folder picker dialog.
-    pub fn show_folder_picker(&self, _title: &str, _default_path: Option<&str>) -> DialogResult {
-        tracing::info!("Showing custom Folder Picker dialog (stub — use native dialog)");
-        DialogResult::default()
+    pub fn show_folder_picker(&self, title: &str, default_path: Option<&str>) -> DialogResult {
+        #[cfg(all(target_os = "windows", not(test)))]
+        {
+            use std::os::windows::process::CommandExt;
+            let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.FolderBrowserDialog
+$d.Description = $env:FILES_DLG_TITLE
+if ($env:FILES_DLG_DEFAULT) { $d.SelectedPath = $env:FILES_DLG_DEFAULT }
+if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }
+"#;
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.creation_flags(0x0800_0000)
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .env("FILES_DLG_TITLE", title)
+                .env("FILES_DLG_DEFAULT", default_path.unwrap_or(""));
+            if let Ok(out) = cmd.output()
+                && out.status.success()
+            {
+                let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !path.is_empty() {
+                    return DialogResult {
+                        path: Some(path),
+                        confirmed: true,
+                        filter_index: 0,
+                    };
+                }
+            }
+            DialogResult::default()
+        }
+        #[cfg(not(all(target_os = "windows", not(test))))]
+        {
+            let _ = (title, default_path);
+            DialogResult::default()
+        }
     }
 
     /// Get preferences for a specific dialog type.

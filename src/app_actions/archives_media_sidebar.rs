@@ -1283,4 +1283,157 @@ impl AppWindow {
             })
             .detach();
     }
+
+    /// Open the native Windows Format Drive dialog off-thread (`FormatDriveService`).
+    pub fn format_drive_action(&mut self, drive_letter: char, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let svc = crate::platform::windows::format_drive_service::FormatDriveService::new();
+            crate::core::transfer::io_handle().block_on(svc.open_format_dialog(drive_letter))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(r) if r.success => {}
+                    Ok(r) => {
+                        if let Some(msg) = r.error_message {
+                            this.push_toast(
+                                msg,
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => this.push_toast(
+                        format!("Format Drive failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    /// Launch an executable as a different user (`RunAsAnotherUserService`).
+    pub fn run_as_different_user_action(
+        &mut self,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let svc = crate::platform::windows::run_as_service::RunAsAnotherUserService::new();
+            crate::core::transfer::io_handle()
+                .block_on(svc.run_as_different_user(&path, &[], None))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(r) if r.success => {}
+                    Ok(r) => this.push_toast(
+                        r.error_message
+                            .unwrap_or_else(|| "Run as different user failed".to_string()),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                    Err(e) => this.push_toast(
+                        format!("Run as different user failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    /// Pin an item or folder to the Windows Start Menu (`StartMenuPinService`).
+    pub fn pin_to_start_action(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let fp = FilesPath::from(path);
+            crate::core::transfer::io_handle()
+                .block_on(crate::platform::windows::start_menu_pin_service::StartMenuPinService::pin_to_start(&fp))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(()) => this.push_toast(
+                        "Pinned to Start".to_string(),
+                        crate::ui::components::status_center::ToastSeverity::Success,
+                        cx,
+                    ),
+                    Err(e) => this.push_toast(
+                        format!("Pin to Start failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    /// Lock a BitLocker-protected drive off-thread (`BitLockerService::lock_drive`).
+    pub fn bitlocker_lock_drive_action(&mut self, drive_letter: char, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            crate::platform::windows::bitlocker_service::BitLockerService::lock_drive(drive_letter)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(()) => this.push_toast(
+                        format!("Locked drive {drive_letter}:"),
+                        crate::ui::components::status_center::ToastSeverity::Success,
+                        cx,
+                    ),
+                    Err(e) => this.push_toast(
+                        format!("BitLocker lock failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
+    /// Create a new file from a Windows Shell "New" template (`ShellNewService`).
+    pub fn create_from_shell_template(
+        &mut self,
+        extension: String,
+        _filename: String,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.state.active_view().primary_path.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let svc = crate::platform::windows::shell_new_service::ShellNewService::new();
+            let tpl = svc
+                .get_template_by_extension(&extension)
+                .ok_or_else(|| anyhow::anyhow!("No Shell New template for .{extension}"))?;
+            crate::core::transfer::io_handle()
+                .block_on(svc.create_from_template(&dir, &tpl))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(_) => this.refresh(cx),
+                    Err(e) => this.push_toast(
+                        format!("Template create failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
 }

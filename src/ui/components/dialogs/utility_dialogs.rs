@@ -1226,8 +1226,19 @@ impl DialogsView {
     // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
     pub(super) fn build_conflict_dialog(
         state: &crate::ui::dialog_services::conflict_dialog::ConflictDialogState,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
+        let tr = |k: &str, fallback: &str| {
+            let s = loc.t_ref(k);
+            if s == k { fallback.to_string() } else { s }
+        };
+        let lbl_title = tr("dialog_conflict_title", "File Conflict");
+        let lbl_replace = tr("dialog_replace", "Replace");
+        let lbl_skip = tr("dialog_skip", "Skip");
+        let lbl_rename = tr("dialog_rename", "Rename");
+        let lbl_apply_all = tr("dialog_apply_all", "Apply to all conflicts");
+        let lbl_cancel = tr("cancel", "Cancel");
         let v_replace = view.clone();
         let v_skip = view.clone();
         let v_rename = view.clone();
@@ -1251,7 +1262,7 @@ impl DialogsView {
                     .text_size(px(18.0))
                     .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
                     .font_weight(FontWeight(600.0))
-                    .child("File Conflict"),
+                    .child(lbl_title),
             )
             .child(
                 div()
@@ -1284,17 +1295,17 @@ impl DialogsView {
                 div()
                     .flex()
                     .gap(px(8.0))
-                    .child(Self::build_button("Replace", true, move |_, _, cx| {
+                    .child(Self::build_button(&lbl_replace, true, move |_, _, cx| {
                         v_replace.update(cx, |this, cx| {
                             this.resolve_active_conflict(ConflictResolution::Replace, cx);
                         });
                     }))
-                    .child(Self::build_button("Skip", false, move |_, _, cx| {
+                    .child(Self::build_button(&lbl_skip, false, move |_, _, cx| {
                         v_skip.update(cx, |this, cx| {
                             this.resolve_active_conflict(ConflictResolution::Skip, cx);
                         });
                     }))
-                    .child(Self::build_button("Rename", false, move |_, _, cx| {
+                    .child(Self::build_button(&lbl_rename, false, move |_, _, cx| {
                         v_rename.update(cx, |this, cx| {
                             this.resolve_active_conflict(ConflictResolution::Rename, cx);
                         });
@@ -1302,7 +1313,7 @@ impl DialogsView {
             )
             // "Apply to all" checkbox
             .child(Self::properties_checkbox(
-                "Apply to all conflicts",
+                &lbl_apply_all,
                 state.apply_to_all,
                 {
                     let v = v_toggle.clone();
@@ -1325,7 +1336,7 @@ impl DialogsView {
                     .flex()
                     .justify_end()
                     .mt(px(4.0))
-                    .child(Self::build_button("Cancel", false, move |_, _, cx| {
+                    .child(Self::build_button(&lbl_cancel, false, move |_, _, cx| {
                         v_cancel.update(cx, |this, cx| this.cancel_active_conflict(cx));
                     })),
             )

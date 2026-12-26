@@ -1560,6 +1560,46 @@ impl AppWindow {
                         return;
                     }
 
+                    // If opening a file from a Remote VFS URI (s3://, sftp://, ftp://, webdav://), download to temp first
+                    let raw_item_path = item.path.as_path().to_string_lossy().into_owned();
+                    if crate::storage::remote_vfs::is_remote_uri(&raw_item_path) {
+                        let weak = cx.weak_entity();
+                        let mut async_cx = cx.to_async();
+                        let file_name = item.name.clone();
+                        let bg = cx.background_executor().spawn(async move {
+                            let parsed = crate::storage::remote_vfs::parse_remote_uri(&raw_item_path)?;
+                            let dest = std::env::temp_dir()
+                                .join("files-rs-remote")
+                                .join(&file_name);
+                            if let Some(parent) = dest.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            crate::storage::remote_vfs::download_remote_file(&parsed, &dest)?;
+                            Ok::<_, anyhow::Error>(dest)
+                        });
+                        cx.foreground_executor()
+                            .spawn(async move {
+                                match bg.await {
+                                    Ok(temp_path) => {
+                                        let _ = weak.update(&mut async_cx, |this, cx| {
+                                            this.open_os_path_with_feedback(&temp_path, cx);
+                                        });
+                                    }
+                                    Err(err) => {
+                                        let _ = weak.update(&mut async_cx, |this, cx| {
+                                            this.push_toast(
+                                                format!("Remote download failed: {err}"),
+                                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }
+                            })
+                            .detach();
+                        return;
+                    }
+
                     // If opening a file from inside a virtual archive folder, safely extract it to temp first
                     if let Some((arch_path, inner_rel)) =
                         crate::storage::archive_service::ArchiveService::split_archive_path(

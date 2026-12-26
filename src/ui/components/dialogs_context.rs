@@ -533,6 +533,99 @@ impl crate::ui::components::dialogs::DialogsView {
                 }
             }
 
+            // Pin to Start / Run as different user (Windows shell integrations)
+            #[cfg(windows)]
+            if !is_multi
+                && let Some(ref p) = selected_path
+            {
+                let target_pb = p.as_path().to_path_buf();
+                let v_pin_start = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E80F}",
+                        "Pin to Start",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            let tp = target_pb.clone();
+                            v_pin_start.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.pin_to_start_action(tp, cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+
+                let is_exec = p
+                    .as_path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "exe" | "bat" | "cmd" | "msi"));
+                if is_exec {
+                    let exec_pb = p.as_path().to_path_buf();
+                    let v_run_as = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E7EE}",
+                            "Run as different user…",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let ep = exec_pb.clone();
+                                v_run_as.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.run_as_different_user_action(ep, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+
+                // Drive root actions: Format Drive… & BitLocker Lock
+                let s = p.as_path().to_string_lossy();
+                if s.len() <= 3 && s.as_bytes().get(1) == Some(&b':')
+                    && let Some(ch) = s.chars().next()
+                    && ch.is_ascii_alphabetic()
+                {
+                    let letter = ch.to_ascii_uppercase();
+                    let v_fmt = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{EDA2}",
+                            "Format Drive…",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                v_fmt.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.format_drive_action(letter, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+
+                    let v_bl = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E72E}",
+                            "Lock Drive (BitLocker)",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                v_bl.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.bitlocker_lock_drive_action(letter, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+            }
+
             // Tools & Convert › (Filee-style local offline converter & tools)
             if crate::core::file_tools::context_submenu_enabled()
                 && !crate::core::file_tools::compatible_actions_for_paths(&selected_paths).is_empty()

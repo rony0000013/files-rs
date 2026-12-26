@@ -501,6 +501,13 @@ impl Render for AppWindow {
                                                             .then_some(id.as_str())
                                                     },
                                                 ),
+                                                state
+                                                    .settings
+                                                    .read(cx)
+                                                    .config()
+                                                    .appearance
+                                                    .status_center_visibility
+                                                    .as_str(),
                                             ))
                                     })
                                     .child({

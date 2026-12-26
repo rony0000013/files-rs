@@ -1228,7 +1228,7 @@ impl crate::ui::components::dialogs::DialogsView {
         }
 
         // ── Card 4 (Downloaded File): Security Unblock (`GeneralPage.xaml` lines 624-664) ──
-        if state.has_zone_identifier {
+        if state.has_zone_identifier && state.show_ads {
             let unblock_checked = Some(state.unblock_file);
             let v_unblock = view.clone();
             let sec_body = div().flex().flex_row().items_center().justify_between().gap(px(12.0)).child(

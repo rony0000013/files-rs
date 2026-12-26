@@ -130,7 +130,21 @@ fn normalize_drive_root_str(s: &str) -> String {
 }
 
 #[cfg(windows)]
-fn detect_google_drive() -> Option<CloudDriveInfo> {
+fn detect_google_drives() -> Vec<CloudDriveInfo> {
+    let mut found = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut push_unique = |root_str: String, label: String, connected: bool| {
+        let key = root_str.to_ascii_lowercase();
+        if seen.insert(key) {
+            found.push(CloudDriveInfo {
+                provider: CloudProvider::GoogleDrive,
+                root: FilesPath::from(root_str.as_str()),
+                display_name: label,
+                is_connected: connected,
+            });
+        }
+    };
+
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     for subkey in ["Software\\Google\\DriveFS", "Software\\Google\\DriveFS\\Share"] {
         if let Ok(key) = hkcu.open_subkey(subkey) {
@@ -138,29 +152,28 @@ fn detect_google_drive() -> Option<CloudDriveInfo> {
                 if let Ok(mount) = key.get_value::<String, _>(val_name) {
                     let root_str = normalize_drive_root_str(&mount);
                     if !root_str.is_empty() && std::path::Path::new(&root_str).exists() {
-                        return Some(CloudDriveInfo {
-                            provider: CloudProvider::GoogleDrive,
-                            root: FilesPath::from(root_str.as_str()),
-                            display_name: "Google Drive".to_string(),
-                            is_connected: true,
-                        });
+                        push_unique(root_str, "Google Drive".to_string(), true);
                     }
                 }
             }
         }
     }
 
-    // Also scan mounted logical drives for Google Drive virtual drive (e.g. G:\ GoogleDriveFS / WinFsp / label "Google Drive")
+    // Also scan mounted logical drives for all Google Drive virtual drives (multi-account DriveFS / WinFsp)
     for drive in crate::platform::windows::drive_service::enumerate_drives() {
         let lbl = drive.label.to_ascii_lowercase();
         let fs = drive.file_system.to_ascii_lowercase();
         if lbl.contains("google drive") || fs.contains("googledrive") || fs == "drivefs" {
-            return Some(CloudDriveInfo {
-                provider: CloudProvider::GoogleDrive,
-                root: drive.root,
-                display_name: "Google Drive".to_string(),
-                is_connected: drive.is_ready,
-            });
+            let display = if drive.label.trim().is_empty() {
+                "Google Drive".to_string()
+            } else {
+                drive.label
+            };
+            push_unique(
+                normalize_drive_root_str(&drive.root.to_string_lossy()),
+                display,
+                drive.is_ready,
+            );
         }
     }
 
@@ -170,16 +183,11 @@ fn detect_google_drive() -> Option<CloudDriveInfo> {
             format!("{}\\My Drive", user_profile),
         ] {
             if std::path::Path::new(&cand).exists() {
-                return Some(CloudDriveInfo {
-                    provider: CloudProvider::GoogleDrive,
-                    root: FilesPath::from(cand.as_str()),
-                    display_name: "Google Drive".to_string(),
-                    is_connected: true,
-                });
+                push_unique(cand, "Google Drive".to_string(), true);
             }
         }
     }
-    None
+    found
 }
 
 #[cfg(windows)]
@@ -209,9 +217,7 @@ pub fn enumerate_cloud_drives() -> Vec<CloudDriveInfo> {
     if let Some(d) = detect_dropbox() {
         drives.push(d);
     }
-    if let Some(d) = detect_google_drive() {
-        drives.push(d);
-    }
+    drives.extend(detect_google_drives());
     if let Some(d) = detect_icloud() {
         drives.push(d);
     }
@@ -220,7 +226,56 @@ pub fn enumerate_cloud_drives() -> Vec<CloudDriveInfo> {
 
 #[cfg(not(windows))]
 pub fn enumerate_cloud_drives() -> Vec<CloudDriveInfo> {
-    Vec::new()
+    let mut drives = Vec::new();
+    let Some(home) = dirs::home_dir() else {
+        return drives;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let cloud_storage = home.join("Library").join("CloudStorage");
+        if let Ok(entries) = std::fs::read_dir(&cloud_storage) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_ascii_lowercase();
+                let provider = if lower.contains("google") {
+                    CloudProvider::GoogleDrive
+                } else if lower.contains("onedrive") {
+                    CloudProvider::OneDrive
+                } else if lower.contains("dropbox") {
+                    CloudProvider::Dropbox
+                } else {
+                    CloudProvider::iCloud
+                };
+                drives.push(CloudDriveInfo {
+                    provider,
+                    root: FilesPath::from(p),
+                    display_name: name,
+                    is_connected: true,
+                });
+            }
+        }
+    }
+    for (folder, provider, label) in [
+        ("Google Drive", CloudProvider::GoogleDrive, "Google Drive"),
+        ("OneDrive", CloudProvider::OneDrive, "OneDrive"),
+        ("Dropbox", CloudProvider::Dropbox, "Dropbox"),
+        ("iCloudDrive", CloudProvider::iCloud, "iCloud Drive"),
+    ] {
+        let p = home.join(folder);
+        if p.is_dir() && !drives.iter().any(|d| d.root.as_path() == p.as_path()) {
+            drives.push(CloudDriveInfo {
+                provider,
+                root: FilesPath::from(p),
+                display_name: label.to_string(),
+                is_connected: true,
+            });
+        }
+    }
+    drives
 }
 
 #[cfg(all(test, windows))]

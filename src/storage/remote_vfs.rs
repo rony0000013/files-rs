@@ -529,6 +529,243 @@ pub fn download_remote_file(uri: &RemoteUri, dest: &Path) -> Result<()> {
     }
 }
 
+/// Upload a local file to a remote VFS destination URI (`S3`, `WebDAV/WebDAVS`, `FTP/FTPS`, `SFTP`).
+pub fn upload_remote_file(local_src: &Path, dest_uri: &RemoteUri) -> Result<()> {
+    match dest_uri.scheme {
+        RemoteScheme::WebDav
+        | RemoteScheme::WebDavs
+        | RemoteScheme::Ftp
+        | RemoteScheme::Ftps => {
+            let url = dest_uri.to_transport_url();
+            let out = hidden_command("curl")
+                .args(["-sSL", "--fail", "-T"])
+                .arg(local_src)
+                .arg(&url)
+                .output()
+                .context("failed to run curl upload")?;
+            if !out.status.success() {
+                bail!(
+                    "upload failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::Sftp => {
+            let target = match &dest_uri.user {
+                Some(u) => format!("{u}@{}", dest_uri.host),
+                None => dest_uri.host.clone(),
+            };
+            let mut cmd = hidden_command("sftp");
+            if let Some(p) = dest_uri.port {
+                cmd.args(["-P", &p.to_string()]);
+            }
+            cmd.args(["-b", "-", &target]);
+            let mut child = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .context("failed to spawn sftp client")?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = writeln!(stdin, "put \"{}\" \"{}\"", local_src.display(), dest_uri.path);
+            }
+            let out = child.wait_with_output()?;
+            if !out.status.success() {
+                bail!(
+                    "SFTP upload failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::S3 => {
+            let url = dest_uri.to_uri_string();
+            let out = hidden_command("aws")
+                .args(["s3", "cp"])
+                .arg(local_src)
+                .arg(&url)
+                .output()
+                .context("failed to run aws s3 cp upload")?;
+            if !out.status.success() {
+                bail!(
+                    "S3 upload failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Delete a remote file or directory (`is_dir`) on `S3`, `WebDAV/WebDAVS`, `FTP/FTPS`, or `SFTP`.
+pub fn delete_remote_entry(uri: &RemoteUri, is_dir: bool) -> Result<()> {
+    match uri.scheme {
+        RemoteScheme::WebDav | RemoteScheme::WebDavs => {
+            let url = uri.to_transport_url();
+            let out = hidden_command("curl")
+                .args(["-sS", "--fail", "-X", "DELETE", &url])
+                .output()
+                .context("failed to run curl WebDAV DELETE")?;
+            if !out.status.success() {
+                bail!(
+                    "WebDAV delete failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::Ftp | RemoteScheme::Ftps => {
+            let url = uri.to_transport_url();
+            let quote = if is_dir {
+                format!("RMD {}", uri.path)
+            } else {
+                format!("DELE {}", uri.path)
+            };
+            let out = hidden_command("curl")
+                .args(["-sS", "--fail", "-Q", &quote, &url])
+                .output()
+                .context("failed to run curl FTP delete")?;
+            if !out.status.success() {
+                bail!(
+                    "FTP delete failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::Sftp => {
+            let target = match &uri.user {
+                Some(u) => format!("{u}@{}", uri.host),
+                None => uri.host.clone(),
+            };
+            let mut cmd = hidden_command("sftp");
+            if let Some(p) = uri.port {
+                cmd.args(["-P", &p.to_string()]);
+            }
+            cmd.args(["-b", "-", &target]);
+            let mut child = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .context("failed to spawn sftp client")?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let op = if is_dir { "rmdir" } else { "rm" };
+                let _ = writeln!(stdin, "{op} \"{}\"", uri.path);
+            }
+            let out = child.wait_with_output()?;
+            if !out.status.success() {
+                bail!(
+                    "SFTP delete failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::S3 => {
+            let url = uri.to_uri_string();
+            let mut cmd = hidden_command("aws");
+            cmd.args(["s3", "rm", &url]);
+            if is_dir {
+                cmd.arg("--recursive");
+            }
+            let out = cmd.output().context("failed to run aws s3 rm")?;
+            if !out.status.success() {
+                bail!(
+                    "S3 delete failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Create a remote directory (`MKCOL` for WebDAV, `mkdir` for SFTP, empty prefix object for S3).
+pub fn create_remote_dir(uri: &RemoteUri) -> Result<()> {
+    match uri.scheme {
+        RemoteScheme::WebDav | RemoteScheme::WebDavs => {
+            let url = uri.to_transport_url();
+            let out = hidden_command("curl")
+                .args(["-sS", "--fail", "-X", "MKCOL", &url])
+                .output()
+                .context("failed to run curl WebDAV MKCOL")?;
+            if !out.status.success() {
+                bail!(
+                    "WebDAV MKCOL failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::Ftp | RemoteScheme::Ftps => {
+            let url = uri.to_transport_url();
+            let quote = format!("MKD {}", uri.path);
+            let out = hidden_command("curl")
+                .args(["-sS", "--fail", "-Q", &quote, &url])
+                .output()
+                .context("failed to run curl FTP MKD")?;
+            if !out.status.success() {
+                bail!(
+                    "FTP mkdir failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::Sftp => {
+            let target = match &uri.user {
+                Some(u) => format!("{u}@{}", uri.host),
+                None => uri.host.clone(),
+            };
+            let mut cmd = hidden_command("sftp");
+            if let Some(p) = uri.port {
+                cmd.args(["-P", &p.to_string()]);
+            }
+            cmd.args(["-b", "-", &target]);
+            let mut child = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .context("failed to spawn sftp client")?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = writeln!(stdin, "mkdir \"{}\"", uri.path);
+            }
+            let out = child.wait_with_output()?;
+            if !out.status.success() {
+                bail!(
+                    "SFTP mkdir failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        RemoteScheme::S3 => {
+            let key_url = if uri.path.ends_with('/') {
+                uri.to_uri_string()
+            } else {
+                format!("{}/", uri.to_uri_string())
+            };
+            let mut cmd = hidden_command("aws");
+            cmd.args(["s3", "cp", "-", &key_url])
+                .stdin(std::process::Stdio::null());
+            let out = cmd.output().context("failed to run aws s3 mkdir")?;
+            if !out.status.success() {
+                bail!(
+                    "S3 mkdir failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

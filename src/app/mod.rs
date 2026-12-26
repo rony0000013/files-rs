@@ -1114,6 +1114,13 @@ impl AppWindow {
         } else {
             let lock_path = std::path::PathBuf::from(&prop_state.path);
             let is_single_file = !prop_state.is_dir && prop_state.paths.len() <= 1;
+            prop_state.show_ads = self
+                .state
+                .settings
+                .read(cx)
+                .config()
+                .preferences
+                .show_alternate_data_streams;
             self.state.active_dialog = Some(DialogType::CustomProperties {
                 state: Box::new(prop_state),
             });
@@ -2072,17 +2079,39 @@ impl AppWindow {
             let final_name = if trimmed.is_empty() { default_name } else { trimmed };
             let mut target_path = self.state.active_view().primary_path.as_path().to_path_buf();
             target_path.push(final_name);
-            let action = Box::new(crate::core::undo_redo::CreateItemAction {
-                path: FilesPath::from(target_path),
-                is_folder,
-            });
-            if let Err(e) = self.state.undo_redo.perform(action) {
-                tracing::warn!("Add item failed: {}", e);
-            }
-            // Refresh directory
             let pane_focus = self.state.active_pane_focus();
             let current_path = self.state.pane_view(pane_focus).primary_path.clone();
-            self.navigate_pane(current_path, pane_focus, cx);
+            let action = crate::core::undo_redo::CreateItemAction {
+                path: FilesPath::from(target_path),
+                is_folder,
+            };
+            let weak = cx.weak_entity();
+            let mut async_cx = cx.to_async();
+            let bg = cx.background_executor().spawn(async move {
+                use crate::core::undo_redo::UndoableAction;
+                action.execute().map(|()| action)
+            });
+            cx.foreground_executor()
+                .spawn(async move {
+                    let res = bg.await;
+                    let _ = weak.update(&mut async_cx, |this, cx| {
+                        match res {
+                            Ok(executed) => {
+                                this.state.undo_redo.record_executed(Box::new(executed));
+                                this.navigate_pane(current_path, pane_focus, cx);
+                            }
+                            Err(e) => {
+                                tracing::warn!("Add item failed: {}", e);
+                                this.push_toast(
+                                    format!("Create item failed: {e}"),
+                                    crate::ui::components::status_center::ToastSeverity::Warning,
+                                    cx,
+                                );
+                            }
+                        }
+                    });
+                })
+                .detach();
         }
         self.state.active_dialog = None;
         cx.notify();

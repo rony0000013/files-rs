@@ -762,7 +762,8 @@ impl DialogsView {
                 Self::build_custom_properties_dialog(state, view.clone()).into_any_element()
             }
             DialogType::Conflict { state } => {
-                Self::build_conflict_dialog(state, view.clone()).into_any_element()
+                let loc = view.read(cx).state.localization.read(cx);
+                Self::build_conflict_dialog(state, loc, view.clone()).into_any_element()
             }
             DialogType::ConfirmDelete { paths, permanent } => {
                 let loc = view.read(cx).state.localization.read(cx);

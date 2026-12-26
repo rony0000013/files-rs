@@ -178,12 +178,21 @@ impl ShellPreviewService {
             "txt" | "md" | "markdown" | "csv" | "json" | "xml" => {
                 self.get_text_preview(path, 200).await
             }
-            // Office documents and PDF — shell preview would be used
-            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => {
-                Ok(format!(
-                    "Shell Preview (IPreviewHandler)\n\nFile type: .{}\n\nThe shell preview handler would render this file using the Windows IPreviewHandler COM interface.\n\nPreview is not yet implemented for this file type.",
-                    ext
-                ))
+            // Office documents and PDF — delegate to built-in pure-Rust extractors
+            "pdf" => {
+                match crate::storage::preview_service::extract_pdf_metadata(path) {
+                    Ok(info) => Ok(format!(
+                        "PDF Document\n\nPages: {}\nSize: {:.0} × {:.0} pt",
+                        info.page_count, info.page_width_pt, info.page_height_pt
+                    )),
+                    Err(e) => Err(anyhow!("Failed to preview .pdf: {}", e)),
+                }
+            }
+            "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" => {
+                match crate::storage::preview_service::extract_office_markdown(path, &ext) {
+                    Ok(text) => Ok(text),
+                    Err(e) => Err(anyhow!("Failed to preview .{}: {}", ext, e)),
+                }
             }
             _ => Err(anyhow!("No shell preview available for .{} files", ext)),
         }

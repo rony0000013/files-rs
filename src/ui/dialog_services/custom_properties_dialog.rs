@@ -391,6 +391,8 @@ pub struct CustomPropertiesState {
     pub initial_compressed: Option<bool>,
     pub attr_encrypted: Option<bool>,
     pub initial_encrypted: Option<bool>,
+    /// Whether to show Alternate Data Streams / Zone.Identifier controls
+    pub show_ads: bool,
     /// Downloaded file `Zone.Identifier` stream unblock option
     pub has_zone_identifier: bool,
     pub unblock_file: bool,
@@ -489,6 +491,7 @@ impl Default for CustomPropertiesState {
             initial_compressed: Some(false),
             attr_encrypted: Some(false),
             initial_encrypted: Some(false),
+            show_ads: true,
             has_zone_identifier: false,
             unblock_file: false,
             more_details_expanded: true,

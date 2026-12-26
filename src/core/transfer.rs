@@ -227,6 +227,28 @@ pub async fn run_copy_job_interactive(
             )
             .await;
     }
+    #[cfg(windows)]
+    let outcome = if !errors.is_empty() && has_access_denied_error(&errors) {
+        match launch_uac_elevated_file_op("copy", &sources, Some(&dest_dir)) {
+            Ok(()) => TransferOutcome::Done,
+            Err(e) => TransferOutcome::Failed(format!(
+                "{} error{} (first: {}; UAC fallback: {e})",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" },
+                errors[0]
+            )),
+        }
+    } else if errors.is_empty() {
+        TransferOutcome::Done
+    } else {
+        TransferOutcome::Failed(format!(
+            "{} error{} (first: {})",
+            errors.len(),
+            if errors.len() == 1 { "" } else { "s" },
+            errors[0]
+        ))
+    };
+    #[cfg(not(windows))]
     let outcome = if errors.is_empty() {
         TransferOutcome::Done
     } else {
@@ -351,6 +373,28 @@ pub async fn run_move_job_interactive(
             return (TransferOutcome::Cancelled, moved);
         }
     }
+    #[cfg(windows)]
+    let outcome = if !errors.is_empty() && has_access_denied_error(&errors) {
+        match launch_uac_elevated_file_op("move", &sources, Some(&dest_dir)) {
+            Ok(()) => TransferOutcome::Done,
+            Err(e) => TransferOutcome::Failed(format!(
+                "{} error{} (first: {}; UAC fallback: {e})",
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" },
+                errors[0]
+            )),
+        }
+    } else if errors.is_empty() {
+        TransferOutcome::Done
+    } else {
+        TransferOutcome::Failed(format!(
+            "{} error{} (first: {})",
+            errors.len(),
+            if errors.len() == 1 { "" } else { "s" },
+            errors[0]
+        ))
+    };
+    #[cfg(not(windows))]
     let outcome = if errors.is_empty() {
         TransferOutcome::Done
     } else {
