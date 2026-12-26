@@ -1022,6 +1022,7 @@ impl AppWindow {
                     | DialogType::DiskUsage { .. }
                     | DialogType::ConfirmDelete { .. }
                     | DialogType::FileDiff { .. }
+                    | DialogType::FolderSync { .. }
             )
         ) {
             let key = keystroke.key.as_str();
@@ -1211,6 +1212,67 @@ impl AppWindow {
             if keystroke.key.as_str().eq_ignore_ascii_case("escape") {
                 self.close_dialog(cx);
             }
+            return;
+        }
+
+        // F4 toggles the embedded tracking terminal/command drawer (Dolphin parity)
+        if self.state.active_dialog.is_none()
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift
+            && !keystroke.modifiers.platform
+            && keystroke.key.as_str().eq_ignore_ascii_case("f4")
+        {
+            self.toggle_terminal_drawer(cx);
+            return;
+        }
+
+        // Route typing / Enter / Escape to the F4 terminal drawer when open & focused
+        if self.state.active_dialog.is_none()
+            && self.state.terminal_drawer_open
+            && self.state.terminal_drawer_focused
+        {
+            use crate::ui::components::text_input::{
+                TextInputKeyOptions, TextInputKeyOutcome, TextInputMode,
+            };
+            let key = keystroke.key.as_str();
+            if key.eq_ignore_ascii_case("escape") {
+                self.state.terminal_drawer_focused = false;
+                self.state.terminal_drawer_open = false;
+                cx.notify();
+                return;
+            }
+            let opts = TextInputKeyOptions {
+                mode: TextInputMode::SingleLine,
+                submit_on_enter: true,
+                allow_copy: true,
+                ..Default::default()
+            };
+            match self
+                .state
+                .terminal_input
+                .handle_keystroke(keystroke, cx, &opts)
+            {
+                TextInputKeyOutcome::Submitted => {
+                    self.execute_terminal_drawer_command(cx);
+                }
+                TextInputKeyOutcome::Handled | TextInputKeyOutcome::Changed => {
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // Ctrl+B toggles read-only Branch View (flat recursive folder listing)
+        if self.state.active_dialog.is_none()
+            && !self.is_any_text_input_active()
+            && keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift
+            && keystroke.key.as_str().eq_ignore_ascii_case("b")
+        {
+            self.toggle_branch_view(cx);
             return;
         }
 

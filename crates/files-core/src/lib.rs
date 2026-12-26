@@ -7,6 +7,7 @@ pub mod debounced_file_watcher;
 pub mod domain_tag_service;
 pub mod file_diff;
 pub mod flatten;
+pub mod folder_sync;
 pub mod git_service;
 pub mod icon_cache;
 pub mod image_service;

@@ -439,6 +439,40 @@ pub fn render_cloud_status_badge(
     )
 }
 
+/// Subtle file age indicator badge `(rgb, label)` for Details view.
+pub fn age_badge_color(modified: Option<SystemTime>) -> Option<(u32, &'static str)> {
+    let mod_time = modified?;
+    let age_secs = SystemTime::now()
+        .duration_since(mod_time)
+        .ok()?
+        .as_secs();
+    if age_secs < 3_600 {
+        Some((0x10B981, "< 1h"))
+    } else if age_secs < 86_400 {
+        Some((0x38BDF8, "Today"))
+    } else if age_secs < 7 * 86_400 {
+        Some((0xF59E0B, "This week"))
+    } else if age_secs < 30 * 86_400 {
+        Some((0x8B5CF6, "This month"))
+    } else {
+        None
+    }
+}
+
+/// Optional subtle RGB category tint based on file extension (case-insensitive).
+pub fn extension_tint_rgb(ext: &str) -> Option<u32> {
+    match ext.to_ascii_lowercase().as_str() {
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "cs" | "go" | "java" | "c" | "cpp" | "h"
+        | "toml" | "json" | "yaml" | "yml" => Some(0x60CDFF),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => Some(0xB4A0FF),
+        "mp4" | "mkv" | "mov" | "avi" | "webm" => Some(0xF472B6),
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => Some(0xFB923C),
+        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst" => Some(0xF59E0B),
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "md" | "txt" => Some(0x34D399),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,5 +531,39 @@ mod tests {
             elapsed,
             budget_ms
         );
+    }
+
+    #[test]
+    fn test_age_badge_color_buckets() {
+        let now = SystemTime::now();
+        assert_eq!(age_badge_color(None), None);
+        assert_eq!(
+            age_badge_color(Some(now - Duration::from_secs(600))),
+            Some((0x10B981, "< 1h"))
+        );
+        assert_eq!(
+            age_badge_color(Some(now - Duration::from_secs(3 * 3600))),
+            Some((0x38BDF8, "Today"))
+        );
+        assert_eq!(
+            age_badge_color(Some(now - Duration::from_secs(3 * 86_400))),
+            Some((0xF59E0B, "This week"))
+        );
+        assert_eq!(
+            age_badge_color(Some(now - Duration::from_secs(15 * 86_400))),
+            Some((0x8B5CF6, "This month"))
+        );
+        assert_eq!(age_badge_color(Some(now - Duration::from_secs(90 * 86_400))), None);
+    }
+
+    #[test]
+    fn test_extension_tint_rgb_categories() {
+        assert_eq!(extension_tint_rgb("rs"), Some(0x60CDFF));
+        assert_eq!(extension_tint_rgb("PNG"), Some(0xB4A0FF));
+        assert_eq!(extension_tint_rgb("mp4"), Some(0xF472B6));
+        assert_eq!(extension_tint_rgb("mp3"), Some(0xFB923C));
+        assert_eq!(extension_tint_rgb("zip"), Some(0xF59E0B));
+        assert_eq!(extension_tint_rgb("pdf"), Some(0x34D399));
+        assert_eq!(extension_tint_rgb("unknownext"), None);
     }
 }

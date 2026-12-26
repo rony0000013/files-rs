@@ -213,6 +213,16 @@ pub enum DialogType {
     ConnectRemote {
         input: crate::ui::components::text_input::TextInputState,
     },
+    /// Recursive directory comparison and non-destructive two-way folder sync dialog
+    FolderSync {
+        left_dir: std::path::PathBuf,
+        right_dir: std::path::PathBuf,
+        report: Option<files_core::folder_sync::FolderDiffReport>,
+        summary: Option<files_core::folder_sync::SyncExecutionSummary>,
+        error: Option<String>,
+        loading: bool,
+        syncing: bool,
+    },
     /// Rename Conflict Resolution Dialog (prevents silent overwrite on duplicate name)
     RenameConflict {
         pane_focus: crate::core::navigation_manager::PaneFocus,
@@ -777,6 +787,25 @@ impl DialogsView {
             DialogType::ConnectRemote { input } => {
                 Self::build_connect_remote_dialog(input, view.clone()).into_any_element()
             }
+            DialogType::FolderSync {
+                left_dir,
+                right_dir,
+                report,
+                summary,
+                error,
+                loading,
+                syncing,
+            } => Self::build_folder_sync_dialog(
+                left_dir,
+                right_dir,
+                report.as_ref(),
+                summary.as_ref(),
+                error.as_deref(),
+                *loading,
+                *syncing,
+                view.clone(),
+            )
+            .into_any_element(),
             DialogType::FileDiff {
                 left_path,
                 right_path,
@@ -1057,7 +1086,7 @@ impl DialogsView {
             | DialogType::BulkRename { .. } => {
                 container = container.w(px(540.0)).p(px(0.0)).overflow_hidden();
             }
-            DialogType::FileDiff { .. } => {
+            DialogType::FileDiff { .. } | DialogType::FolderSync { .. } => {
                 container = container.w(px(880.0)).max_h(px(620.0)).p(px(0.0)).overflow_hidden();
             }
             DialogType::ConfirmDelete { .. } | DialogType::ConnectRemote { .. } => {

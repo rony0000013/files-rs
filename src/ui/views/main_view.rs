@@ -36,6 +36,8 @@ impl MainViewState {
             sort: SortState::default(),
             filter_text: String::new(),
             checkbox_drag_target: None,
+            branch_view_active: false,
+            show_age_indicators: false,
             show_dot_files: false,
             show_hidden_files: false,
             show_extensions: true,
@@ -1743,6 +1745,7 @@ impl MainView {
         let is_disk_usage = matches!(state.target, ViewTarget::DiskUsage(_));
 
         let has_filter_header = state.show_filter_bar
+            || state.branch_view_active
             || !state.filter_text.is_empty()
             || state.group_by != GroupColumn::None;
         let filter_offset_y = if has_filter_header { 34.0 } else { 0.0 };
@@ -1937,8 +1940,9 @@ impl MainView {
     ) -> impl IntoElement {
         let is_filtering = state.show_filter_bar || !state.filter_text.is_empty();
         let is_grouping = state.group_by != GroupColumn::None;
+        let is_branch = state.branch_view_active;
 
-        if !is_filtering && !is_grouping {
+        if !is_filtering && !is_grouping && !is_branch {
             return div().into_any_element();
         }
 
@@ -2088,6 +2092,40 @@ impl MainView {
                                             this.state.pane_view_mut(pane_focus).show_filter_bar = false;
                                             this.state.main_view.show_filter_bar = false;
                                             this.set_filter_text(String::new(), cx);
+                                        });
+                                    })
+                                    .child("\u{E711}"),
+                            )
+                            .into_any_element()]
+                    } else {
+                        vec![]
+                    })
+                    .children(if is_branch {
+                        let v_exit_branch = view.clone();
+                        vec![div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x0078D433u32))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child("Branch View (Flat) — Ctrl+B to exit"),
+                            )
+                            .child(
+                                div()
+                                    .cursor_pointer()
+                                    .text_size(px(10.0))
+                                    .font_family(UiConstants::FONT_MDL2)
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        v_exit_branch.update(cx, |this, cx| {
+                                            this.toggle_branch_view(cx);
                                         });
                                     })
                                     .child("\u{E711}"),

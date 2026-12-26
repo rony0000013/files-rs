@@ -389,6 +389,10 @@ impl AppWindow {
                     s.config.preferences.always_run_as_admin =
                         !s.config.preferences.always_run_as_admin
                 }
+                "show_age_indicators" => {
+                    s.config.preferences.show_age_indicators =
+                        !s.config.preferences.show_age_indicators
+                }
                 "show_file_extension_warning" => {
                     s.config.preferences.show_file_extension_warning =
                         !s.config.preferences.show_file_extension_warning

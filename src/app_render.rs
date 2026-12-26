@@ -866,7 +866,196 @@ impl Render for AppWindow {
                                                             // BoundedImageCache entity stays allocated
                                                             // until the blanking root cause is found.
                                                             let _ = &state.image_cache;
-                                                            tree
+                                                            if state.terminal_drawer_open {
+                                                                let cwd_str = state
+                                                                    .active_view()
+                                                                    .primary_path
+                                                                    .to_string_lossy()
+                                                                    .into_owned();
+                                                                let cmd_text = state
+                                                                    .terminal_input
+                                                                    .text
+                                                                    .clone();
+                                                                let focused =
+                                                                    state.terminal_drawer_focused;
+                                                                let history_rows: Vec<AnyElement> =
+                                                                    state
+                                                                        .terminal_history
+                                                                        .iter()
+                                                                        .rev()
+                                                                        .take(12)
+                                                                        .rev()
+                                                                        .map(|(cmd, out, is_err)| {
+                                                                            div()
+                                                                                .flex()
+                                                                                .flex_col()
+                                                                                .gap(px(2.0))
+                                                                                .child(
+                                                                                    div()
+                                                                                        .text_size(px(11.5))
+                                                                                        .text_color(rgb(0x60CDFF))
+                                                                                        .child(format!("> {cmd}")),
+                                                                                )
+                                                                                .children(if !out.is_empty() {
+                                                                                    vec![div()
+                                                                                        .text_size(px(11.0))
+                                                                                        .text_color(if *is_err {
+                                                                                            rgb(0xFF99A4)
+                                                                                        } else {
+                                                                                            rgba(UiConstants::TEXT_SECONDARY_RGBA)
+                                                                                        })
+                                                                                        .child(out.clone())]
+                                                                                } else {
+                                                                                    vec![]
+                                                                                })
+                                                                                .into_any_element()
+                                                                        })
+                                                                        .collect();
+                                                                let v_clr = cx.entity();
+                                                                let v_cls = cx.entity();
+                                                                let v_foc = cx.entity();
+                                                                let drawer = div()
+                                                                    .h(px(200.0))
+                                                                    .w_full()
+                                                                    .flex_shrink_0()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .border_t(px(1.0))
+                                                                    .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                                                                    .bg(rgba(0x141414F0u32))
+                                                                    .child(
+                                                                        div()
+                                                                            .h(px(28.0))
+                                                                            .px(px(12.0))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .border_b(px(1.0))
+                                                                            .border_color(rgba(0xFFFFFF12u32))
+                                                                            .child(
+                                                                                div()
+                                                                                    .truncate()
+                                                                                    .text_size(px(11.5))
+                                                                                    .font_weight(FontWeight(600.0))
+                                                                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                                                                    .child(format!("Terminal (F4) — {cwd_str}")),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(px(8.0))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .cursor_pointer()
+                                                                                            .text_size(px(11.0))
+                                                                                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                                                                            .hover(|s| s.text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA)))
+                                                                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                                                                cx.stop_propagation();
+                                                                                                v_clr.update(cx, |this, cx| {
+                                                                                                    this.state.terminal_history.clear();
+                                                                                                    cx.notify();
+                                                                                                });
+                                                                                            })
+                                                                                            .child("Clear"),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .cursor_pointer()
+                                                                                            .text_size(px(11.0))
+                                                                                            .font_family(UiConstants::FONT_ICONS)
+                                                                                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                                                                            .hover(|s| s.text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA)))
+                                                                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                                                                cx.stop_propagation();
+                                                                                                v_cls.update(cx, |this, cx| {
+                                                                                                    this.state.terminal_drawer_open = false;
+                                                                                                    this.state.terminal_drawer_focused = false;
+                                                                                                    cx.notify();
+                                                                                                });
+                                                                                            })
+                                                                                            .child("\u{E711}"),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_h(px(0.0))
+                                                                            .overflow_hidden()
+                                                                            .px(px(12.0))
+                                                                            .py(px(6.0))
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .justify_end()
+                                                                            .gap(px(4.0))
+                                                                            .children(history_rows),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .h(px(30.0))
+                                                                            .px(px(12.0))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap(px(6.0))
+                                                                            .border_t(px(1.0))
+                                                                            .border_color(if focused {
+                                                                                rgba(UiConstants::ACCENT_RGBA)
+                                                                            } else {
+                                                                                rgba(0xFFFFFF18u32)
+                                                                            })
+                                                                            .bg(rgba(0x00000040u32))
+                                                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                v_foc.update(cx, |this, cx| {
+                                                                                    this.state.terminal_drawer_focused = true;
+                                                                                    cx.notify();
+                                                                                });
+                                                                            })
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_size(px(12.0))
+                                                                                    .text_color(rgb(0x60CDFF))
+                                                                                    .child(">"),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .truncate()
+                                                                                    .text_size(px(12.0))
+                                                                                    .text_color(if cmd_text.is_empty() {
+                                                                                        rgba(UiConstants::TEXT_MUTED_RGBA)
+                                                                                    } else {
+                                                                                        rgba(UiConstants::TEXT_PRIMARY_RGBA)
+                                                                                    })
+                                                                                    .child(if cmd_text.is_empty() {
+                                                                                        "Type command and press Enter...".to_string()
+                                                                                    } else if focused {
+                                                                                        format!("{cmd_text}|")
+                                                                                    } else {
+                                                                                        cmd_text
+                                                                                    }),
+                                                                            ),
+                                                                    );
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .w_full()
+                                                                    .h_full()
+                                                                    .min_h(px(0.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .w_full()
+                                                                            .min_h(px(0.0))
+                                                                            .child(tree),
+                                                                    )
+                                                                    .child(drawer)
+                                                                    .into_any_element()
+                                                            } else {
+                                                                tree
+                                                            }
                                                         }),
                                                 ),
                                         )

@@ -460,16 +460,36 @@ impl MainView {
             match col {
                 crate::ui::views::types::DetailsColumn::DateModified if col_vis.date => {
                     let date_str = format_system_time(item.modified);
+                    let age_dot = if main_state.show_age_indicators {
+                        crate::ui::views::helpers::age_badge_color(item.modified).map(|(rgb_val, _)| {
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .flex_shrink_0()
+                                .bg(rgb(rgb_val))
+                        })
+                    } else {
+                        None
+                    };
                     row_children.push(div().flex_grow(1.0).min_w(px(6.0)).into_any_element());
                     row_children.push(
                         div()
                             .w(px(widths.date))
                             .flex_shrink_0()
-                            .truncate()
-                            .text_size(px(text_size_sm))
-                            .line_height(px(sm_line_h))
-                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                            .child(date_str)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .children(age_dot)
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(text_size_sm))
+                                    .line_height(px(sm_line_h))
+                                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                                    .child(date_str),
+                            )
                             .into_any_element(),
                     );
                 }

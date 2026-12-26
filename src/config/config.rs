@@ -283,6 +283,9 @@ pub struct AppConfig {
     /// Appearance preferences (theme, backdrop, fonts, chrome visibility)
     #[serde(default)]
     pub appearance: AppearanceConfig,
+    /// Named virtual file collections / drop stacks (path strings per collection name)
+    #[serde(default)]
+    pub collections: HashMap<String, Vec<String>>,
     /// Default terminal application preference
     #[serde(default)]
     pub terminal_app: TerminalType,
@@ -604,6 +607,9 @@ pub struct UserPreferences {
     /// User-defined folder aliases (`@work` -> `C:\Projects\Work`) for Omnibar quick jump.
     #[serde(default)]
     pub folder_aliases: std::collections::HashMap<String, String>,
+    /// Show subtle file age color dots next to modified dates in Details view.
+    #[serde(default)]
+    pub show_age_indicators: bool,
 }
 
 impl Default for UserPreferences {
@@ -643,6 +649,7 @@ impl Default for UserPreferences {
             open_properties_in_separate_window: false,
             always_run_as_admin: false,
             folder_aliases: std::collections::HashMap::new(),
+            show_age_indicators: false,
         }
     }
 }
@@ -1052,6 +1059,7 @@ impl Default for AppConfig {
             actions: ActionsConfig::default(),
             session: SessionConfig::default(),
             appearance: AppearanceConfig::default(),
+            collections: HashMap::new(),
             terminal_app: TerminalType::default(),
             action_bindings: None,
             keybindings: KeyBindings::default(),

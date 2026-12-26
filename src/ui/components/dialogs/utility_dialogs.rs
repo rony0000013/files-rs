@@ -1630,6 +1630,231 @@ impl DialogsView {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_folder_sync_dialog(
+        left_dir: &std::path::Path,
+        right_dir: &std::path::Path,
+        report: Option<&files_core::folder_sync::FolderDiffReport>,
+        summary: Option<&files_core::folder_sync::SyncExecutionSummary>,
+        error: Option<&str>,
+        loading: bool,
+        syncing: bool,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        use files_core::folder_sync::{SyncDirection, SyncEntryStatus};
+
+        let v_close = view.clone();
+        let v_close_btn = view.clone();
+        let v_lr = view.clone();
+        let v_rl = view.clone();
+        let v_tw = view.clone();
+
+        let body = if loading {
+            div()
+                .py(px(40.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                .child("Comparing folders recursively...")
+                .into_any_element()
+        } else if let Some(err) = error {
+            div()
+                .py(px(28.0))
+                .px(px(12.0))
+                .text_size(px(13.0))
+                .text_color(rgb(0xFF99A4))
+                .child(err.to_string())
+                .into_any_element()
+        } else if let Some(rep) = report {
+            let max_display = 200usize;
+            let mut rows = Vec::with_capacity(rep.entries.len().min(max_display));
+            for entry in rep.entries.iter().take(max_display) {
+                let (badge_bg, badge_fg) = match entry.status {
+                    SyncEntryStatus::OnlyLeft => (0x0E749044u32, 0x38BDF8u32),
+                    SyncEntryStatus::OnlyRight => (0x7C3AED44u32, 0xC4B5FDu32),
+                    SyncEntryStatus::NewerLeft => (0x05966944u32, 0x34D399u32),
+                    SyncEntryStatus::NewerRight => (0xD9770644u32, 0xFBBF24u32),
+                    SyncEntryStatus::SizeDiffers => (0xDC262644u32, 0xFCA5A5u32),
+                    SyncEntryStatus::Identical => (0xFFFFFF12u32, 0xA0A0A0u32),
+                };
+                rows.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .border_b(px(1.0))
+                        .border_color(rgba(0xFFFFFF0Cu32))
+                        .child(
+                            div()
+                                .w(px(110.0))
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(rgba(badge_bg))
+                                .text_size(px(10.5))
+                                .text_color(rgb(badge_fg))
+                                .child(entry.status.label()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(12.0))
+                                .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                .child(entry.rel_path.clone()),
+                        ),
+                );
+            }
+
+            let summary_line = summary.map(|s| {
+                format!(
+                    "Last sync: {} copied, {} updated, {} skipped, {} error(s)",
+                    s.copied,
+                    s.updated,
+                    s.skipped,
+                    s.errors.len()
+                )
+            });
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(14.0))
+                        .text_size(px(12.0))
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .child(format!("Only Left: {}", rep.only_left))
+                        .child(format!("Only Right: {}", rep.only_right))
+                        .child(format!("Newer Left: {}", rep.newer_left))
+                        .child(format!("Newer Right: {}", rep.newer_right))
+                        .child(format!("Size Diff: {}", rep.size_differs))
+                        .child(format!("Identical: {}", rep.identical)),
+                )
+                .children(summary_line.map(|txt| {
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(0x6CCB5F))
+                        .child(txt)
+                }))
+                .child(
+                    div()
+                        .max_h(px(340.0))
+                        .overflow_hidden()
+                        .border(px(1.0))
+                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                        .rounded(px(6.0))
+                        .bg(rgba(0x00000024u32))
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                )
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .p(px(20.0))
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child("Compare & Sync Folders"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .child(format!(
+                                        "L: {}  ⇄  R: {}",
+                                        left_dir.display(),
+                                        right_dir.display()
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_size(px(12.0))
+                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                v_close.update(cx, |this, cx| this.close_dialog(cx));
+                            })
+                            .child("\u{E711}"),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(Self::build_button(
+                        if syncing { "Syncing..." } else { "Mirror L → R" },
+                        false,
+                        move |_, _, cx| {
+                            v_lr.update(cx, |this, cx| {
+                                this.run_folder_sync(SyncDirection::MirrorLeftToRight, cx);
+                            });
+                        },
+                    ))
+                    .child(Self::build_button(
+                        if syncing { "Syncing..." } else { "Mirror R → L" },
+                        false,
+                        move |_, _, cx| {
+                            v_rl.update(cx, |this, cx| {
+                                this.run_folder_sync(SyncDirection::MirrorRightToLeft, cx);
+                            });
+                        },
+                    ))
+                    .child(Self::build_button(
+                        if syncing { "Syncing..." } else { "Two-Way Sync" },
+                        true,
+                        move |_, _, cx| {
+                            v_tw.update(cx, |this, cx| {
+                                this.run_folder_sync(SyncDirection::TwoWayNewest, cx);
+                            });
+                        },
+                    ))
+                    .child(Self::build_button("Close", false, move |_, _, cx| {
+                        v_close_btn.update(cx, |this, cx| this.close_dialog(cx));
+                    })),
+            )
+    }
+
     pub(super) fn build_connect_remote_dialog(
         input: &crate::ui::components::text_input::TextInputState,
         view: Entity<crate::app::AppWindow>,

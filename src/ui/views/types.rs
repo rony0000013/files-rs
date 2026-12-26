@@ -1041,6 +1041,12 @@ pub struct MainViewState {
     /// Active drag-select target state for checkboxes (`Some(true)` = check, `Some(false)` = uncheck)
     #[serde(skip)]
     pub checkbox_drag_target: Option<bool>,
+    /// True when showing a flattened read-only recursive Branch View (`Ctrl+B`)
+    #[serde(skip)]
+    pub branch_view_active: bool,
+    /// Show subtle 6px file age color dots next to modified dates in Details view
+    #[serde(skip)]
+    pub show_age_indicators: bool,
     /// Show dot-prefixed files
     pub show_dot_files: bool,
     /// Show hidden (system-hidden) files

@@ -318,6 +318,7 @@ impl AppWindow {
 
         let path_str = path.to_string_lossy().into_owned();
         let is_home = path_str.is_empty() || path_str == "Home";
+        self.state.pane_view_mut(pane_focus).branch_view_active = false;
         let is_recycle_bin = path_str == "shell:RecycleBinFolder"
             || path_str.eq_ignore_ascii_case("RecycleBin")
             || path_str.eq_ignore_ascii_case("Recycle Bin");

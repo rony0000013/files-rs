@@ -937,4 +937,130 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Yazi-style `$EDITOR` bulk rename: writes selected filenames to a temp `.txt` file,
+    /// launches `$VISUAL`/`$EDITOR` (fallback `notepad.exe` on Windows, `vi` on Unix) off-thread,
+    /// parses edited lines when the editor exits, and applies validated renames.
+    pub fn bulk_rename_in_editor(&mut self, cx: &mut Context<Self>) {
+        let view = self.state.active_view();
+        let selected: Vec<(std::path::PathBuf, String)> = view
+            .selected_indices
+            .iter()
+            .filter_map(|&idx| view.items.get(idx))
+            .map(|item| (item.path.as_path().to_path_buf(), item.name.clone()))
+            .collect();
+
+        if selected.is_empty() {
+            return;
+        }
+
+        let editor = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .unwrap_or_else(|_| {
+                if cfg!(windows) {
+                    "notepad.exe".to_string()
+                } else {
+                    "vi".to_string()
+                }
+            });
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let tmp_path = std::env::temp_dir().join(format!(
+                "files_rs_bulk_rename_{}_{}.txt",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+            ));
+            let content: String = selected
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Err(e) = std::fs::write(&tmp_path, content) {
+                return Err(format!("Failed to write temp file: {e}"));
+            }
+
+            let status = std::process::Command::new(&editor).arg(&tmp_path).status();
+            let edited = std::fs::read_to_string(&tmp_path);
+            let _ = std::fs::remove_file(&tmp_path);
+
+            let status = status.map_err(|e| format!("Failed to launch editor \"{editor}\": {e}"))?;
+            if !status.success() {
+                return Err("Editor exited with non-zero status; rename aborted".to_string());
+            }
+            let edited = edited.map_err(|e| format!("Failed to read edited filenames: {e}"))?;
+            let lines: Vec<String> = edited
+                .lines()
+                .map(|l| l.trim_end_matches('\r').to_string())
+                .collect();
+            if lines.len() != selected.len() {
+                return Err(format!(
+                    "Line count mismatch (expected {}, got {}); rename aborted",
+                    selected.len(),
+                    lines.len()
+                ));
+            }
+
+            let mut renamed = 0usize;
+            let mut errors = 0usize;
+            for ((old_path, old_name), new_name) in selected.into_iter().zip(lines) {
+                if new_name == old_name {
+                    continue;
+                }
+                if new_name.is_empty()
+                    || new_name == "."
+                    || new_name == ".."
+                    || new_name.contains('/')
+                    || new_name.contains('\\')
+                {
+                    errors += 1;
+                    continue;
+                }
+                let Some(parent) = old_path.parent() else {
+                    errors += 1;
+                    continue;
+                };
+                let new_path = parent.join(&new_name);
+                if std::fs::rename(&old_path, &new_path).is_ok() {
+                    renamed += 1;
+                } else {
+                    errors += 1;
+                }
+            }
+            Ok((renamed, errors))
+        });
+
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok((renamed, errors)) => {
+                        this.refresh(cx);
+                        this.push_toast(
+                            if errors == 0 {
+                                format!("Bulk renamed {renamed} item(s)")
+                            } else {
+                                format!("Bulk renamed {renamed} item(s), {errors} skipped/failed")
+                            },
+                            if errors == 0 {
+                                crate::ui::components::status_center::ToastSeverity::Info
+                            } else {
+                                crate::ui::components::status_center::ToastSeverity::Warning
+                            },
+                            cx,
+                        );
+                    }
+                    Err(e) => this.push_toast(
+                        e,
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
 }

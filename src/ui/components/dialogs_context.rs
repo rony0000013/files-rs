@@ -508,6 +508,75 @@ impl crate::ui::components::dialogs::DialogsView {
                 items_acc_h += 32.0;
             }
 
+            // Compare & Sync Folders (exactly 2 directories selected)
+            if selected_paths.len() == 2
+                && selected_paths[0].is_dir()
+                && selected_paths[1].is_dir()
+            {
+                let left_d = selected_paths[0].clone();
+                let right_d = selected_paths[1].clone();
+                let v_sync = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E895}",
+                        "Compare & Sync Folders",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            let l = left_d.clone();
+                            let r = right_d.clone();
+                            v_sync.update(cx, |this, cx| {
+                                this.open_folder_sync(l, r, cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
+
+            // Add to Quick Collection (1+ items selected)
+            if !selected_paths.is_empty() {
+                let v_col = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E728}",
+                        "Add to Quick Collection",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            v_col.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.add_selected_to_collection(
+                                    "Quick Collection".to_string(),
+                                    cx,
+                                );
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
+
+            // Bulk Rename in Editor (2+ items selected — Yazi parity)
+            if is_multi {
+                let v_ed = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E70F}",
+                        "Bulk Rename in Editor",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            v_ed.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.bulk_rename_in_editor(cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
+
             // Flatten Folder (when enabled in Settings → Advanced and single directory selected)
             if show_flatten_options && is_dir && !is_multi
                 && let Some(ref p) = selected_path

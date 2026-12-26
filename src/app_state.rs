@@ -396,6 +396,14 @@ pub struct AppState {
         std::collections::VecDeque<crate::core::transfer::ConflictPromptRequest>,
     /// Child folder name to select and scroll into view after navigating up
     pub pending_select_child_name: Option<String>,
+    /// Embedded F4 tracking terminal/command drawer visibility
+    pub terminal_drawer_open: bool,
+    /// Whether the F4 terminal drawer command input currently has keyboard focus
+    pub terminal_drawer_focused: bool,
+    /// Text input state for the F4 terminal drawer command line
+    pub terminal_input: crate::ui::components::text_input::TextInputState,
+    /// Executed command history for the F4 terminal drawer: `(cmd, output, is_err)`
+    pub terminal_history: Vec<(String, String, bool)>,
 }
 
 impl AppState {
@@ -509,6 +517,10 @@ impl AppState {
             pending_conflict_reply: None,
             queued_conflicts: std::collections::VecDeque::new(),
             pending_select_child_name: None,
+            terminal_drawer_open: false,
+            terminal_drawer_focused: false,
+            terminal_input: crate::ui::components::text_input::TextInputState::new(""),
+            terminal_history: Vec::new(),
         }
     }
 

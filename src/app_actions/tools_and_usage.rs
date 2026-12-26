@@ -1326,4 +1326,415 @@ impl AppWindow {
         self.run_git_sync_action("pull", cx);
         self.run_git_sync_action("push", cx);
     }
+
+    /// Toggle read-only Branch View (`Ctrl+B`): recursively flattens all nested files
+    /// from the current directory into the active view without touching the filesystem.
+    pub fn toggle_branch_view(&mut self, cx: &mut Context<Self>) {
+        let pane_focus = self.state.active_pane_focus();
+        let currently_active = self.state.pane_view(pane_focus).branch_view_active;
+        let root_fp = self.state.pane_view(pane_focus).primary_path.clone();
+
+        if currently_active {
+            self.state.pane_view_mut(pane_focus).branch_view_active = false;
+            self.refresh(cx);
+            self.push_toast(
+                "Exited Branch View".to_string(),
+                crate::ui::components::status_center::ToastSeverity::Info,
+                cx,
+            );
+            return;
+        }
+
+        let root = root_fp.as_path().to_path_buf();
+        if !root.is_dir() {
+            self.push_toast(
+                "Branch View is only available for local folders".to_string(),
+                crate::ui::components::status_center::ToastSeverity::Warning,
+                cx,
+            );
+            return;
+        }
+
+        let cancel_token = self.state.nav_cancel_guard.token();
+        self.state.pane_view_mut(pane_focus).branch_view_active = true;
+        self.state.pane_view_mut(pane_focus).loading = true;
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            const MAX_ITEMS: usize = 25_000;
+            let mut items = Vec::new();
+            let mut truncated = false;
+            for entry in walkdir::WalkDir::new(&root)
+                .follow_links(false)
+                .into_iter()
+                .filter_map(Result::ok)
+            {
+                if cancel_token.is_cancelled() {
+                    return None;
+                }
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                if items.len() >= MAX_ITEMS {
+                    truncated = true;
+                    break;
+                }
+                let p = entry.path().to_path_buf();
+                let meta = entry.metadata().ok();
+                let name = p
+                    .strip_prefix(&root)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    });
+                items.push(crate::domain::metadata::FileItem {
+                    name,
+                    path: crate::core::path_util::FilesPath::from(p),
+                    file_type: crate::storage::storage::FileType::File,
+                    size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    is_hidden: false,
+                    is_system: false,
+                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
+                    created: meta.as_ref().and_then(|m| m.created().ok()),
+                    tags: Vec::new(),
+                    cloud_status: Default::default(),
+                });
+            }
+            items.sort_by(|a, b| crate::ui::views::helpers::natural_cmp(&a.name, &b.name));
+            Some((items, truncated))
+        });
+
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    let view = this.state.pane_view_mut(pane_focus);
+                    view.loading = false;
+                    let Some((items, truncated)) = res else {
+                        return;
+                    };
+                    if !view.branch_view_active {
+                        return;
+                    }
+                    let count = items.len();
+                    view.items = items;
+                    view.selected_indices.clear();
+                    view.bump_items_revision();
+                    let msg = if truncated {
+                        format!("Branch View: {count} files (capped at 25,000)")
+                    } else {
+                        format!("Branch View: {count} files")
+                    };
+                    this.push_toast(
+                        msg,
+                        crate::ui::components::status_center::ToastSeverity::Info,
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Open the recursive directory comparison & non-destructive Folder Sync modal.
+    pub fn open_folder_sync(
+        &mut self,
+        left_dir: std::path::PathBuf,
+        right_dir: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.active_dialog = Some(DialogType::FolderSync {
+            left_dir: left_dir.clone(),
+            right_dir: right_dir.clone(),
+            report: None,
+            summary: None,
+            error: None,
+            loading: true,
+            syncing: false,
+        });
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::folder_sync::compare_directories(&left_dir, &right_dir, 10_000)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Some(DialogType::FolderSync {
+                        ref mut report,
+                        ref mut error,
+                        ref mut loading,
+                        ..
+                    }) = this.state.active_dialog
+                    {
+                        *loading = false;
+                        match res {
+                            Ok(r) => {
+                                *report = Some(r);
+                                *error = None;
+                            }
+                            Err(e) => {
+                                *error = Some(e);
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
+
+    /// Execute a non-destructive folder sync off-thread for the currently open FolderSync dialog.
+    pub fn run_folder_sync(
+        &mut self,
+        direction: files_core::folder_sync::SyncDirection,
+        cx: &mut Context<Self>,
+    ) {
+        let (left_dir, right_dir, report_clone) = match &mut self.state.active_dialog {
+            Some(DialogType::FolderSync {
+                left_dir,
+                right_dir,
+                report: Some(rep),
+                syncing,
+                ..
+            }) => {
+                if *syncing {
+                    return;
+                }
+                *syncing = true;
+                (left_dir.clone(), right_dir.clone(), rep.clone())
+            }
+            _ => return,
+        };
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let summary = files_core::folder_sync::execute_sync(
+                &left_dir,
+                &right_dir,
+                &report_clone,
+                direction,
+                false,
+            );
+            let refreshed =
+                files_core::folder_sync::compare_directories(&left_dir, &right_dir, 10_000);
+            (summary, refreshed)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let (exec_summary, refreshed) = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Some(DialogType::FolderSync {
+                        ref mut report,
+                        ref mut summary,
+                        ref mut error,
+                        ref mut syncing,
+                        ..
+                    }) = this.state.active_dialog
+                    {
+                        *syncing = false;
+                        *summary = Some(exec_summary.clone());
+                        match refreshed {
+                            Ok(r) => *report = Some(r),
+                            Err(e) => *error = Some(e),
+                        }
+                    }
+                    this.refresh(cx);
+                    this.push_toast(
+                        format!(
+                            "Folder sync complete: {} copied, {} updated, {} error(s)",
+                            exec_summary.copied,
+                            exec_summary.updated,
+                            exec_summary.errors.len()
+                        ),
+                        if exec_summary.errors.is_empty() {
+                            crate::ui::components::status_center::ToastSeverity::Info
+                        } else {
+                            crate::ui::components::status_center::ToastSeverity::Warning
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Add currently selected items to a persistent virtual collection (drop stack).
+    pub fn add_selected_to_collection(&mut self, name: String, cx: &mut Context<Self>) {
+        let view = self.state.active_view();
+        let selected_paths: Vec<String> = view
+            .selected_indices
+            .iter()
+            .filter_map(|&idx| view.items.get(idx))
+            .map(|item| item.path.to_string_lossy().into_owned())
+            .collect();
+        if selected_paths.is_empty() {
+            return;
+        }
+
+        let mut added = 0usize;
+        let settings = self.state.settings.clone();
+        let col_name = name.clone();
+        settings.update(cx, |s, _cx| {
+            let entry = s.config.collections.entry(col_name).or_default();
+            for p in selected_paths {
+                if !entry.contains(&p) {
+                    entry.push(p);
+                    added += 1;
+                }
+            }
+            let _ = s.config.save();
+        });
+        self.push_toast(
+            format!("Added {added} item(s) to \"{name}\""),
+            crate::ui::components::status_center::ToastSeverity::Info,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Display all existing items from a named virtual collection in the active pane.
+    pub fn open_collection(&mut self, name: String, cx: &mut Context<Self>) {
+        let raw_paths = self
+            .state
+            .settings
+            .read(cx)
+            .config
+            .collections
+            .get(&name)
+            .cloned()
+            .unwrap_or_default();
+        let pane_focus = self.state.active_pane_focus();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let mut items = Vec::new();
+            for raw in raw_paths {
+                let p = std::path::PathBuf::from(&raw);
+                let Ok(meta) = std::fs::metadata(&p) else {
+                    continue;
+                };
+                let fname = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| raw.clone());
+                items.push(crate::domain::metadata::FileItem {
+                    name: fname,
+                    path: crate::core::path_util::FilesPath::from(p),
+                    file_type: if meta.is_dir() {
+                        crate::storage::storage::FileType::Directory
+                    } else {
+                        crate::storage::storage::FileType::File
+                    },
+                    size: if meta.is_dir() { 0 } else { meta.len() },
+                    is_hidden: false,
+                    is_system: false,
+                    modified: meta.modified().ok(),
+                    created: meta.created().ok(),
+                    tags: Vec::new(),
+                    cloud_status: Default::default(),
+                });
+            }
+            items
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let items = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    let count = items.len();
+                    let view = this.state.pane_view_mut(pane_focus);
+                    view.items = items;
+                    view.selected_indices.clear();
+                    view.bump_items_revision();
+                    this.push_toast(
+                        format!("Collection \"{name}\": {count} item(s)"),
+                        crate::ui::components::status_center::ToastSeverity::Info,
+                        cx,
+                    );
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Toggle the embedded F4 tracking terminal/command drawer.
+    pub fn toggle_terminal_drawer(&mut self, cx: &mut Context<Self>) {
+        self.state.terminal_drawer_open = !self.state.terminal_drawer_open;
+        self.state.terminal_drawer_focused = self.state.terminal_drawer_open;
+        cx.notify();
+    }
+
+    /// Execute a command typed into the F4 tracking terminal drawer inside the active pane's cwd.
+    pub fn execute_terminal_drawer_command(&mut self, cx: &mut Context<Self>) {
+        let cmd = self.state.terminal_input.text.trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        self.state.terminal_input.clear();
+        let cwd = self.state.active_view().primary_path.as_path().to_path_buf();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let cmd_bg = cmd.clone();
+        let bg = cx.background_executor().spawn(async move {
+            #[cfg(windows)]
+            let output_res = {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-Command", &cmd_bg])
+                    .current_dir(&cwd)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+            };
+            #[cfg(not(windows))]
+            let output_res = std::process::Command::new("sh")
+                .args(["-c", &cmd_bg])
+                .current_dir(&cwd)
+                .output();
+
+            match output_res {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let mut combined = String::new();
+                    if !stdout.trim().is_empty() {
+                        combined.push_str(stdout.trim_end());
+                    }
+                    if !stderr.trim().is_empty() {
+                        if !combined.is_empty() {
+                            combined.push('\n');
+                        }
+                        combined.push_str(stderr.trim_end());
+                    }
+                    (combined, !out.status.success())
+                }
+                Err(e) => (format!("Failed to execute command: {e}"), true),
+            }
+        });
+
+        cx.foreground_executor()
+            .spawn(async move {
+                let (output, is_err) = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.state.terminal_history.push((cmd, output, is_err));
+                    if this.state.terminal_history.len() > 100 {
+                        let excess = this.state.terminal_history.len() - 100;
+                        this.state.terminal_history.drain(0..excess);
+                    }
+                    this.refresh(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
 }
