@@ -1083,6 +1083,17 @@ impl AppWindow {
                                 if this.state.active_pane_focus() == pane_focus {
                                     this.state.nav_bar.update_path(p1.clone());
                                     this.state.sidebar.set_active(&p1);
+                                    #[cfg(windows)]
+                                    if !is_virtual_archive && p1.as_path().is_dir() {
+                                        let jl_path = p1.clone();
+                                        cx.background_executor()
+                                            .spawn(async move {
+                                                let jl = crate::platform::windows::jump_list_service::JumpListService::new();
+                                                let _ = crate::core::transfer::io_handle()
+                                                    .block_on(jl.add_recent_folder(jl_path));
+                                            })
+                                            .detach();
+                                    }
                                     let items_ref = &this.state.pane_view(pane_focus).items;
                                     let folder_count = items_ref
                                         .iter()

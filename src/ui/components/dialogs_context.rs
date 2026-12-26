@@ -107,12 +107,15 @@ impl crate::ui::components::dialogs::DialogsView {
             ctx_show_create_shortcut,
             ctx_show_open_terminal,
             ctx_show_pin_to_sidebar,
+            show_flatten_options,
         ) = {
-            let p = &view.read(_cx).state.settings.read(_cx).config().preferences;
+            let cfg = view.read(_cx).state.settings.read(_cx).config();
+            let p = &cfg.preferences;
             (
                 p.ctx_show_create_shortcut,
                 p.ctx_show_open_terminal,
                 p.ctx_show_pin_to_sidebar,
+                cfg.experimental.show_flatten_options,
             )
         };
         // Files shows different menus for file / folder / multi-select.
@@ -476,6 +479,58 @@ impl crate::ui::components::dialogs::DialogsView {
                     .into_any_element(),
                 );
                 items_acc_h += 32.0;
+            }
+
+            // Flatten Folder (when enabled in Settings → Advanced and single directory selected)
+            if show_flatten_options && is_dir && !is_multi
+                && let Some(ref p) = selected_path
+            {
+                let dir_p = p.as_path().to_path_buf();
+                let v_flat = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E8F1}",
+                        "Flatten Folder",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            let target = dir_p.clone();
+                            v_flat.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.flatten_folder_action(target, cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
+
+            // Play All (when media files are selected)
+            {
+                let fps: Vec<crate::core::path_util::FilesPath> = selected_paths
+                    .iter()
+                    .map(|p| crate::core::path_util::FilesPath::from(p.clone()))
+                    .collect();
+                if crate::core::play_all_service::PlayAllService::get_media_file_count(&fps) > 0 {
+                    let media_paths = selected_paths.clone();
+                    let v_play = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E768}",
+                            "Play All",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let mp = media_paths.clone();
+                                v_play.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.play_all_selected(mp, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
             }
 
             // Tools & Convert › (Filee-style local offline converter & tools)

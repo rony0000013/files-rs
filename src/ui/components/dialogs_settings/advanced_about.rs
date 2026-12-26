@@ -473,6 +473,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 );
                 let v_add = view.clone();
                 let v_index = view.clone();
+                let v_probe = view.clone();
                 let mut semantic_items: Vec<AnyElement> = vec![
                     Self::settings_expander_row(
                         "IMDb X-Ray character timelines",
@@ -510,6 +511,15 @@ impl crate::ui::components::dialogs::DialogsView {
                                 move |_, _, cx| {
                                     v_index.update(cx, |this, cx| {
                                         this.run_semantic_tier1_index_now(cx);
+                                    });
+                                },
+                            ))
+                            .child(Self::build_compact_btn(
+                                "Check Runtimes",
+                                false,
+                                move |_, _, cx| {
+                                    v_probe.update(cx, |this, cx| {
+                                        this.probe_semantic_runtimes(cx);
                                     });
                                 },
                             )),
@@ -820,6 +830,18 @@ impl crate::ui::components::dialogs::DialogsView {
                     v_repo.update(cx, |this, cx| this.open_help(cx));
                 },
             ))
+            .child({
+                let v_upd = view.clone();
+                Self::settings_clickable_card(
+                    Some("\u{E895}"),
+                    "Check for updates",
+                    Some(&format!("Current version: v{}", env!("CARGO_PKG_VERSION"))),
+                    "\u{E72C}",
+                    move |_, _, cx| {
+                        v_upd.update(cx, |this, cx| this.check_for_updates(cx));
+                    },
+                )
+            })
     }
 
 }

@@ -1334,24 +1334,40 @@ impl DialogsView {
     pub(super) fn build_confirm_delete_dialog(
         paths: &[std::path::PathBuf],
         permanent: bool,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let count = paths.len();
+        let count_s = count.to_string();
+        let tr = |k: &str, fallback: &str| {
+            let s = loc.t_ref(k);
+            if s == k { fallback.to_string() } else { s }
+        };
         let title = if permanent {
-            "Delete Permanently"
+            tr("dialog_confirm_delete_permanent_title", "Delete Permanently")
         } else {
-            "Delete Confirmation"
+            tr("dialog_confirm_delete_title", "Delete Confirmation")
         };
         let body = if permanent {
-            format!(
-                "Are you sure you want to permanently delete {} item(s)? This cannot be undone.",
-                count
-            )
+            let s = loc.t_ref_with_args("dialog_confirm_delete_permanent_body", &[("count", &count_s)]);
+            if s == "dialog_confirm_delete_permanent_body" {
+                format!("Are you sure you want to permanently delete {count} item(s)? This cannot be undone.")
+            } else {
+                s
+            }
         } else {
-            format!(
-                "Are you sure you want to move {} item(s) to the Recycle Bin?",
-                count
-            )
+            let s = loc.t_ref_with_args("dialog_confirm_delete_body", &[("count", &count_s)]);
+            if s == "dialog_confirm_delete_body" {
+                format!("Are you sure you want to move {count} item(s) to the Recycle Bin?")
+            } else {
+                s
+            }
+        };
+        let cancel_lbl = tr("cancel", "Cancel");
+        let confirm_lbl = if permanent {
+            tr("dialog_confirm_delete_permanent_title", "Delete Permanently")
+        } else {
+            tr("dialog_delete", "Delete")
         };
         let paths_confirm = paths.to_vec();
         let v_confirm = view.clone();
@@ -1380,11 +1396,11 @@ impl DialogsView {
                     .flex_row()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(Self::build_button("Cancel", false, move |_, _, cx| {
+                    .child(Self::build_button(&cancel_lbl, false, move |_, _, cx| {
                         v_cancel.update(cx, |this, cx| this.close_dialog(cx));
                     }))
                     .child(Self::build_button(
-                        if permanent { "Delete Permanently" } else { "Delete" },
+                        &confirm_lbl,
                         true,
                         move |_, _, cx| {
                             let target_paths = paths_confirm.clone();

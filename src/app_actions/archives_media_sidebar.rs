@@ -1239,4 +1239,48 @@ impl AppWindow {
         let _ = settings_entity.read(cx).config().save();
         cx.notify();
     }
+
+    /// Launch sequential playback of selected media files via `PlayAllService`.
+    pub fn play_all_selected(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let fps: Vec<FilesPath> = paths.into_iter().map(FilesPath::from).collect();
+        let count = crate::core::play_all_service::PlayAllService::get_media_file_count(&fps);
+        if count == 0 {
+            self.push_toast(
+                "No media files selected".to_string(),
+                crate::ui::components::status_center::ToastSeverity::Info,
+                cx,
+            );
+            return;
+        }
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let svc = crate::core::play_all_service::PlayAllService::new();
+            crate::core::transfer::io_handle().block_on(svc.play_all(
+                &fps,
+                crate::core::play_all_service::PlaybackMode::Sequential,
+            ))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(info) => this.push_toast(
+                        format!("Playing {} media file(s)", info.files_queued),
+                        crate::ui::components::status_center::ToastSeverity::Success,
+                        cx,
+                    ),
+                    Err(e) => this.push_toast(
+                        format!("Play All failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
 }

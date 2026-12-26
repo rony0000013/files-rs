@@ -1810,4 +1810,43 @@ impl AppWindow {
         }
     }
 
+    /// Check GitHub releases for application updates off-thread (`AppUpdateService`).
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let bg = cx.background_executor().spawn(async move {
+            let svc = crate::core::update_service::AppUpdateService::new(
+                "files-rs/files-rs",
+                &current,
+            );
+            match svc.check_latest() {
+                Ok(Some(latest)) if svc.update_available(&latest) => Ok(format!(
+                    "Update available: {} (current: v{})",
+                    latest.version(),
+                    current
+                )),
+                Ok(_) => Ok(format!("You are up to date (v{current})")),
+                Err(e) => Err(e),
+            }
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(msg) => this.push_toast(
+                        msg,
+                        crate::ui::components::status_center::ToastSeverity::Info,
+                        cx,
+                    ),
+                    Err(e) => this.push_toast(
+                        format!("Update check failed: {e}"),
+                        crate::ui::components::status_center::ToastSeverity::Warning,
+                        cx,
+                    ),
+                });
+            })
+            .detach();
+    }
+
 }

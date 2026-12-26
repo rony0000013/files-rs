@@ -255,6 +255,16 @@ fn handle_scroll(
         }
     };
 
+    let reverse = view
+        .read(cx)
+        .state
+        .settings
+        .read(cx)
+        .config()
+        .preferences
+        .reverse_tab_scroll_direction;
+    let raw_delta = if reverse { -raw_delta } else { raw_delta };
+
     // Ctrl+Wheel or Shift+Wheel always switches active tab (and auto-scrolls it into view).
     // When tabs do NOT overflow, regular wheel scrolling over the tab bar also switches tabs
     // (Files-community `TabView_PointerWheelChanged` parity).
@@ -695,7 +705,21 @@ impl TabBarView {
                     let v = vcc.clone();
                     move |_ev, win, cx| {
                         cx.stop_propagation();
-                        v.update(cx, |this, cx| this.close_tab_with_window(i, win, cx));
+                        v.update(cx, |this, cx| {
+                            let action = this
+                                .state
+                                .settings
+                                .read(cx)
+                                .config()
+                                .actions
+                                .middle_click_tab_action
+                                .clone();
+                            match action.as_str() {
+                                "duplicate" => this.duplicate_tab(i, cx),
+                                "none" => {}
+                                _ => this.close_tab_with_window(i, win, cx),
+                            }
+                        });
                     }
                 })
                 .on_mouse_down(MouseButton::Right, {

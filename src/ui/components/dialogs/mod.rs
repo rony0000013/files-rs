@@ -765,7 +765,9 @@ impl DialogsView {
                 Self::build_conflict_dialog(state, view.clone()).into_any_element()
             }
             DialogType::ConfirmDelete { paths, permanent } => {
-                Self::build_confirm_delete_dialog(paths, *permanent, view.clone()).into_any_element()
+                let loc = view.read(cx).state.localization.read(cx);
+                Self::build_confirm_delete_dialog(paths, *permanent, loc, view.clone())
+                    .into_any_element()
             }
             DialogType::FileDiff {
                 left_path,

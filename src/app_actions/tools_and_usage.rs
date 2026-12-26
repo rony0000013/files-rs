@@ -1147,4 +1147,77 @@ impl AppWindow {
             })
             .detach();
     }
+
+    /// Flatten a folder's nested contents into the root folder off-thread (`FolderFlattenService`).
+    pub fn flatten_folder_action(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let fp = crate::core::path_util::FilesPath::from(folder);
+            crate::core::transfer::io_handle()
+                .block_on(files_core::flatten::FolderFlattenService::flatten(&fp))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    match res {
+                        Ok(()) => {
+                            this.push_toast(
+                                "Folder flattened successfully".to_string(),
+                                ToastSeverity::Success,
+                                cx,
+                            );
+                            this.refresh(cx);
+                        }
+                        Err(e) => {
+                            this.push_toast(
+                                format!("Flatten failed: {e}"),
+                                ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
+                    }
+                });
+            })
+            .detach();
+    }
+
+    /// Probe availability of Spec 05 local AI runtimes (`ffmpeg`, `llama-server`, ONNX sidecar).
+    pub fn probe_semantic_runtimes(&mut self, cx: &mut Context<Self>) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let has_ffmpeg = std::process::Command::new("ffmpeg")
+                .arg("-version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            let check_port = |port: u16| -> bool {
+                std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                    std::time::Duration::from_millis(120),
+                )
+                .is_ok()
+            };
+            let llama_online = check_port(8080);
+            let onnx_online = check_port(8091);
+            format!(
+                "Tier 1 FTS5: ready • ffmpeg: {} • llama-server: {} • ONNX sidecar: {}",
+                if has_ffmpeg { "ok" } else { "missing" },
+                if llama_online { "online" } else { "offline" },
+                if onnx_online { "online" } else { "offline" }
+            )
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let summary = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    this.push_toast(summary, ToastSeverity::Info, cx);
+                });
+            })
+            .detach();
+    }
 }
