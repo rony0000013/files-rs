@@ -1148,6 +1148,35 @@ impl AppWindow {
                     })
                     .detach();
             }
+            #[cfg(windows)]
+            if let Some(DialogType::CustomProperties { ref state }) = self.state.active_dialog {
+                let p_str = state.path.to_string_lossy();
+                if p_str.len() <= 3 && p_str.as_bytes().get(1) == Some(&b':') {
+                    let drv = p_str[..2].to_string();
+                    let weak_w = cx.weak_entity();
+                    let mut async_cx_w = cx.to_async();
+                    let bg_w = cx.background_executor().spawn(async move {
+                        crate::core::transfer::io_handle()
+                            .block_on(crate::platform::windows::wmi_service::WmiService::get_drive_type(&drv))
+                            .ok()
+                    });
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            if let Some(dtype) = bg_w.await {
+                                let _ = weak_w.update(&mut async_cx_w, |this, cx| {
+                                    if let Some(DialogType::CustomProperties { ref mut state }) =
+                                        this.state.active_dialog
+                                        && !dtype.is_empty()
+                                    {
+                                        state.file_type = dtype;
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        })
+                        .detach();
+                }
+            }
         }
         cx.notify();
 
@@ -2115,6 +2144,28 @@ impl AppWindow {
         }
         self.state.active_dialog = None;
         cx.notify();
+    }
+
+    /// Open the "Connect to Remote Server / Bucket" modal dialog.
+    pub fn open_connect_remote_dialog(&mut self, cx: &mut Context<Self>) {
+        self.state.active_dialog = Some(DialogType::ConnectRemote {
+            input: crate::ui::components::text_input::TextInputState::default(),
+        });
+        cx.notify();
+    }
+
+    /// Connect to a remote VFS / UNC URI entered in `DialogType::ConnectRemote`.
+    pub fn confirm_connect_remote(&mut self, raw: String, pin: bool, cx: &mut Context<Self>) {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let fp = FilesPath::new(&trimmed);
+        self.close_dialog(cx);
+        if pin {
+            self.pin_folder(fp.clone(), cx);
+        }
+        self.navigate(fp, cx);
     }
 
     pub fn open_zoom_slider(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {

@@ -1630,6 +1630,76 @@ impl DialogsView {
             )
     }
 
+    pub(super) fn build_connect_remote_dialog(
+        input: &crate::ui::components::text_input::TextInputState,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        let v_cancel = view.clone();
+        let v_connect = view.clone();
+        let v_pin = view.clone();
+        let uri_preview = input.text.clone();
+        let uri_pin = input.text.clone();
+        let uri_connect = input.text.clone();
+
+        div()
+            .flex()
+            .flex_col()
+            .p(px(20.0))
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child("Connect to Remote Server / Bucket"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .child("Enter s3://bucket/prefix, sftp://user@host/path, ftp://host, webdavs://host/dav, or \\\\server\\share"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x161616E0u32))
+                    .border(px(1.0))
+                    .border_color(rgba(UiConstants::ACCENT_RGBA))
+                    .text_size(px(13.0))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child(if uri_preview.is_empty() {
+                        "s3://my-bucket/".to_string()
+                    } else {
+                        uri_preview
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(Self::build_button("Cancel", false, move |_, _, cx| {
+                        v_cancel.update(cx, |this, cx| this.close_dialog(cx));
+                    }))
+                    .child(Self::build_button("Connect & Pin", false, move |_, _, cx| {
+                        let raw = uri_pin.clone();
+                        v_pin.update(cx, |this, cx| {
+                            this.confirm_connect_remote(raw, true, cx);
+                        });
+                    }))
+                    .child(Self::build_button("Connect", true, move |_, _, cx| {
+                        let raw = uri_connect.clone();
+                        v_connect.update(cx, |this, cx| {
+                            this.confirm_connect_remote(raw, false, cx);
+                        });
+                    })),
+            )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_rename_conflict_dialog(
         pane_focus: crate::core::navigation_manager::PaneFocus,

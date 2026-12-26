@@ -475,16 +475,28 @@ impl AppWindow {
             .pane_view_mut(pane_focus)
             .check_empty_space_double_click();
         if double_click_back {
-            let enable_dbl = self
+            let dbl_action = self
                 .state
                 .settings
                 .read(cx)
                 .config()
                 .actions
-                .double_click_empty_space_go_up;
-            if enable_dbl {
-                self.navigate_up(cx);
-                return;
+                .double_click_empty_action
+                .clone();
+            match dbl_action.as_str() {
+                "navigate_up" => {
+                    self.navigate_up(cx);
+                    return;
+                }
+                "new_folder" => {
+                    self.new_folder(cx);
+                    return;
+                }
+                "refresh" => {
+                    self.refresh(cx);
+                    return;
+                }
+                _ => {}
             }
         }
         self.state
@@ -492,6 +504,32 @@ impl AppWindow {
             .lasso_start_at_window_pos(pos, list_origin, additive);
         self.sync_pane_selection_model_during_lasso(pane_focus, cx);
         cx.notify();
+    }
+
+    /// Handle middle-click on a folder honoring `config.actions.middle_click_folder_action`.
+    pub fn handle_item_middle_click(
+        &mut self,
+        path: FilesPath,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_dir {
+            return;
+        }
+        let action = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .actions
+            .middle_click_folder_action
+            .clone();
+        match action.as_str() {
+            "new_tab" => self.open_in_new_tab(path, cx),
+            "new_pane" => self.open_in_secondary_pane(path, cx),
+            "new_window" => self.open_in_new_window(path, cx),
+            _ => {}
+        }
     }
 
     /// Update live rubber-band (marquee) selection rectangle as the mouse moves.

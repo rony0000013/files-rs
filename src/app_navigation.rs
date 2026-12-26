@@ -1849,14 +1849,28 @@ impl AppWindow {
     pub fn open_in_new_tab(&mut self, path: FilesPath, cx: &mut Context<Self>) {
         let mode = self.state.active_view().view_mode;
         let zoom = self.state.active_view().zoom_level;
+        let switch = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .session
+            .always_switch_to_new_tab;
         let new_idx = self.state.navigation.update(cx, |nav, _cx| {
+            let prev = nav.tabs.active_tab_index;
             nav.tabs.add_tab_with_zoom(path, mode, zoom);
-            nav.tabs.active_tab_index
+            let created = nav.tabs.active_tab_index;
+            if !switch {
+                nav.tabs.active_tab_index = prev;
+            }
+            created
         });
         self.state.tab_drag.new_tab_anim = Some((new_idx, 0.0));
-        self.ensure_active_tab_visible(cx);
+        if switch {
+            self.ensure_active_tab_visible(cx);
+            self.sync_active_tab_to_views(cx);
+        }
         self.load_tab_thumbnails(cx);
-        self.sync_active_tab_to_views(cx);
         cx.notify();
     }
 

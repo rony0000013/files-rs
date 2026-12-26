@@ -758,69 +758,86 @@ impl AppWindow {
             old_path: FilesPath::new(old_path.clone()),
             new_path: FilesPath::new(new_path.clone()),
         };
-        if let Err(e) = self.state.undo_redo.perform(Box::new(action)) {
-            tracing::error!("Failed to rename {:?} to {:?}: {}", old_path, new_path, e);
-            self.state.status_center.push_notification(
-                "Rename Failed".to_string(),
-                format!("Could not rename to \"{}\": {}", new_name, e),
-                crate::ui::components::status_center::ToastSeverity::Error,
-                None,
-            );
-            cx.notify();
-            return;
-        }
-
-        let new_fp = FilesPath::new(new_path.clone());
-        let view = self.state.pane_view_mut(pane_focus);
-        if replace_existing {
-            // Remove any displaced existing item before updating `old_path` -> `new_fp`.
-            let old_target = old_path.as_path();
-            view.items
-                .retain(|it| it.path.as_path() == old_target || it.path.as_path() != new_path.as_path());
-            view.tree_top_items
-                .retain(|it| it.path.as_path() == old_target || it.path.as_path() != new_path.as_path());
-            for children in view.tree_children_cache.values_mut() {
-                children.retain(|it| {
-                    it.path.as_path() == old_target || it.path.as_path() != new_path.as_path()
-                });
-            }
-        }
-        let target_idx = view
-            .items
-            .iter()
-            .position(|it| it.path.as_path() == old_path.as_path())
-            .unwrap_or(idx);
-        if let Some(item) = view.items.get_mut(target_idx) {
-            item.name = new_name.clone();
-            item.path = new_fp.clone();
-        }
-        // Sync top-level snapshot & tree cache if present
-        for item in &mut view.tree_top_items {
-            if item.path.as_path() == old_path.as_path() {
-                item.name = new_name.clone();
-                item.path = new_fp.clone();
-            }
-        }
-        for children in view.tree_children_cache.values_mut() {
-            for item in children.iter_mut() {
-                if item.path.as_path() == old_path.as_path() {
-                    item.name = new_name.clone();
-                    item.path = new_fp.clone();
-                }
-            }
-        }
-        view.bump_items_revision();
-        let updated_items = view.items.clone();
-        self.state.pane_file_items(pane_focus).update(cx, |m, _| {
-            m.items = updated_items;
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            use crate::core::undo_redo::UndoableAction;
+            action.execute().map(|()| action)
         });
-        self.state.status_center.push_notification(
-            "Renamed".to_string(),
-            format!("Renamed to \"{}\"", new_name),
-            crate::ui::components::status_center::ToastSeverity::Success,
-            None,
-        );
-        cx.notify();
+        cx.foreground_executor()
+            .spawn(async move {
+                let outcome = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match outcome {
+                    Ok(executed) => {
+                        this.state.undo_redo.record_executed(Box::new(executed));
+                        let new_fp = FilesPath::new(new_path.clone());
+                        let view = this.state.pane_view_mut(pane_focus);
+                        if replace_existing {
+                            let old_target = old_path.as_path();
+                            view.items.retain(|it| {
+                                it.path.as_path() == old_target
+                                    || it.path.as_path() != new_path.as_path()
+                            });
+                            view.tree_top_items.retain(|it| {
+                                it.path.as_path() == old_target
+                                    || it.path.as_path() != new_path.as_path()
+                            });
+                            for children in view.tree_children_cache.values_mut() {
+                                children.retain(|it| {
+                                    it.path.as_path() == old_target
+                                        || it.path.as_path() != new_path.as_path()
+                                });
+                            }
+                        }
+                        let target_idx = view
+                            .items
+                            .iter()
+                            .position(|it| it.path.as_path() == old_path.as_path())
+                            .unwrap_or(idx);
+                        if let Some(item) = view.items.get_mut(target_idx) {
+                            item.name = new_name.clone();
+                            item.path = new_fp.clone();
+                        }
+                        for item in &mut view.tree_top_items {
+                            if item.path.as_path() == old_path.as_path() {
+                                item.name = new_name.clone();
+                                item.path = new_fp.clone();
+                            }
+                        }
+                        for children in view.tree_children_cache.values_mut() {
+                            for item in children.iter_mut() {
+                                if item.path.as_path() == old_path.as_path() {
+                                    item.name = new_name.clone();
+                                    item.path = new_fp.clone();
+                                }
+                            }
+                        }
+                        view.bump_items_revision();
+                        let updated_items = view.items.clone();
+                        this.state.pane_file_items(pane_focus).update(cx, |m, _| {
+                            m.items = updated_items;
+                        });
+                        this.state.status_center.push_notification(
+                            "Renamed".to_string(),
+                            format!("Renamed to \"{}\"", new_name),
+                            crate::ui::components::status_center::ToastSeverity::Success,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        tracing::error!("Failed to rename {:?} to {:?}: {}", old_path, new_path, e);
+                        this.state.status_center.push_notification(
+                            "Rename Failed".to_string(),
+                            format!("Could not rename to \"{}\": {}", new_name, e),
+                            crate::ui::components::status_center::ToastSeverity::Error,
+                            None,
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
     }
 
     pub fn commit_rename(&mut self, cx: &mut Context<Self>) {

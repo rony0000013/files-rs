@@ -107,6 +107,15 @@ impl crate::ui::components::dialogs::DialogsView {
             ctx_show_create_shortcut,
             ctx_show_open_terminal,
             ctx_show_pin_to_sidebar,
+            ctx_show_open_in_new_tab,
+            ctx_show_open_in_new_window,
+            ctx_show_open_in_new_pane,
+            ctx_show_copy_path,
+            ctx_show_create_folder_with_selection,
+            ctx_show_compression_options,
+            ctx_show_send_to,
+            ctx_show_edit_tags,
+            move_shell_extensions_to_submenu,
             show_flatten_options,
         ) = {
             let cfg = view.read(_cx).state.settings.read(_cx).config();
@@ -115,9 +124,25 @@ impl crate::ui::components::dialogs::DialogsView {
                 p.ctx_show_create_shortcut,
                 p.ctx_show_open_terminal,
                 p.ctx_show_pin_to_sidebar,
+                p.ctx_show_open_in_new_tab,
+                p.ctx_show_open_in_new_window,
+                p.ctx_show_open_in_new_pane,
+                p.ctx_show_copy_path,
+                p.ctx_show_create_folder_with_selection,
+                p.ctx_show_compression_options,
+                p.ctx_show_send_to,
+                p.ctx_show_edit_tags,
+                p.move_shell_extensions_to_submenu,
                 cfg.experimental.show_flatten_options,
             )
         };
+        let _ = (
+            ctx_show_open_in_new_tab,
+            ctx_show_open_in_new_window,
+            ctx_show_open_in_new_pane,
+            ctx_show_copy_path,
+            move_shell_extensions_to_submenu,
+        );
         // Files shows different menus for file / folder / multi-select.
         let is_multi = selected_count > 1;
         // Clone view for closures
@@ -340,6 +365,7 @@ impl crate::ui::components::dialogs::DialogsView {
             items_acc_h += 32.0;
 
             // Create folder with selection
+            if ctx_show_create_folder_with_selection {
             items.push(Self::context_menu_row("\u{E8F4}", "Create folder with selection", MenuTrailing::None, {
                 let v = v_close.clone();
                 move |_, _, cx| {
@@ -347,6 +373,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 }
             }).into_any_element());
             items_acc_h += 32.0;
+            }
 
             // Cloud hydration actions (OneDrive / Google Drive / Dropbox / iCloud)
             let is_cloud_ctx = selected_path.as_ref().is_some_and(|p| {
@@ -684,7 +711,7 @@ impl crate::ui::components::dialogs::DialogsView {
             }
 
             // Compress › (ZIP creation + conditional Extract Here)
-            {
+            if ctx_show_compression_options {
                 let row_y = items_acc_h;
                 submenu_offsets.insert(SubmenuKind::Compress, row_y);
                 let v_fire = v_sub.clone();
@@ -703,7 +730,7 @@ impl crate::ui::components::dialogs::DialogsView {
             }
 
             // Send to › (Windows SendTo folder)
-            {
+            if ctx_show_send_to {
                 let row_y = items_acc_h;
                 submenu_offsets.insert(SubmenuKind::SendTo, row_y);
                 let v_fire = v_sub.clone();
@@ -722,7 +749,7 @@ impl crate::ui::components::dialogs::DialogsView {
             }
 
             // Edit file tags ›
-            {
+            if ctx_show_edit_tags {
                 let row_y = items_acc_h;
                 submenu_offsets.insert(SubmenuKind::FileTags, row_y);
                 let v_fire = v_sub.clone();

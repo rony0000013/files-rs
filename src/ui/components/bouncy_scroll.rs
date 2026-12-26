@@ -687,6 +687,40 @@ where
             return;
         }
 
+        if event.modifiers.shift && delta_y.abs() >= 0.25 {
+            let v_shift = view.clone();
+            let handled = v_shift.update(cx, |this, cx| {
+                let shift_wheel = this
+                    .state
+                    .settings
+                    .read(cx)
+                    .config
+                    .actions
+                    .shift_wheel_action
+                    .clone();
+                match shift_wheel.as_str() {
+                    "history" => {
+                        if delta_y > 0.0 {
+                            this.navigate_back(cx);
+                        } else {
+                            this.navigate_forward(cx);
+                        }
+                        true
+                    }
+                    "zoom" => {
+                        let step = if delta_y > 0.0 { 0.08 } else { -0.08 };
+                        let z = (this.state.active_view().zoom_level + step).clamp(0.0, 1.0);
+                        this.set_zoom_level(z, cx);
+                        true
+                    }
+                    _ => false,
+                }
+            });
+            if handled {
+                return;
+            }
+        }
+
         let get_state_inner = get_state.clone();
         let get_handle_inner = get_handle.clone();
 

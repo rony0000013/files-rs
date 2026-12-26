@@ -797,6 +797,12 @@ impl AppWindow {
                 crate::platform::windows::quick_access_service::update_quick_access_cache(
                     qa_pins.clone(),
                 );
+                let _mtp_devices =
+                    crate::platform::windows::mtp_device_service::MtpDeviceService::enumerate_devices()
+                        .unwrap_or_default();
+                let mut net_svc =
+                    crate::core::network_locations_service::NetworkLocationsService::new();
+                let _net_locations = net_svc.enumerate();
                 (drives, cloud, wsl_distros, wsl_running, qa_pins)
             });
             cx.foreground_executor()

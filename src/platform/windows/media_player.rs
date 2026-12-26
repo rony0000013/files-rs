@@ -939,18 +939,158 @@ impl MfPlayer {
 
     #[cfg(not(windows))]
     fn pump_inner(
-        _path: &std::path::Path,
-        _shared: &Arc<Shared>,
+        path: &std::path::Path,
+        shared: &Arc<Shared>,
         cmd_rx: mpsc::Receiver<Cmd>,
         _mute_rx: mpsc::Receiver<bool>,
     ) -> Result<(), String> {
-        // Non-Windows stub: the ffmpeg-sidecar pump lands here.
-        for cmd in cmd_rx {
-            if matches!(cmd, Cmd::Stop) {
-                break;
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+
+        let probe_out = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height:format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path)
+            .output();
+        let (src_w, src_h, dur_secs) = match probe_out {
+            Ok(out) if out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let mut w = 640u32;
+                let mut h = 360u32;
+                let mut d = 0.0f64;
+                for line in text.lines() {
+                    let parts: Vec<&str> = line.trim().split(',').collect();
+                    if parts.len() == 2 {
+                        w = parts[0].parse().unwrap_or(640);
+                        h = parts[1].parse().unwrap_or(360);
+                    } else if parts.len() == 1 {
+                        d = parts[0].parse().unwrap_or(0.0);
+                    }
+                }
+                (w, h, d)
+            }
+            _ => {
+                for cmd in cmd_rx {
+                    if matches!(cmd, Cmd::Stop) {
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+        };
+
+        if dur_secs > 0.0 {
+            shared
+                .duration_ms
+                .store((dur_secs * 1000.0) as u64, Ordering::Relaxed);
+        }
+        let target_w = 640u32.min(src_w.max(2)) & !1;
+        let target_h = (((src_h as f64 / src_w.max(1) as f64) * target_w as f64).round() as u32)
+            .max(2)
+            & !1;
+        let frame_bytes = (target_w as usize) * (target_h as usize) * 4;
+        let fps = 24.0f64;
+        let frame_interval = std::time::Duration::from_secs_f64(1.0 / fps);
+
+        let spawn_ffmpeg = |seek_secs: f64| -> Option<std::process::Child> {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-loglevel", "quiet"]);
+            if seek_secs > 0.0 {
+                cmd.args(["-ss", &format!("{seek_secs:.3}")]);
+            }
+            cmd.arg("-i")
+                .arg(path)
+                .args([
+                    "-vf",
+                    &format!("scale={target_w}:{target_h},fps={fps}"),
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        };
+
+        let mut seek_base = 0.0f64;
+        let mut frame_idx = 0u64;
+        let mut child = spawn_ffmpeg(0.0);
+        let mut buf = vec![0u8; frame_bytes];
+
+        loop {
+            while let Ok(cmd) = cmd_rx.try_recv() {
+                match cmd {
+                    Cmd::Play => shared.playing.store(true, Ordering::Relaxed),
+                    Cmd::Pause => shared.playing.store(false, Ordering::Relaxed),
+                    Cmd::Seek(secs) => {
+                        if let Some(mut c) = child.take() {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                        }
+                        seek_base = secs.max(0.0);
+                        frame_idx = 0;
+                        shared
+                            .progress_ms
+                            .store((seek_base * 1000.0) as u64, Ordering::Relaxed);
+                        shared.ended.store(false, Ordering::Relaxed);
+                        child = spawn_ffmpeg(seek_base);
+                    }
+                    Cmd::Stop => {
+                        if let Some(mut c) = child.take() {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+
+            if !shared.playing.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(16));
+                continue;
+            }
+
+            let Some(ref mut c) = child else {
+                shared.ended.store(true, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            };
+            let Some(ref mut stdout) = c.stdout else {
+                let _ = c.kill();
+                child = None;
+                continue;
+            };
+            if stdout.read_exact(&mut buf).is_ok() {
+                let pts = seek_base + (frame_idx as f64 / fps);
+                frame_idx += 1;
+                shared
+                    .progress_ms
+                    .store((pts * 1000.0) as u64, Ordering::Relaxed);
+                *shared.frame.lock() = Some(Arc::new(VideoFrame {
+                    rgba: buf.clone(),
+                    width: target_w,
+                    height: target_h,
+                    pts_secs: pts,
+                }));
+                std::thread::sleep(frame_interval);
+            } else {
+                let _ = c.wait();
+                child = None;
+                shared.playing.store(false, Ordering::Relaxed);
+                shared.ended.store(true, Ordering::Relaxed);
             }
         }
-        Ok(())
     }
 }
 

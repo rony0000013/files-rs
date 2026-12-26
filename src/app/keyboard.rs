@@ -962,24 +962,26 @@ impl AppWindow {
                 }
         }
 
-        // Intercept AddItem / Rename dialog input typing
+        // Intercept AddItem / Rename / ConnectRemote dialog input typing
         if matches!(
             self.state.active_dialog,
-            Some(DialogType::AddItem { .. } | DialogType::Rename { .. })
+            Some(DialogType::AddItem { .. } | DialogType::Rename { .. } | DialogType::ConnectRemote { .. })
         ) {
             use crate::ui::components::text_input::{
                 TextInputKeyOptions, TextInputKeyOutcome, TextInputMode,
             };
+            let is_remote = matches!(self.state.active_dialog, Some(DialogType::ConnectRemote { .. }));
             let opts = TextInputKeyOptions {
                 mode: TextInputMode::SingleLine,
-                disallow_filename_chars: true,
+                disallow_filename_chars: !is_remote,
                 submit_on_enter: true,
                 allow_copy: true,
                 ..Default::default()
             };
             let outcome = match self.state.active_dialog {
                 Some(DialogType::AddItem { ref mut input, .. })
-                | Some(DialogType::Rename { ref mut input, .. }) => {
+                | Some(DialogType::Rename { ref mut input, .. })
+                | Some(DialogType::ConnectRemote { ref mut input }) => {
                     input.handle_keystroke(keystroke, cx, &opts)
                 }
                 _ => TextInputKeyOutcome::Ignored,
@@ -993,6 +995,11 @@ impl AppWindow {
                         self.confirm_add_item(cx);
                     } else if matches!(self.state.active_dialog, Some(DialogType::Rename { .. })) {
                         self.confirm_rename_dialog(cx);
+                    } else if let Some(DialogType::ConnectRemote { ref input }) =
+                        self.state.active_dialog
+                    {
+                        let raw = input.text.clone();
+                        self.confirm_connect_remote(raw, false, cx);
                     } else {
                         self.close_dialog(cx);
                     }

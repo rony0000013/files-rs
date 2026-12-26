@@ -209,6 +209,10 @@ pub enum DialogType {
         error: Option<String>,
         loading: bool,
     },
+    /// Connect to a remote server / cloud bucket (`s3://`, `sftp://`, `ftp://`, `webdavs://`, `\\server\share`)
+    ConnectRemote {
+        input: crate::ui::components::text_input::TextInputState,
+    },
     /// Rename Conflict Resolution Dialog (prevents silent overwrite on duplicate name)
     RenameConflict {
         pane_focus: crate::core::navigation_manager::PaneFocus,
@@ -770,6 +774,9 @@ impl DialogsView {
                 Self::build_confirm_delete_dialog(paths, *permanent, loc, view.clone())
                     .into_any_element()
             }
+            DialogType::ConnectRemote { input } => {
+                Self::build_connect_remote_dialog(input, view.clone()).into_any_element()
+            }
             DialogType::FileDiff {
                 left_path,
                 right_path,
@@ -1053,7 +1060,7 @@ impl DialogsView {
             DialogType::FileDiff { .. } => {
                 container = container.w(px(880.0)).max_h(px(620.0)).p(px(0.0)).overflow_hidden();
             }
-            DialogType::ConfirmDelete { .. } => {
+            DialogType::ConfirmDelete { .. } | DialogType::ConnectRemote { .. } => {
                 container = container.w(px(440.0)).p(px(0.0)).overflow_hidden();
             }
             DialogType::CreateArchive { .. } => {
