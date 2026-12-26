@@ -1015,6 +1015,54 @@ impl AppWindow {
             return;
         }
 
+        if matches!(self.state.active_dialog, Some(DialogType::LanShare { .. })) {
+            use crate::ui::components::text_input::{
+                TextInputKeyOptions, TextInputKeyOutcome, TextInputMode,
+            };
+            let key = keystroke.key.as_str();
+            if key.eq_ignore_ascii_case("escape") {
+                self.close_dialog(cx);
+                return;
+            }
+            if key.eq_ignore_ascii_case("tab") {
+                if let Some(DialogType::LanShare {
+                    ref mut active_field, ..
+                }) = self.state.active_dialog
+                {
+                    *active_field = if *active_field == 0 { 1 } else { 0 };
+                    cx.notify();
+                }
+                return;
+            }
+            let opts = TextInputKeyOptions {
+                mode: TextInputMode::SingleLine,
+                submit_on_enter: true,
+                allow_copy: true,
+                ..Default::default()
+            };
+            let outcome = match self.state.active_dialog {
+                Some(DialogType::LanShare {
+                    ref mut peer_input,
+                    ref mut pin_input,
+                    active_field,
+                    ..
+                }) => {
+                    if active_field == 0 {
+                        peer_input.handle_keystroke(keystroke, cx, &opts)
+                    } else {
+                        pin_input.handle_keystroke(keystroke, cx, &opts)
+                    }
+                }
+                _ => return,
+            };
+            match outcome {
+                TextInputKeyOutcome::Submitted => self.send_lan_drop_action(cx),
+                TextInputKeyOutcome::Changed | TextInputKeyOutcome::Handled => cx.notify(),
+                _ => {}
+            }
+            return;
+        }
+
         if matches!(
             self.state.active_dialog,
             Some(

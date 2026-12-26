@@ -1867,14 +1867,65 @@ impl DialogsView {
 
     pub(super) fn build_connect_remote_dialog(
         input: &crate::ui::components::text_input::TextInputState,
+        bookmarks: &[crate::config::config::RemoteBookmark],
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let v_cancel = view.clone();
         let v_connect = view.clone();
         let v_pin = view.clone();
+        let v_save = view.clone();
         let uri_preview = input.text.clone();
         let uri_pin = input.text.clone();
         let uri_connect = input.text.clone();
+        let uri_save = input.text.clone();
+
+        let bookmark_rows: Vec<AnyElement> = bookmarks
+            .iter()
+            .take(6)
+            .map(|bm| {
+                let v_bm_conn = view.clone();
+                let v_bm_del = view.clone();
+                let bm_uri_c = bm.uri.clone();
+                let bm_uri_d = bm.uri.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(0xFFFFFF0Cu32))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(px(12.0))
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .child(format!("{} — {}", bm.name, bm.uri)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(Self::build_button("Connect", false, move |_, _, cx| {
+                                let u = bm_uri_c.clone();
+                                v_bm_conn.update(cx, |this, cx| {
+                                    this.confirm_connect_remote(u, false, cx);
+                                });
+                            }))
+                            .child(Self::build_button("×", false, move |_, _, cx| {
+                                let u = bm_uri_d.clone();
+                                v_bm_del.update(cx, |this, cx| {
+                                    this.delete_remote_bookmark(u, cx);
+                                });
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
 
         div()
             .flex()
@@ -1892,7 +1943,7 @@ impl DialogsView {
                 div()
                     .text_size(px(12.0))
                     .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
-                    .child("Enter s3://bucket/prefix, sftp://user@host/path, ftp://host, webdavs://host/dav, or \\\\server\\share"),
+                    .child("Enter s3://bucket, rclone://remote/path, sftp://user@host/path, ftp://host, webdavs://host/dav, or \\\\server\\share"),
             )
             .child(
                 div()
@@ -1906,11 +1957,27 @@ impl DialogsView {
                     .text_size(px(13.0))
                     .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
                     .child(if uri_preview.is_empty() {
-                        "s3://my-bucket/".to_string()
+                        "rclone://gdrive/".to_string()
                     } else {
                         uri_preview
                     }),
             )
+            .children(if !bookmark_rows.is_empty() {
+                vec![div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                            .child("Saved Bookmarks"),
+                    )
+                    .children(bookmark_rows)]
+            } else {
+                vec![]
+            })
             .child(
                 div()
                     .flex()
@@ -1919,6 +1986,14 @@ impl DialogsView {
                     .gap(px(8.0))
                     .child(Self::build_button("Cancel", false, move |_, _, cx| {
                         v_cancel.update(cx, |this, cx| this.close_dialog(cx));
+                    }))
+                    .child(Self::build_button("Save Bookmark", false, move |_, _, cx| {
+                        let raw = uri_save.clone();
+                        if !raw.trim().is_empty() {
+                            v_save.update(cx, |this, cx| {
+                                this.save_remote_bookmark(raw.trim().to_string(), raw, None, None, cx);
+                            });
+                        }
                     }))
                     .child(Self::build_button("Connect & Pin", false, move |_, _, cx| {
                         let raw = uri_pin.clone();
@@ -1932,6 +2007,161 @@ impl DialogsView {
                             this.confirm_connect_remote(raw, false, cx);
                         });
                     })),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_lan_share_dialog(
+        file_path: Option<&std::path::Path>,
+        peer_input: &crate::ui::components::text_input::TextInputState,
+        pin_input: &crate::ui::components::text_input::TextInputState,
+        active_field: u8,
+        listen_port: Option<u16>,
+        listen_pin: Option<&str>,
+        status: Option<&str>,
+        busy: bool,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        let v_close = view.clone();
+        let v_send = view.clone();
+        let v_recv = view.clone();
+        let v_peer_foc = view.clone();
+        let v_pin_foc = view.clone();
+        let file_label = file_path
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "None selected".to_string());
+
+        div()
+            .flex()
+            .flex_col()
+            .p(px(20.0))
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child("LAN P2P Drop Share"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .child(format!("File to send: {file_label}")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x161616E0u32))
+                    .border(px(1.0))
+                    .border_color(if active_field == 0 {
+                        rgba(UiConstants::ACCENT_RGBA)
+                    } else {
+                        rgba(UiConstants::CARD_STROKE_RGBA)
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_peer_foc.update(cx, |this, cx| {
+                            if let Some(DialogType::LanShare {
+                                ref mut active_field, ..
+                            }) = this.state.active_dialog
+                            {
+                                *active_field = 0;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .text_size(px(12.5))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child(if peer_input.text.is_empty() {
+                        "Peer address (e.g. 192.168.1.42:54321)".to_string()
+                    } else {
+                        peer_input.text.clone()
+                    }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x161616E0u32))
+                    .border(px(1.0))
+                    .border_color(if active_field == 1 {
+                        rgba(UiConstants::ACCENT_RGBA)
+                    } else {
+                        rgba(UiConstants::CARD_STROKE_RGBA)
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        v_pin_foc.update(cx, |this, cx| {
+                            if let Some(DialogType::LanShare {
+                                ref mut active_field, ..
+                            }) = this.state.active_dialog
+                            {
+                                *active_field = 1;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .text_size(px(12.5))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child(if pin_input.text.is_empty() {
+                        "6-digit pairing PIN".to_string()
+                    } else {
+                        pin_input.text.clone()
+                    }),
+            )
+            .children(listen_port.map(|port| {
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x05966933u32))
+                    .text_size(px(12.0))
+                    .text_color(rgb(0x34D399))
+                    .child(format!(
+                        "Listening on port {port} — Pairing PIN: {}",
+                        listen_pin.unwrap_or("------")
+                    ))
+            }))
+            .children(status.map(|s| {
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .child(s.to_string())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(Self::build_button("Close", false, move |_, _, cx| {
+                        v_close.update(cx, |this, cx| this.close_dialog(cx));
+                    }))
+                    .child(Self::build_button(
+                        if busy { "Listening..." } else { "Start Receiving" },
+                        false,
+                        move |_, _, cx| {
+                            v_recv.update(cx, |this, cx| {
+                                this.start_lan_drop_receiver_action(cx);
+                            });
+                        },
+                    ))
+                    .child(Self::build_button(
+                        if busy { "Sending..." } else { "Send File" },
+                        true,
+                        move |_, _, cx| {
+                            v_send.update(cx, |this, cx| {
+                                this.send_lan_drop_action(cx);
+                            });
+                        },
+                    )),
             )
     }
 

@@ -252,6 +252,15 @@ pub struct KeyBindings {
 
 /// Core application settings, persisted to disk.
 /// Mirrors the functionality of Files.App settings storage.
+/// Saved remote connection bookmark (`ForkLift 4` parity).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteBookmark {
+    pub name: String,
+    pub uri: String,
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(dead_code)]
@@ -286,6 +295,9 @@ pub struct AppConfig {
     /// Named virtual file collections / drop stacks (path strings per collection name)
     #[serde(default)]
     pub collections: HashMap<String, Vec<String>>,
+    /// Saved remote server / cloud bucket bookmarks (credentials stored in OS Keychain)
+    #[serde(default)]
+    pub remote_bookmarks: Vec<RemoteBookmark>,
     /// Default terminal application preference
     #[serde(default)]
     pub terminal_app: TerminalType,
@@ -1068,6 +1080,7 @@ impl Default for AppConfig {
             session: SessionConfig::default(),
             appearance: AppearanceConfig::default(),
             collections: HashMap::new(),
+            remote_bookmarks: Vec::new(),
             terminal_app: TerminalType::default(),
             action_bindings: None,
             keybindings: KeyBindings::default(),

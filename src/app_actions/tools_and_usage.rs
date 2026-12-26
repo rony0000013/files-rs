@@ -1788,4 +1788,209 @@ impl AppWindow {
             })
             .detach();
     }
+
+    /// Open the PIN-authenticated LAN P2P Drop Share dialog for an optional file.
+    pub fn open_lan_share_dialog(
+        &mut self,
+        file_path: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.active_dialog = Some(DialogType::LanShare {
+            file_path,
+            peer_input: crate::ui::components::text_input::TextInputState::new(""),
+            pin_input: crate::ui::components::text_input::TextInputState::new(""),
+            active_field: 0,
+            listen_port: None,
+            listen_pin: None,
+            status: None,
+            busy: false,
+        });
+        cx.notify();
+    }
+
+    /// Send the file selected in `DialogType::LanShare` to the peer `ip:port` off-thread.
+    pub fn send_lan_drop_action(&mut self, cx: &mut Context<Self>) {
+        let (file_path, peer, pin) = match &mut self.state.active_dialog {
+            Some(DialogType::LanShare {
+                file_path: Some(fp),
+                peer_input,
+                pin_input,
+                status,
+                busy,
+                ..
+            }) => {
+                if *busy {
+                    return;
+                }
+                let peer = peer_input.text.trim().to_string();
+                let pin = pin_input.text.trim().to_string();
+                if peer.is_empty() || pin.is_empty() {
+                    *status = Some("Enter both peer address and pairing PIN".to_string());
+                    cx.notify();
+                    return;
+                }
+                *busy = true;
+                *status = Some(format!("Sending to {peer}..."));
+                (fp.clone(), peer, pin)
+            }
+            _ => return,
+        };
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::lan_drop::send_file_to_peer(&peer, &pin, &file_path)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Some(DialogType::LanShare {
+                        ref mut status,
+                        ref mut busy,
+                        ..
+                    }) = this.state.active_dialog
+                    {
+                        *busy = false;
+                        *status = Some(match res {
+                            Ok(bytes) => format!("Sent {bytes} bytes successfully"),
+                            Err(e) => format!("Send failed: {e}"),
+                        });
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Start a single-shot PIN-protected LAN Drop receiver saving into the active directory.
+    pub fn start_lan_drop_receiver_action(&mut self, cx: &mut Context<Self>) {
+        let dest_dir = self.state.active_view().primary_path.as_path().to_path_buf();
+        let pin = files_core::lan_drop::generate_pairing_pin();
+        let rx = match files_core::lan_drop::LanDropReceiver::bind_ephemeral(pin.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(DialogType::LanShare { ref mut status, .. }) =
+                    self.state.active_dialog
+                {
+                    *status = Some(e);
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        let port = rx.local_port();
+        if let Some(DialogType::LanShare {
+            ref mut listen_port,
+            ref mut listen_pin,
+            ref mut status,
+            ref mut busy,
+            ..
+        }) = self.state.active_dialog
+        {
+            *listen_port = Some(port);
+            *listen_pin = Some(pin);
+            *busy = true;
+            *status = Some("Waiting for incoming LAN Drop peer...".to_string());
+        }
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx
+            .background_executor()
+            .spawn(async move { rx.accept_one(&dest_dir) });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Some(DialogType::LanShare {
+                        ref mut status,
+                        ref mut busy,
+                        ..
+                    }) = this.state.active_dialog
+                    {
+                        *busy = false;
+                        *status = Some(match res {
+                            Ok(ref info) => {
+                                format!("Received {} ({} bytes)", info.file_name, info.bytes)
+                            }
+                            Err(ref e) => format!("Receive failed: {e}"),
+                        });
+                    }
+                    if res.is_ok() {
+                        this.refresh(cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Persist a remote connection bookmark (and optionally save its password in OS Keychain).
+    pub fn save_remote_bookmark(
+        &mut self,
+        name: String,
+        uri: String,
+        username: Option<String>,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed_uri = uri.trim().to_string();
+        if trimmed_uri.is_empty() {
+            return;
+        }
+        let bm = crate::config::config::RemoteBookmark {
+            name: if name.trim().is_empty() {
+                trimmed_uri.clone()
+            } else {
+                name.trim().to_string()
+            },
+            uri: trimmed_uri.clone(),
+            username: username.clone(),
+        };
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _cx| {
+            s.config.remote_bookmarks.retain(|b| b.uri != bm.uri);
+            s.config.remote_bookmarks.push(bm);
+            let _ = s.config.save();
+        });
+
+        #[cfg(windows)]
+        if let (Some(user), Some(pass)) = (username, password)
+            && !user.is_empty()
+            && !pass.is_empty()
+        {
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = crate::platform::windows::network_credentials_service::NetworkCredentialsService::save_credentials(
+                        &trimmed_uri,
+                        &user,
+                        &pass,
+                    )
+                    .await;
+                })
+                .detach();
+        }
+        #[cfg(not(windows))]
+        let _ = password;
+
+        self.push_toast(
+            "Saved remote bookmark".to_string(),
+            crate::ui::components::status_center::ToastSeverity::Info,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Delete a saved remote connection bookmark by URI.
+    pub fn delete_remote_bookmark(&mut self, uri: String, cx: &mut Context<Self>) {
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _cx| {
+            s.config.remote_bookmarks.retain(|b| b.uri != uri);
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
 }

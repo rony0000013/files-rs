@@ -701,6 +701,26 @@ impl crate::ui::components::dialogs::DialogsView {
                     );
                     items_acc_h += 32.0;
                 }
+                if !is_dir {
+                    let lan_pb = target_pb.clone();
+                    let v_lan = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E72D}",
+                            "Send via LAN Drop…",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let lp = lan_pb.clone();
+                                v_lan.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.open_lan_share_dialog(Some(lp), cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
                 if crate::storage::archive_service::ArchiveService::is_supported_archive(p.as_path())
                 {
                     let arch_pb = target_pb.clone();

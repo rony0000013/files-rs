@@ -4,6 +4,7 @@ pub mod desktop_ini;
 pub mod folder_size;
 pub mod preview_adapters;
 pub mod preview_service;
+pub mod rclone_service;
 pub mod remote_vfs;
 pub mod security_service;
 #[allow(clippy::module_inception)]

@@ -19,6 +19,7 @@ pub enum RemoteScheme {
     WebDav,
     WebDavs,
     S3,
+    Rclone,
 }
 
 impl RemoteScheme {
@@ -30,6 +31,7 @@ impl RemoteScheme {
             Self::WebDav => "webdav",
             Self::WebDavs => "webdavs",
             Self::S3 => "s3",
+            Self::Rclone => "rclone",
         }
     }
 
@@ -73,6 +75,7 @@ pub fn is_remote_uri(raw: &str) -> bool {
         "webdavs://",
         "davs://",
         "s3://",
+        "rclone://",
     ]
     .iter()
     .any(|prefix| lower.starts_with(prefix))
@@ -91,6 +94,7 @@ pub fn parse_remote_uri(raw: &str) -> Result<RemoteUri> {
         "webdav" | "dav" => RemoteScheme::WebDav,
         "webdavs" | "davs" => RemoteScheme::WebDavs,
         "s3" => RemoteScheme::S3,
+        "rclone" => RemoteScheme::Rclone,
         other => bail!("unsupported remote scheme: {other}"),
     };
 
@@ -457,6 +461,7 @@ pub fn list_remote_dir(uri: &RemoteUri) -> Result<Vec<RemoteEntry>> {
             }
             Ok(parse_s3_ls_lines(&String::from_utf8_lossy(&out.stdout), uri))
         }
+        RemoteScheme::Rclone => crate::storage::rclone_service::list_rclone_dir(uri),
     }
 }
 
@@ -526,6 +531,7 @@ pub fn download_remote_file(uri: &RemoteUri, dest: &Path) -> Result<()> {
             }
             Ok(())
         }
+        RemoteScheme::Rclone => crate::storage::rclone_service::download_rclone_file(uri, dest),
     }
 }
 
@@ -595,6 +601,9 @@ pub fn upload_remote_file(local_src: &Path, dest_uri: &RemoteUri) -> Result<()> 
                 );
             }
             Ok(())
+        }
+        RemoteScheme::Rclone => {
+            crate::storage::rclone_service::upload_rclone_file(local_src, dest_uri)
         }
     }
 }
@@ -681,6 +690,7 @@ pub fn delete_remote_entry(uri: &RemoteUri, is_dir: bool) -> Result<()> {
             }
             Ok(())
         }
+        RemoteScheme::Rclone => crate::storage::rclone_service::delete_rclone_entry(uri, is_dir),
     }
 }
 
@@ -763,6 +773,7 @@ pub fn create_remote_dir(uri: &RemoteUri) -> Result<()> {
             }
             Ok(())
         }
+        RemoteScheme::Rclone => crate::storage::rclone_service::create_rclone_dir(uri),
     }
 }
 
@@ -859,5 +870,14 @@ drwxr-xr-x 2 user user 4096 Dec 01 09:00 .
         assert!(entries[0].is_dir);
         assert_eq!(entries[1].name, "archive.tar.gz");
         assert_eq!(entries[1].size, 12345);
+    }
+
+    #[test]
+    fn test_parse_rclone_uri() {
+        assert!(is_remote_uri("rclone://gdrive/Docs/report.pdf"));
+        let uri = parse_remote_uri("rclone://gdrive/Docs/report.pdf").unwrap();
+        assert_eq!(uri.scheme, RemoteScheme::Rclone);
+        assert_eq!(uri.host, "gdrive");
+        assert_eq!(uri.path, "/Docs/report.pdf");
     }
 }
