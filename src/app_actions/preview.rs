@@ -931,7 +931,10 @@ impl AppWindow {
                 let ext_clone = ext.clone();
                 let thumb_svc = self.state.thumbnail_service.clone();
                 let bg_path = path_clone.clone();
-                let xray_enabled = self.state.settings.read(cx).config().search_indexing.enabled;
+                let xray_enabled = {
+                    let cfg = self.state.settings.read(cx).config();
+                    cfg.search_indexing.enabled && cfg.search_indexing.xray_enabled
+                };
                 let bg = cx.background_executor().spawn(async move {
                     let mut info = preview_service::extract_video_metadata(&bg_path, &ext_clone)
                         .unwrap_or_default();
@@ -1775,6 +1778,48 @@ impl AppWindow {
                         cx.notify();
                     })
                     .ok();
+            })
+            .detach();
+    }
+
+    /// Run OCR text extraction on the currently previewed image off-thread.
+    pub fn run_preview_image_ocr(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        use crate::ui::views::main_view::PreviewContent;
+        if let PreviewContent::Image(ref mut info) = self.state.main_view.preview_content {
+            info.ocr_loading = true;
+            info.ocr_error = None;
+            cx.notify();
+        } else {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            crate::platform::ocr_service::recognize_image_text(&path)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let PreviewContent::Image(ref mut info) = this.state.main_view.preview_content {
+                        info.ocr_loading = false;
+                        match res {
+                            Ok(text) if !text.trim().is_empty() => {
+                                info.ocr_text = Some(text);
+                                info.ocr_error = None;
+                            }
+                            Ok(_) => {
+                                info.ocr_text = None;
+                                info.ocr_error = Some("No text detected in image.".to_string());
+                            }
+                            Err(e) => {
+                                info.ocr_text = None;
+                                info.ocr_error = Some(e.to_string());
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
             })
             .detach();
     }

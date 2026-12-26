@@ -613,6 +613,7 @@ impl AppWindow {
                 | "show_system_tray_icon"
         ) {
             let exp = self.state.settings.read(cx).config().experimental.clone();
+            let tray_manager = self.state.tray_manager.clone();
             let key_owned = key.to_string();
             let mut async_cx = cx.to_async();
             let weak = cx.weak_entity();
@@ -663,7 +664,7 @@ impl AppWindow {
                         res.map_err(|e| anyhow::anyhow!(e))
                     }
                     "show_system_tray_icon" => {
-                        let mut svc = crate::core::tray_service::SystemTrayManager::new();
+                        let mut svc = tray_manager.lock();
                         let res = if exp.show_system_tray_icon {
                             svc.initialize("Files-Rust").map(|_| "System tray icon enabled".to_string())
                         } else {

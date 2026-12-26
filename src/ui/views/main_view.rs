@@ -853,11 +853,152 @@ impl MainView {
                 };
 
                 let base = div().flex().flex_grow(1.0).w_full().h_full();
+                let dragging_from_secondary = state.drag_state.is_dragging
+                    && state.drag_state.source_pane == PaneFocus::Secondary;
+                let dragging_from_primary = state.drag_state.is_dragging
+                    && state.drag_state.source_pane == PaneFocus::Primary;
+                let primary_dir = state.primary_path.clone();
+                let secondary_dir = secondary_state.primary_path.clone();
+                let primary_drop_active = dragging_from_secondary
+                    && state.drag_state.hovered_target_folder.as_ref() == Some(&primary_dir);
+                let secondary_drop_active = dragging_from_primary
+                    && state.drag_state.hovered_target_folder.as_ref() == Some(&secondary_dir);
+
+                let v_pm = view.clone();
+                let v_pu = view.clone();
+                let p_dir_m = primary_dir.clone();
+                let p_dir_u = primary_dir.clone();
+                let v_sm = view.clone();
+                let v_su = view.clone();
+                let s_dir_m = secondary_dir.clone();
+                let s_dir_u = secondary_dir.clone();
+
+                let primary_pane_wrap = div()
+                    .border(px(if primary_drop_active { 1.5 } else { 0.0 }))
+                    .border_color(if primary_drop_active {
+                        rgba(UiConstants::ACCENT_RGBA)
+                    } else {
+                        rgba(0x00000000u32)
+                    })
+                    .bg(if primary_drop_active {
+                        rgba(0x60CDFF14u32)
+                    } else {
+                        rgba(0x00000000u32)
+                    })
+                    .on_mouse_move(move |ev, _win, cx| {
+                        let p = p_dir_m.clone();
+                        let pos = gpui::point(f32::from(ev.position.x), f32::from(ev.position.y));
+                        let mods = ev.modifiers;
+                        v_pm.update(cx, |this, cx| {
+                            if this.state.main_view.drag_state.is_dragging
+                                && this.state.main_view.drag_state.source_pane == PaneFocus::Secondary
+                            {
+                                let label = p
+                                    .as_path()
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                                this.update_file_drag_move(pos, mods, Some((p, label)), cx);
+                            }
+                        });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |ev, _win, cx| {
+                        let p = p_dir_u.clone();
+                        let pos = gpui::point(f32::from(ev.position.x), f32::from(ev.position.y));
+                        let mods = ev.modifiers;
+                        v_pu.update(cx, |this, cx| {
+                            if this.state.main_view.drag_state.is_dragging
+                                && this.state.main_view.drag_state.source_pane == PaneFocus::Secondary
+                            {
+                                let sources: Vec<std::path::PathBuf> = this
+                                    .state
+                                    .main_view
+                                    .drag_state
+                                    .paths
+                                    .iter()
+                                    .map(|fp| fp.as_path().to_path_buf())
+                                    .collect();
+                                let is_copy = this.state.main_view.drag_state.is_copy || mods.control;
+                                let is_link = mods.alt;
+                                this.state.main_view.drag_state =
+                                    crate::ui::views::types::DragState::default();
+                                let _ = pos;
+                                this.execute_drag_drop_transfer(
+                                    sources,
+                                    p.as_path().to_path_buf(),
+                                    is_copy,
+                                    is_link,
+                                    cx,
+                                );
+                            }
+                        });
+                    });
+
+                let secondary_pane_wrap = div()
+                    .border(px(if secondary_drop_active { 1.5 } else { 0.0 }))
+                    .border_color(if secondary_drop_active {
+                        rgba(UiConstants::ACCENT_RGBA)
+                    } else {
+                        rgba(0x00000000u32)
+                    })
+                    .bg(if secondary_drop_active {
+                        rgba(0x60CDFF14u32)
+                    } else {
+                        rgba(0x00000000u32)
+                    })
+                    .on_mouse_move(move |ev, _win, cx| {
+                        let p = s_dir_m.clone();
+                        let pos = gpui::point(f32::from(ev.position.x), f32::from(ev.position.y));
+                        let mods = ev.modifiers;
+                        v_sm.update(cx, |this, cx| {
+                            if this.state.main_view.drag_state.is_dragging
+                                && this.state.main_view.drag_state.source_pane == PaneFocus::Primary
+                            {
+                                let label = p
+                                    .as_path()
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                                this.update_file_drag_move(pos, mods, Some((p, label)), cx);
+                            }
+                        });
+                    })
+                    .on_mouse_up(MouseButton::Left, move |ev, _win, cx| {
+                        let p = s_dir_u.clone();
+                        let pos = gpui::point(f32::from(ev.position.x), f32::from(ev.position.y));
+                        let mods = ev.modifiers;
+                        v_su.update(cx, |this, cx| {
+                            if this.state.main_view.drag_state.is_dragging
+                                && this.state.main_view.drag_state.source_pane == PaneFocus::Primary
+                            {
+                                let sources: Vec<std::path::PathBuf> = this
+                                    .state
+                                    .main_view
+                                    .drag_state
+                                    .paths
+                                    .iter()
+                                    .map(|fp| fp.as_path().to_path_buf())
+                                    .collect();
+                                let is_copy = this.state.main_view.drag_state.is_copy || mods.control;
+                                let is_link = mods.alt;
+                                this.state.main_view.drag_state =
+                                    crate::ui::views::types::DragState::default();
+                                let _ = pos;
+                                this.execute_drag_drop_transfer(
+                                    sources,
+                                    p.as_path().to_path_buf(),
+                                    is_copy,
+                                    is_link,
+                                    cx,
+                                );
+                            }
+                        });
+                    });
 
                 if is_horiz {
                     base.flex_row()
                         .child(
-                            div()
+                            primary_pane_wrap
                                 .w(px(primary_w))
                                 .flex_shrink_0()
                                 .h_full()
@@ -878,7 +1019,7 @@ impl MainView {
                         )
                         .child(splitter)
                         .child(
-                            div()
+                            secondary_pane_wrap
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .h_full()
@@ -900,7 +1041,7 @@ impl MainView {
                 } else {
                     base.flex_col()
                         .child(
-                            div()
+                            primary_pane_wrap
                                 .flex_1()
                                 .min_h(px(0.0))
                                 .w_full()
@@ -921,7 +1062,7 @@ impl MainView {
                         )
                         .child(splitter)
                         .child(
-                            div()
+                            secondary_pane_wrap
                                 .flex_1()
                                 .min_h(px(0.0))
                                 .w_full()

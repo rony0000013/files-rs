@@ -683,6 +683,57 @@ impl AppWindow {
             return;
         }
 
+        // Honor single-click & Ctrl-click folder preferences from Settings → Actions
+        if click_count == 1 {
+            let (
+                single_file,
+                single_folder,
+                single_col_folder,
+                open_folder_new_tab,
+                ctrl_folder_action,
+            ) = {
+                let actions = &self.state.settings.read(cx).config().actions;
+                (
+                    actions.open_files_with_single_click,
+                    actions.open_folders_with_single_click,
+                    actions.open_folders_in_columns_with_single_click,
+                    actions.open_folders_in_new_tab,
+                    actions.ctrl_click_folder_action.clone(),
+                )
+            };
+            if is_dir && modifiers.control && !modifiers.shift {
+                match ctrl_folder_action.as_str() {
+                    "new_tab" => {
+                        self.open_in_new_tab(path, cx);
+                        return;
+                    }
+                    "new_pane" => {
+                        self.open_in_secondary_pane(path, cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if !modifiers.shift && !modifiers.control && !modifiers.alt {
+                let in_columns = matches!(
+                    self.state.pane_view(pane_focus).view_mode,
+                    crate::config::config::ViewMode::Columns
+                );
+                if is_dir && (single_folder || (in_columns && single_col_folder)) {
+                    if open_folder_new_tab {
+                        self.open_in_new_tab(path, cx);
+                    } else {
+                        self.navigate_pane(path, pane_focus, cx);
+                    }
+                    return;
+                }
+                if !is_dir && single_file {
+                    self.open_item_in_pane(pane_focus, idx, cx);
+                    return;
+                }
+            }
+        }
+
         // In Tree view mode, single-clicking a folder selects and expands it when collapsed,
         // or collapses and deselects it when already expanded.
         if click_count == 1
@@ -999,11 +1050,30 @@ impl AppWindow {
         );
         cx.notify();
 
+        let (conflict_tx, mut conflict_rx) =
+            tokio::sync::mpsc::unbounded_channel::<crate::core::transfer::ConflictPromptRequest>();
+        let weak_conflict = cx.weak_entity();
+        let mut async_cx_conflict = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                while let Some(req) = conflict_rx.recv().await {
+                    if weak_conflict
+                        .update(&mut async_cx_conflict, |this, cx| {
+                            this.present_conflict_request(req, cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+
         cx.foreground_executor()
             .spawn(async move {
                 use crate::core::progress::OpKind;
                 use crate::core::transfer::{
-                    run_copy_job_recorded_rt, run_move_job_recorded_rt, TransferOutcome,
+                    run_copy_job_interactive_rt, run_move_job_interactive_rt, TransferOutcome,
                 };
                 use crate::core::undo_redo::{CopyFilesAction, MoveFilesAction};
                 let (op_label, kind) = if is_copy {
@@ -1015,19 +1085,21 @@ impl AppWindow {
                     .start_job(format!("{} ({} items)", op_label, total), kind)
                     .await;
                 let (outcome, pairs) = if is_copy {
-                    run_copy_job_recorded_rt(
+                    run_copy_job_interactive_rt(
                         progress_engine.clone(),
                         job_id,
                         filtered_sources,
                         dest_dir,
+                        Some(conflict_tx),
                     )
                     .await
                 } else {
-                    run_move_job_recorded_rt(
+                    run_move_job_interactive_rt(
                         progress_engine.clone(),
                         job_id,
                         filtered_sources,
                         dest_dir,
+                        Some(conflict_tx),
                     )
                     .await
                 };
@@ -1312,10 +1384,18 @@ impl AppWindow {
     /// Handle item hover for hover selection mode
     pub fn handle_item_hover(&mut self, index: usize, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
-        if matches!(
+        let hover_pref = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .actions
+            .select_files_on_hover;
+        let in_hover_mode = matches!(
             self.state.pane_view(pane_focus).selection_mode,
             crate::ui::views::main_view::SelectionMode::HoverSelect
-        ) {
+        );
+        if (in_hover_mode || hover_pref) && !self.state.main_view.drag_state.is_dragging {
             {
                 let view = self.state.pane_view_mut(pane_focus);
                 view.selected_indices.clear();

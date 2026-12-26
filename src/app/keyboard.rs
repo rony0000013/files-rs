@@ -1010,11 +1010,24 @@ impl AppWindow {
 
         if matches!(
             self.state.active_dialog,
-            Some(DialogType::RenameConflict { .. } | DialogType::DiskUsage { .. })
+            Some(
+                DialogType::RenameConflict { .. }
+                    | DialogType::DiskUsage { .. }
+                    | DialogType::ConfirmDelete { .. }
+                    | DialogType::FileDiff { .. }
+            )
         ) {
             let key = keystroke.key.as_str();
             if key.eq_ignore_ascii_case("escape") {
                 self.close_dialog(cx);
+            }
+            return;
+        }
+
+        if matches!(self.state.active_dialog, Some(DialogType::Conflict { .. })) {
+            let key = keystroke.key.as_str();
+            if key.eq_ignore_ascii_case("escape") {
+                self.cancel_active_conflict(cx);
             }
             return;
         }

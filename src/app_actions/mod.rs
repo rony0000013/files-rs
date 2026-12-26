@@ -867,11 +867,30 @@ impl AppWindow {
         let total = clipboard_items.len();
         let is_cut = matches!(&self.state.clipboard, ClipboardState::Cut(_));
 
+        let (conflict_tx, mut conflict_rx) =
+            tokio::sync::mpsc::unbounded_channel::<crate::core::transfer::ConflictPromptRequest>();
+        let weak_conflict = cx.weak_entity();
+        let mut async_cx_conflict = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                while let Some(req) = conflict_rx.recv().await {
+                    if weak_conflict
+                        .update(&mut async_cx_conflict, |this, cx| {
+                            this.present_conflict_request(req, cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+
         cx.foreground_executor()
             .spawn(async move {
                 use crate::core::progress::OpKind;
                 use crate::core::transfer::{
-                    TransferOutcome, run_copy_job_recorded_rt, run_move_job_recorded_rt,
+                    TransferOutcome, run_copy_job_interactive_rt, run_move_job_interactive_rt,
                 };
                 use crate::core::undo_redo::{CopyFilesAction, MoveFilesAction};
                 let kind = if is_cut { OpKind::Move } else { OpKind::Copy };
@@ -890,11 +909,23 @@ impl AppWindow {
                 let invalidation_sources = sources.clone();
                 let invalidation_target = target_path.clone();
                 let (outcome, recorded_pairs) = if is_cut {
-                    run_move_job_recorded_rt(progress_engine.clone(), job_id, sources, target_path)
-                        .await
+                    run_move_job_interactive_rt(
+                        progress_engine.clone(),
+                        job_id,
+                        sources,
+                        target_path,
+                        Some(conflict_tx),
+                    )
+                    .await
                 } else {
-                    run_copy_job_recorded_rt(progress_engine.clone(), job_id, sources, target_path)
-                        .await
+                    run_copy_job_interactive_rt(
+                        progress_engine.clone(),
+                        job_id,
+                        sources,
+                        target_path,
+                        Some(conflict_tx),
+                    )
+                    .await
                 };
                 crate::storage::folder_size::refresh_changed_branch_background(invalidation_target);
                 if is_cut {

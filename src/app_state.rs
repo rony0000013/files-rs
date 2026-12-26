@@ -386,6 +386,16 @@ pub struct AppState {
     pub picker: Option<crate::ui::components::file_picker::PickerState>,
     /// Shared output slot written when the user confirms a Picker dialog (`None` = cancelled)
     pub picker_result_out: Option<Arc<Mutex<Option<Vec<std::path::PathBuf>>>>>,
+    /// Persistent system tray manager kept alive while tray icon is enabled
+    pub tray_manager: Arc<parking_lot::Mutex<crate::core::tray_service::SystemTrayManager>>,
+    /// Reply sender for the currently visible interactive transfer conflict dialog
+    pub pending_conflict_reply:
+        Option<tokio::sync::oneshot::Sender<(files_core::conflict_resolution::Resolution, bool)>>,
+    /// Queued conflict prompts waiting for the current conflict dialog to be resolved
+    pub queued_conflicts:
+        std::collections::VecDeque<crate::core::transfer::ConflictPromptRequest>,
+    /// Child folder name to select and scroll into view after navigating up
+    pub pending_select_child_name: Option<String>,
 }
 
 impl AppState {
@@ -493,6 +503,12 @@ impl AppState {
             standalone_properties: None,
             picker: None,
             picker_result_out: None,
+            tray_manager: Arc::new(parking_lot::Mutex::new(
+                crate::core::tray_service::SystemTrayManager::new(),
+            )),
+            pending_conflict_reply: None,
+            queued_conflicts: std::collections::VecDeque::new(),
+            pending_select_child_name: None,
         }
     }
 

@@ -586,6 +586,12 @@ pub struct ImagePreviewInfo {
     pub focal_length: Option<String>,
     #[serde(default)]
     pub exif_date: Option<String>,
+    #[serde(default)]
+    pub ocr_text: Option<String>,
+    #[serde(default)]
+    pub ocr_error: Option<String>,
+    #[serde(default)]
+    pub ocr_loading: bool,
 }
 
 /// Vector SVG metadata & rasterized preview path (`resvg`)

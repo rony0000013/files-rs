@@ -1286,35 +1286,17 @@ impl DialogsView {
                     .gap(px(8.0))
                     .child(Self::build_button("Replace", true, move |_, _, cx| {
                         v_replace.update(cx, |this, cx| {
-                            if let Some(crate::ui::components::dialogs::DialogType::Conflict {
-                                ref mut state,
-                            }) = this.state.active_dialog
-                            {
-                                state.choose(ConflictResolution::Replace);
-                                cx.notify();
-                            }
+                            this.resolve_active_conflict(ConflictResolution::Replace, cx);
                         });
                     }))
                     .child(Self::build_button("Skip", false, move |_, _, cx| {
                         v_skip.update(cx, |this, cx| {
-                            if let Some(crate::ui::components::dialogs::DialogType::Conflict {
-                                ref mut state,
-                            }) = this.state.active_dialog
-                            {
-                                state.choose(ConflictResolution::Skip);
-                                cx.notify();
-                            }
+                            this.resolve_active_conflict(ConflictResolution::Skip, cx);
                         });
                     }))
                     .child(Self::build_button("Rename", false, move |_, _, cx| {
                         v_rename.update(cx, |this, cx| {
-                            if let Some(crate::ui::components::dialogs::DialogType::Conflict {
-                                ref mut state,
-                            }) = this.state.active_dialog
-                            {
-                                state.choose(ConflictResolution::Rename);
-                                cx.notify();
-                            }
+                            this.resolve_active_conflict(ConflictResolution::Rename, cx);
                         });
                     })),
             )
@@ -1344,7 +1326,279 @@ impl DialogsView {
                     .justify_end()
                     .mt(px(4.0))
                     .child(Self::build_button("Cancel", false, move |_, _, cx| {
+                        v_cancel.update(cx, |this, cx| this.cancel_active_conflict(cx));
+                    })),
+            )
+    }
+
+    pub(super) fn build_confirm_delete_dialog(
+        paths: &[std::path::PathBuf],
+        permanent: bool,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        let count = paths.len();
+        let title = if permanent {
+            "Delete Permanently"
+        } else {
+            "Delete Confirmation"
+        };
+        let body = if permanent {
+            format!(
+                "Are you sure you want to permanently delete {} item(s)? This cannot be undone.",
+                count
+            )
+        } else {
+            format!(
+                "Are you sure you want to move {} item(s) to the Recycle Bin?",
+                count
+            )
+        };
+        let paths_confirm = paths.to_vec();
+        let v_confirm = view.clone();
+        let v_cancel = view.clone();
+        div()
+            .flex()
+            .flex_col()
+            .p(px(20.0))
+            .gap(px(14.0))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(FontWeight(600.0))
+                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .child(body),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(Self::build_button("Cancel", false, move |_, _, cx| {
                         v_cancel.update(cx, |this, cx| this.close_dialog(cx));
+                    }))
+                    .child(Self::build_button(
+                        if permanent { "Delete Permanently" } else { "Delete" },
+                        true,
+                        move |_, _, cx| {
+                            let target_paths = paths_confirm.clone();
+                            v_confirm.update(cx, |this, cx| {
+                                this.close_dialog(cx);
+                                this.execute_delete_paths(target_paths, permanent, cx);
+                            });
+                        },
+                    )),
+            )
+    }
+
+    pub(super) fn build_file_diff_dialog(
+        left_path: &std::path::Path,
+        right_path: &std::path::Path,
+        result: Option<&files_core::file_diff::DiffResult>,
+        error: Option<&str>,
+        loading: bool,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        let left_name = left_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| left_path.to_string_lossy().into_owned());
+        let right_name = right_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| right_path.to_string_lossy().into_owned());
+        let v_close = view.clone();
+        let v_close_btn = view.clone();
+
+        let summary = if let Some(res) = result {
+            format!(
+                "+{} added  •  -{} removed  •  ~{} modified",
+                res.added, res.removed, res.modified
+            )
+        } else if loading {
+            "Comparing files…".to_string()
+        } else {
+            String::new()
+        };
+
+        let mut body = div()
+            .id("file-diff-scroll")
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_h(px(460.0))
+            .overflow_y_scroll()
+            .bg(rgba(0x141414C8u32))
+            .border_1()
+            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+            .rounded(px(6.0));
+
+        if loading {
+            body = body.child(
+                div()
+                    .p(px(16.0))
+                    .text_size(px(12.5))
+                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                    .child("Loading diff…"),
+            );
+        } else if let Some(err) = error {
+            body = body.child(
+                div()
+                    .p(px(16.0))
+                    .text_size(px(12.5))
+                    .text_color(rgb(0xFF99A4))
+                    .child(err.to_string()),
+            );
+        } else if let Some(res) = result {
+            use files_core::file_diff::DiffKind;
+            for row in res.rows.iter().take(500) {
+                let (bg_rgba, badge_color) = match row.kind {
+                    DiffKind::Equal => (0x00000000u32, 0x8A8A8AFFu32),
+                    DiffKind::Added => (0x1B3B2499u32, 0x6CCB5FFFu32),
+                    DiffKind::Removed => (0x44272699u32, 0xFF99A4FFu32),
+                    DiffKind::Modified => (0x43351999u32, 0xFCE100FFu32),
+                };
+                let ln_l = row
+                    .left_line
+                    .map(|n| format!("{n:>4}"))
+                    .unwrap_or_else(|| "    ".to_string());
+                let ln_r = row
+                    .right_line
+                    .map(|n| format!("{n:>4}"))
+                    .unwrap_or_else(|| "    ".to_string());
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .w_full()
+                        .bg(rgba(bg_rgba))
+                        .px(px(6.0))
+                        .py(px(1.5))
+                        .gap(px(8.0))
+                        .font_family("Consolas")
+                        .text_size(px(11.5))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .text_color(rgba(badge_color))
+                                        .child(ln_l),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                        .child(row.left_text.clone()),
+                                ),
+                        )
+                        .child(div().w(px(1.0)).bg(rgba(0xFFFFFF14u32)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .text_color(rgba(badge_color))
+                                        .child(ln_r),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                        .child(row.right_text.clone()),
+                                ),
+                        ),
+                );
+            }
+            if res.rows.len() > 500 || res.truncated {
+                body = body.child(
+                    div()
+                        .p(px(8.0))
+                        .text_size(px(11.5))
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .child("Output truncated to first 500 diff rows."),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .p(px(16.0))
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child(format!("Compare: {left_name}  ↔  {right_name}")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .child(summary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("file-diff-close-x")
+                            .cursor_pointer()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .hover(|s| s.bg(rgba(0xFFFFFF18u32)))
+                            .font_family(UiConstants::FONT_ICONS)
+                            .text_size(px(11.0))
+                            .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                v_close.update(cx, |this, cx| this.close_dialog(cx));
+                            })
+                            .child("\u{E711}"),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(Self::build_button("Close", true, move |_, _, cx| {
+                        v_close_btn.update(cx, |this, cx| this.close_dialog(cx));
                     })),
             )
     }

@@ -44,6 +44,326 @@ async fn join_transfer_recorded<T: Default>(
     }
 }
 
+/// Interactive conflict prompt emitted by copy/move jobs when a destination collides.
+pub struct ConflictPromptRequest {
+    pub info: files_core::conflict_resolution::ConflictInfo,
+    pub reply: tokio::sync::oneshot::Sender<(files_core::conflict_resolution::Resolution, bool)>,
+}
+
+/// Channel sender for forwarding conflict prompts to the UI thread.
+pub type ConflictPromptTx = tokio::sync::mpsc::UnboundedSender<ConflictPromptRequest>;
+
+enum ConflictDecision {
+    Proceed(PathBuf),
+    Skip,
+    Cancel,
+}
+
+async fn resolve_transfer_conflict(
+    src: &std::path::Path,
+    dst: PathBuf,
+    conflict_tx: Option<&ConflictPromptTx>,
+    apply_all: &mut Option<files_core::conflict_resolution::Resolution>,
+) -> ConflictDecision {
+    use files_core::conflict_resolution::{ConflictResolutionService, Resolution};
+    let svc = ConflictResolutionService::new();
+    let src_fp = crate::core::path_util::FilesPath::from(src.to_path_buf());
+    let dst_fp = crate::core::path_util::FilesPath::from(dst.clone());
+    let Some(info) = svc.detect_conflict(&src_fp, &dst_fp) else {
+        return ConflictDecision::Proceed(dst);
+    };
+    let chosen = if let Some(cached) = *apply_all {
+        cached
+    } else if let Some(tx) = conflict_tx {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if tx
+            .send(ConflictPromptRequest {
+                info,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return ConflictDecision::Proceed(svc.generate_unique_name(&dst_fp));
+        }
+        match reply_rx.await {
+            Ok((res, apply)) => {
+                if apply && !matches!(res, Resolution::ApplyToAll) {
+                    *apply_all = Some(res);
+                }
+                res
+            }
+            Err(_) => return ConflictDecision::Cancel,
+        }
+    } else {
+        return ConflictDecision::Proceed(svc.generate_unique_name(&dst_fp));
+    };
+
+    match chosen {
+        Resolution::Replace => {
+            if let Ok(md) = tokio::fs::symlink_metadata(&dst).await {
+                let res = if md.is_dir() && !md.file_type().is_symlink() {
+                    tokio::fs::remove_dir_all(&dst).await
+                } else {
+                    tokio::fs::remove_file(&dst).await
+                };
+                if let Err(e) = res {
+                    tracing::warn!("Failed to replace existing {}: {}", dst.display(), e);
+                }
+            }
+            ConflictDecision::Proceed(dst)
+        }
+        Resolution::Skip => ConflictDecision::Skip,
+        Resolution::Rename | Resolution::ApplyToAll => {
+            ConflictDecision::Proceed(svc.generate_unique_name(&dst_fp))
+        }
+        Resolution::Cancel => ConflictDecision::Cancel,
+    }
+}
+
+/// Copy on the I/O runtime with optional interactive conflict resolution.
+pub async fn run_copy_job_interactive_rt(
+    engine: std::sync::Arc<ProgressEngine>,
+    job: uuid::Uuid,
+    sources: Vec<PathBuf>,
+    dest_dir: PathBuf,
+    conflict_tx: Option<ConflictPromptTx>,
+) -> (TransferOutcome, Vec<(PathBuf, PathBuf)>) {
+    let handle = io_handle();
+    join_transfer_recorded(handle.spawn(async move {
+        run_copy_job_interactive(&engine, job, sources, dest_dir, conflict_tx).await
+    }))
+    .await
+}
+
+/// Move on the I/O runtime with optional interactive conflict resolution.
+pub async fn run_move_job_interactive_rt(
+    engine: std::sync::Arc<ProgressEngine>,
+    job: uuid::Uuid,
+    sources: Vec<PathBuf>,
+    dest_dir: PathBuf,
+    conflict_tx: Option<ConflictPromptTx>,
+) -> (TransferOutcome, Vec<(PathBuf, PathBuf)>) {
+    let handle = io_handle();
+    join_transfer_recorded(handle.spawn(async move {
+        run_move_job_interactive(&engine, job, sources, dest_dir, conflict_tx).await
+    }))
+    .await
+}
+
+/// Copy `sources` into `dest_dir` with optional interactive conflict prompts.
+pub async fn run_copy_job_interactive(
+    engine: &ProgressEngine,
+    job: uuid::Uuid,
+    sources: Vec<PathBuf>,
+    dest_dir: PathBuf,
+    conflict_tx: Option<ConflictPromptTx>,
+) -> (TransferOutcome, Vec<(PathBuf, PathBuf)>) {
+    let (files, total) = scan_tree(&sources);
+    let total_bytes = total.max(1);
+    let total_items = files.max(sources.len() as u64).max(1);
+    engine
+        .report_with_items(job, 0, total_bytes, 0, total_items, "")
+        .await;
+    let mut rep = Reporter {
+        engine,
+        job,
+        total_bytes,
+        done_bytes: 0,
+        total_items,
+        done_items: 0,
+        last_report: Instant::now(),
+        file: String::new(),
+    };
+    let mut errors = Vec::new();
+    let mut copied = Vec::new();
+    let mut apply_all: Option<files_core::conflict_resolution::Resolution> = None;
+    let mut roots: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(sources.len());
+    for src in &sources {
+        if wait_if_paused(engine, job).await {
+            return (TransferOutcome::Cancelled, copied);
+        }
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "item".to_string());
+        let raw_dst = dest_dir.join(&name);
+        let resolved_dst = if src.parent().is_some_and(|p| is_same_directory(p, &dest_dir)) {
+            unique_dest(raw_dst)
+        } else {
+            match resolve_transfer_conflict(src, raw_dst, conflict_tx.as_ref(), &mut apply_all)
+                .await
+            {
+                ConflictDecision::Proceed(p) => p,
+                ConflictDecision::Skip => {
+                    rep.file = name;
+                    rep.file_done().await;
+                    continue;
+                }
+                ConflictDecision::Cancel => return (TransferOutcome::Cancelled, copied),
+            }
+        };
+        roots.push((src.clone(), resolved_dst));
+    }
+    if !roots.is_empty() {
+        copy_tree_adaptive(roots.clone(), engine, job, &mut rep, &mut errors).await;
+    }
+    if cancelled(engine, job) {
+        return (TransferOutcome::Cancelled, copied);
+    }
+    for (src, dst) in roots {
+        if dst.symlink_metadata().is_ok() {
+            copied.push((src, dst));
+        }
+    }
+    if errors.is_empty() {
+        engine
+            .report_with_items(
+                job,
+                rep.total_bytes,
+                rep.total_bytes,
+                rep.total_items,
+                rep.total_items,
+                "",
+            )
+            .await;
+    }
+    let outcome = if errors.is_empty() {
+        TransferOutcome::Done
+    } else {
+        TransferOutcome::Failed(format!(
+            "{} error{} (first: {})",
+            errors.len(),
+            if errors.len() == 1 { "" } else { "s" },
+            errors[0]
+        ))
+    };
+    (outcome, copied)
+}
+
+/// Move `sources` into `dest_dir` with optional interactive conflict prompts.
+pub async fn run_move_job_interactive(
+    engine: &ProgressEngine,
+    job: uuid::Uuid,
+    sources: Vec<PathBuf>,
+    dest_dir: PathBuf,
+    conflict_tx: Option<ConflictPromptTx>,
+) -> (TransferOutcome, Vec<(PathBuf, PathBuf)>) {
+    let (files, total) = scan_tree(&sources);
+    let total_bytes = total.max(1);
+    let total_items = files.max(sources.len() as u64).max(1);
+    engine
+        .report_with_items(job, 0, total_bytes, 0, total_items, "")
+        .await;
+    let mut rep = Reporter {
+        engine,
+        job,
+        total_bytes,
+        done_bytes: 0,
+        total_items,
+        done_items: 0,
+        last_report: Instant::now(),
+        file: String::new(),
+    };
+    let mut errors = Vec::new();
+    let mut moved = Vec::new();
+    let mut apply_all: Option<files_core::conflict_resolution::Resolution> = None;
+    for src in &sources {
+        if wait_if_paused(engine, job).await {
+            return (TransferOutcome::Cancelled, moved);
+        }
+        if src.parent().is_some_and(|p| is_same_directory(p, &dest_dir)) {
+            rep.file = src
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            rep.file_done().await;
+            continue;
+        }
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "item".to_string());
+        let (_fcount, fbytes) = scan_tree(std::slice::from_ref(src));
+        let raw_dst = dest_dir.join(&name);
+        if is_same_or_descendant(src, &raw_dst) {
+            errors.push(format!(
+                "cannot move directory into itself: {}",
+                src.display()
+            ));
+            continue;
+        }
+        let dst = match resolve_transfer_conflict(
+            src,
+            raw_dst,
+            conflict_tx.as_ref(),
+            &mut apply_all,
+        )
+        .await
+        {
+            ConflictDecision::Proceed(p) => p,
+            ConflictDecision::Skip => {
+                rep.file = name;
+                rep.file_done().await;
+                continue;
+            }
+            ConflictDecision::Cancel => return (TransferOutcome::Cancelled, moved),
+        };
+        match tokio::fs::rename(src, &dst).await {
+            Ok(_) => {
+                moved.push((src.clone(), dst));
+                rep.file = name.clone();
+                rep.done_bytes = rep.done_bytes.saturating_add(fbytes).min(rep.total_bytes);
+                rep.file_done().await;
+            }
+            Err(e) if is_cross_device_error(&e) => {
+                let err_before = errors.len();
+                copy_tree_adaptive(
+                    vec![(src.clone(), dst.clone())],
+                    engine,
+                    job,
+                    &mut rep,
+                    &mut errors,
+                )
+                .await;
+                if cancelled(engine, job) {
+                    return (TransferOutcome::Cancelled, moved);
+                }
+                if errors.len() == err_before {
+                    let remove_res = match tokio::fs::symlink_metadata(src).await {
+                        Ok(md) if md.is_dir() && !md.file_type().is_symlink() => {
+                            tokio::fs::remove_dir_all(src).await
+                        }
+                        Ok(_) => tokio::fs::remove_file(src).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = remove_res {
+                        errors.push(format!("remove source {}: {}", src.display(), e));
+                    } else if dst.symlink_metadata().is_ok() {
+                        moved.push((src.clone(), dst));
+                    }
+                }
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e}", src.display()));
+            }
+        }
+        if cancelled(engine, job) {
+            return (TransferOutcome::Cancelled, moved);
+        }
+    }
+    let outcome = if errors.is_empty() {
+        TransferOutcome::Done
+    } else {
+        TransferOutcome::Failed(format!(
+            "{} error{} (first: {})",
+            errors.len(),
+            if errors.len() == 1 { "" } else { "s" },
+            errors[0]
+        ))
+    };
+    (outcome, moved)
+}
+
 /// Copy on the I/O runtime, returning both [`TransferOutcome`] and the `(src, dst)` pairs created.
 pub async fn run_copy_job_recorded_rt(
     engine: std::sync::Arc<ProgressEngine>,
@@ -1120,6 +1440,114 @@ mod tests {
                 std::fs::read_to_string(dst_p).unwrap(),
                 format!("payload-{i}-data")
             );
+        }
+    }
+
+    #[test]
+    fn test_interactive_copy_conflict_resolutions() {
+        use files_core::conflict_resolution::Resolution;
+        let rt = io_handle();
+        let engine = std::sync::Arc::new(ProgressEngine::new());
+
+        // 1. Replace
+        {
+            let src_dir = TempDir::new().unwrap();
+            let dst_dir = TempDir::new().unwrap();
+            let src = src_dir.path().join("a.txt");
+            let dst = dst_dir.path().join("a.txt");
+            std::fs::write(&src, "new").unwrap();
+            std::fs::write(&dst, "old").unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ConflictPromptRequest>();
+            let responder = rt.spawn(async move {
+                if let Some(req) = rx.recv().await {
+                    let _ = req.reply.send((Resolution::Replace, false));
+                }
+            });
+            let (outcome, _) = rt.block_on(async {
+                let job = engine.start_job("Copy".to_string(), crate::core::progress::OpKind::Copy).await;
+                let res = run_copy_job_interactive(&engine, job, vec![src], dst_dir.path().to_path_buf(), Some(tx)).await;
+                let _ = responder.await;
+                res
+            });
+            assert!(matches!(outcome, TransferOutcome::Done));
+            assert_eq!(std::fs::read_to_string(&dst).unwrap(), "new");
+        }
+
+        // 2. Skip + ApplyToAll
+        {
+            let src_dir = TempDir::new().unwrap();
+            let dst_dir = TempDir::new().unwrap();
+            let s1 = src_dir.path().join("a.txt");
+            let s2 = src_dir.path().join("b.txt");
+            std::fs::write(&s1, "new1").unwrap();
+            std::fs::write(&s2, "new2").unwrap();
+            std::fs::write(dst_dir.path().join("a.txt"), "old1").unwrap();
+            std::fs::write(dst_dir.path().join("b.txt"), "old2").unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ConflictPromptRequest>();
+            let responder = rt.spawn(async move {
+                if let Some(req) = rx.recv().await {
+                    let _ = req.reply.send((Resolution::Skip, true));
+                }
+                // Should NOT receive a second prompt because apply_to_all was true
+                assert!(rx.recv().await.is_none());
+            });
+            let (outcome, copied) = rt.block_on(async {
+                let job = engine.start_job("Copy".to_string(), crate::core::progress::OpKind::Copy).await;
+                let res = run_copy_job_interactive(&engine, job, vec![s1, s2], dst_dir.path().to_path_buf(), Some(tx)).await;
+                let _ = responder.await;
+                res
+            });
+            assert!(matches!(outcome, TransferOutcome::Done));
+            assert!(copied.is_empty());
+            assert_eq!(std::fs::read_to_string(dst_dir.path().join("a.txt")).unwrap(), "old1");
+            assert_eq!(std::fs::read_to_string(dst_dir.path().join("b.txt")).unwrap(), "old2");
+        }
+
+        // 3. Rename
+        {
+            let src_dir = TempDir::new().unwrap();
+            let dst_dir = TempDir::new().unwrap();
+            let src = src_dir.path().join("a.txt");
+            std::fs::write(&src, "new").unwrap();
+            std::fs::write(dst_dir.path().join("a.txt"), "old").unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ConflictPromptRequest>();
+            let responder = rt.spawn(async move {
+                if let Some(req) = rx.recv().await {
+                    let _ = req.reply.send((Resolution::Rename, false));
+                }
+            });
+            let (outcome, copied) = rt.block_on(async {
+                let job = engine.start_job("Copy".to_string(), crate::core::progress::OpKind::Copy).await;
+                let res = run_copy_job_interactive(&engine, job, vec![src], dst_dir.path().to_path_buf(), Some(tx)).await;
+                let _ = responder.await;
+                res
+            });
+            assert!(matches!(outcome, TransferOutcome::Done));
+            assert_eq!(copied.len(), 1);
+            assert_eq!(std::fs::read_to_string(dst_dir.path().join("a.txt")).unwrap(), "old");
+            assert_eq!(std::fs::read_to_string(&copied[0].1).unwrap(), "new");
+        }
+
+        // 4. Cancel
+        {
+            let src_dir = TempDir::new().unwrap();
+            let dst_dir = TempDir::new().unwrap();
+            let src = src_dir.path().join("a.txt");
+            std::fs::write(&src, "new").unwrap();
+            std::fs::write(dst_dir.path().join("a.txt"), "old").unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ConflictPromptRequest>();
+            let responder = rt.spawn(async move {
+                if let Some(req) = rx.recv().await {
+                    let _ = req.reply.send((Resolution::Cancel, false));
+                }
+            });
+            let (outcome, _) = rt.block_on(async {
+                let job = engine.start_job("Copy".to_string(), crate::core::progress::OpKind::Copy).await;
+                let res = run_copy_job_interactive(&engine, job, vec![src], dst_dir.path().to_path_buf(), Some(tx)).await;
+                let _ = responder.await;
+                res
+            });
+            assert!(matches!(outcome, TransferOutcome::Cancelled));
         }
     }
 }

@@ -666,10 +666,12 @@ impl Render for AppWindow {
                                                 }
                                             });
                                         if state.sidebar_visible {
+                                            let loc_sb = state.localization.read(cx);
                                             row = row
                                                 .child(SidebarView::build(
                                                     &state.sidebar,
                                                     state,
+                                                    loc_sb,
                                                     cx.entity(),
                                                 ))
                                                 .child(SidebarSplitter::build(
@@ -712,12 +714,14 @@ impl Render for AppWindow {
                                                             | crate::ui::views::types::ViewTarget::Home
                                                             | crate::ui::views::types::ViewTarget::DiskUsage(_)
                                                     ) {
+                                                    let loc_tb = state.localization.read(cx);
                                                     vec![div()
                                                         .flex_shrink_0()
                                                         .w_full()
                                                         .child(ToolbarView::build_from_state(
                                                             state,
                                                             show_toolbar_labels,
+                                                            loc_tb,
                                                             cx.entity(),
                                                         ))
                                                         .into_any_element()]
@@ -775,10 +779,12 @@ impl Render for AppWindow {
                                                                 };
                                                                 let status_avail_w =
                                                                     (content_w - side_pane_w - 16.0).max(200.0);
+                                                                let loc_st = state.localization.read(cx);
                                                                 Some(
                                                                     StatusBarView::build(
                                                                         &state.status_bar,
                                                                         state,
+                                                                        loc_st,
                                                                         cx.entity(),
                                                                         status_avail_w,
                                                                     )

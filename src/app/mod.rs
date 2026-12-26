@@ -139,13 +139,19 @@ impl AppWindow {
             window_view.state.main_view.picker_allowed_extensions =
                 picker.active_filter_extensions();
         }
-        let restored = {
+        let (restored, start_tray) = {
             let config = window_view.state.settings.read(cx);
             crate::core::file_tools::set_trigger_mode(
                 &config.config.experimental.file_tools_trigger_mode,
             );
+            let tray_on = is_primary_launch_window
+                && config.config.experimental.show_system_tray_icon;
             let session = &config.config.session;
-            if is_primary_launch_window && !session.open_tabs.is_empty() {
+            let should_restore_tabs = is_primary_launch_window
+                && !session.open_tabs.is_empty()
+                && session.startup_mode != "home"
+                && session.startup_mode != "specific_pages";
+            let res = if should_restore_tabs {
                 let new_tabs: Vec<crate::core::navigation_manager::TabState> = session
                     .open_tabs
                     .iter()
@@ -196,8 +202,20 @@ impl AppWindow {
                 true // restored
             } else {
                 false
-            }
+            };
+            (res, tray_on)
         };
+
+        if start_tray {
+            let tray_mgr = window_view.state.tray_manager.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = tray_mgr.lock().initialize("Files-Rust") {
+                        tracing::warn!("System tray startup init failed: {}", e);
+                    }
+                })
+                .detach();
+        }
 
         if restored {
             // Navigate to the active restored tab's path
@@ -507,6 +525,16 @@ impl AppWindow {
             *active_filter = self.state.status_center.active_filter;
             *selected_index = self.state.status_center.selected_index;
         }
+    }
+
+    /// Look up a localized UI string for the active locale (falls back to `en` then `key`).
+    pub fn tr(&self, key: &str, cx: &gpui::App) -> String {
+        self.state.localization.read(cx).t_ref(key)
+    }
+
+    /// Look up a localized UI string with Fluent arguments for the active locale.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)], cx: &gpui::App) -> String {
+        self.state.localization.read(cx).t_ref_with_args(key, args)
     }
 
     /// Synchronize Windows Taskbar button progress bar (`ITaskbarList3`) with `StatusCenterState`.
@@ -1084,9 +1112,35 @@ impl AppWindow {
                 .detach();
             });
         } else {
+            let lock_path = std::path::PathBuf::from(&prop_state.path);
+            let is_single_file = !prop_state.is_dir && prop_state.paths.len() <= 1;
             self.state.active_dialog = Some(DialogType::CustomProperties {
                 state: Box::new(prop_state),
             });
+            if is_single_file {
+                let weak_l = cx.weak_entity();
+                let mut async_cx_l = cx.to_async();
+                let bg_l = cx.background_executor().spawn(async move {
+                    let fp = FilesPath::from(lock_path);
+                    crate::core::file_lock_service::FileLockService::new()
+                        .map(|s| s.get_locking_processes(&fp))
+                        .unwrap_or_default()
+                });
+                cx.foreground_executor()
+                    .spawn(async move {
+                        let procs = bg_l.await;
+                        let _ = weak_l.update(&mut async_cx_l, |this, cx| {
+                            if let Some(DialogType::CustomProperties { ref mut state }) =
+                                this.state.active_dialog
+                            {
+                                state.locking_processes = procs;
+                                state.locks_loaded = true;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+            }
         }
         cx.notify();
 
@@ -1554,7 +1608,237 @@ impl AppWindow {
         }
         cx.notify();
     }
-    /// Delete selected items (move to trash)
+    /// Terminate a locking process (`FileLockService::shutdown_process`) off-thread and refresh locks.
+    pub fn end_locking_process(
+        &mut self,
+        pid: u32,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let svc = crate::core::file_lock_service::FileLockService::new()?;
+            svc.shutdown_process(pid)?;
+            let fp = FilesPath::from(path);
+            Ok::<_, String>(svc.get_locking_processes(&fp))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    match res {
+                        Ok(procs) => {
+                            if let Some(DialogType::CustomProperties { ref mut state }) =
+                                this.state.active_dialog
+                            {
+                                state.locking_processes = procs;
+                                state.locks_loaded = true;
+                            }
+                            this.push_toast(
+                                format!("Ended process PID {pid}"),
+                                crate::ui::components::status_center::ToastSeverity::Success,
+                                cx,
+                            );
+                        }
+                        Err(err) => {
+                            this.push_toast(
+                                format!("Failed to end process PID {pid}: {err}"),
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
+    /// Present an interactive transfer conflict prompt, or queue it if one is already visible.
+    pub fn present_conflict_request(
+        &mut self,
+        req: crate::core::transfer::ConflictPromptRequest,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.pending_conflict_reply.is_some()
+            || matches!(self.state.active_dialog, Some(DialogType::Conflict { .. }))
+        {
+            self.state.queued_conflicts.push_back(req);
+            return;
+        }
+        let info = req.info;
+        let src_mod = crate::ui::views::helpers::format_system_time(
+            std::fs::metadata(info.source_path.as_path())
+                .ok()
+                .and_then(|m| m.modified().ok()),
+        );
+        let dst_mod = crate::ui::views::helpers::format_system_time(
+            std::fs::metadata(info.dest_path.as_path())
+                .ok()
+                .and_then(|m| m.modified().ok()),
+        );
+        let state = crate::ui::dialog_services::conflict_dialog::ConflictDialogState::new(
+            info.source_path.to_string_lossy().into_owned(),
+            info.dest_path.to_string_lossy().into_owned(),
+            info.source_size.unwrap_or(0),
+            info.dest_size.unwrap_or(0),
+            src_mod,
+            dst_mod,
+        );
+        self.state.pending_conflict_reply = Some(req.reply);
+        self.state.active_dialog = Some(DialogType::Conflict {
+            state: Box::new(state),
+        });
+        if self.state.window_hwnd != 0 {
+            let service = crate::platform::taskbar_service::TaskbarProgressService::new();
+            service.set_hwnd(self.state.window_hwnd);
+            let _ = service.set_paused(50);
+        }
+        cx.notify();
+    }
+
+    /// Resolve the active interactive conflict dialog and show the next queued conflict if any.
+    pub fn resolve_active_conflict(
+        &mut self,
+        res: crate::ui::dialog_services::conflict_dialog::ConflictResolution,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::dialog_services::conflict_dialog::ConflictResolution;
+        use files_core::conflict_resolution::Resolution;
+        let apply_all = match self.state.active_dialog.as_ref() {
+            Some(DialogType::Conflict { state }) => state.apply_to_all,
+            _ => false,
+        };
+        let mapped = match res {
+            ConflictResolution::Replace | ConflictResolution::ReplaceAll => Resolution::Replace,
+            ConflictResolution::Skip | ConflictResolution::SkipAll => Resolution::Skip,
+            ConflictResolution::Rename => Resolution::Rename,
+        };
+        let apply = apply_all || res.applies_to_all();
+        if let Some(reply) = self.state.pending_conflict_reply.take() {
+            let _ = reply.send((mapped, apply));
+        }
+        self.close_dialog(cx);
+        if let Some(next) = self.state.queued_conflicts.pop_front() {
+            self.present_conflict_request(next, cx);
+        } else {
+            self.sync_taskbar_progress();
+        }
+    }
+
+    /// Cancel the active interactive conflict dialog (aborts remaining transfer items).
+    pub fn cancel_active_conflict(&mut self, cx: &mut Context<Self>) {
+        use files_core::conflict_resolution::Resolution;
+        if let Some(reply) = self.state.pending_conflict_reply.take() {
+            let _ = reply.send((Resolution::Cancel, true));
+        }
+        while let Some(queued) = self.state.queued_conflicts.pop_front() {
+            let _ = queued.reply.send((Resolution::Cancel, true));
+        }
+        self.close_dialog(cx);
+        self.sync_taskbar_progress();
+    }
+
+    /// Execute deletion of `paths` (`permanent = false` moves to Recycle Bin, `true` removes permanently).
+    pub fn execute_delete_paths(
+        &mut self,
+        bufs: Vec<std::path::PathBuf>,
+        permanent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if bufs.is_empty() {
+            return;
+        }
+        let use_trash = !permanent;
+        let engine = self.state.progress_engine.clone();
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        cx.foreground_executor()
+            .spawn(async move {
+                use crate::core::progress::OpKind;
+                use crate::core::transfer::{TransferOutcome, run_delete_job_recorded_rt};
+                use crate::core::undo_redo::DeleteToTrashAction;
+                let n = bufs.len();
+                let label = if use_trash {
+                    format!("Delete ({} items)", n)
+                } else {
+                    format!("Delete Permanently ({} items)", n)
+                };
+                let job = engine.start_job(label, OpKind::Delete).await;
+                let parent_to_inv = bufs.first().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                let failed_probe_paths = bufs.clone();
+                let (outcome, trashed) =
+                    run_delete_job_recorded_rt(engine.clone(), job, bufs, use_trash).await;
+                let mut failure_msg: Option<String> = None;
+                match outcome {
+                    TransferOutcome::Done => {
+                        engine.complete_job(job).await;
+                    }
+                    TransferOutcome::Cancelled => {
+                        weak.update(&mut async_cx, |this, cx| {
+                            this.state.status_center.update_job(
+                                job,
+                                crate::core::progress::OperationStatus::Cancelled,
+                            );
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                    TransferOutcome::Failed(reason) => {
+                        let lockers = async_cx
+                            .background_executor()
+                            .spawn(async move {
+                                let mut names = Vec::new();
+                                if let Ok(svc) =
+                                    crate::core::file_lock_service::FileLockService::new()
+                                {
+                                    for p in failed_probe_paths.iter().take(5) {
+                                        for proc_info in svc.get_locking_processes(&FilesPath::from(p.clone())) {
+                                            let entry = format!("{} (PID {})", proc_info.name, proc_info.pid);
+                                            if !names.contains(&entry) {
+                                                names.push(entry);
+                                            }
+                                        }
+                                    }
+                                }
+                                names
+                            })
+                            .await;
+                        let full = if lockers.is_empty() {
+                            reason
+                        } else {
+                            format!("{reason} — Locked by: {}", lockers.join(", "))
+                        };
+                        failure_msg = Some(full.clone());
+                        engine.fail_job(job, full).await;
+                    }
+                }
+                if let Some(parent_dir) = parent_to_inv {
+                    crate::storage::folder_size::refresh_changed_branch_background(parent_dir);
+                }
+                weak.update(&mut async_cx, |this, cx| {
+                    if let Some(msg) = failure_msg {
+                        this.push_toast(
+                            format!("Delete failed: {msg}"),
+                            crate::ui::components::status_center::ToastSeverity::Warning,
+                            cx,
+                        );
+                    }
+                    if use_trash && !trashed.is_empty() {
+                        this.state
+                            .undo_redo
+                            .record_executed(Box::new(DeleteToTrashAction { paths: trashed }));
+                    }
+                    this.clear_selection(cx);
+                    this.refresh(cx);
+                })
+                .ok();
+            })
+            .detach();
+    }
+
+    /// Delete selected items (honors `use_trash` and `delete_confirmation_policy`).
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
         let du_paths: Option<Vec<std::path::PathBuf>> = match self.state.active_dialog.as_ref() {
             Some(crate::ui::components::dialogs::DialogType::ContextMenu {
@@ -1589,113 +1873,55 @@ impl AppWindow {
                 .map(|item| item.path.as_path().to_path_buf())
                 .collect()
         };
-        let engine = self.state.progress_engine.clone();
-        let weak = cx.weak_entity();
-        let mut async_cx = cx.to_async();
-        cx.foreground_executor()
-            .spawn(async move {
-                use crate::core::progress::OpKind;
-                use crate::core::transfer::{TransferOutcome, run_delete_job_recorded_rt};
-                use crate::core::undo_redo::DeleteToTrashAction;
-                let n = bufs.len();
-                let job = engine
-                    .start_job(format!("Delete ({} items)", n), OpKind::Delete)
-                    .await;
-                let parent_to_inv = bufs.first().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-                let (outcome, trashed) = run_delete_job_recorded_rt(engine.clone(), job, bufs, true).await;
-                match outcome {
-                    TransferOutcome::Done => {
-                        engine.complete_job(job).await;
-                    }
-                    TransferOutcome::Cancelled => {
-                        weak.update(&mut async_cx, |this, cx| {
-                            this.state.status_center.update_job(
-                                job,
-                                crate::core::progress::OperationStatus::Cancelled,
-                            );
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                    TransferOutcome::Failed(reason) => {
-                        engine.fail_job(job, reason).await;
-                    }
-                }
-                if let Some(parent_dir) = parent_to_inv {
-                    crate::storage::folder_size::refresh_changed_branch_background(parent_dir);
-                }
-                weak.update(&mut async_cx, |this, cx| {
-                    if !trashed.is_empty() {
-                        this.state
-                            .undo_redo
-                            .record_executed(Box::new(DeleteToTrashAction { paths: trashed }));
-                    }
-                    this.clear_selection(cx);
-                    this.refresh(cx);
-                })
-                .ok();
-            })
-            .detach();
+        let (use_trash, policy) = {
+            let prefs = &self.state.settings.read(cx).config().preferences;
+            (prefs.use_trash, prefs.delete_confirmation_policy.clone())
+        };
+        let permanent = !use_trash;
+        let confirm = policy == "always" || (policy == "permanent_only" && permanent);
+        if confirm {
+            self.state.active_dialog = Some(DialogType::ConfirmDelete {
+                paths: bufs,
+                permanent,
+            });
+            cx.notify();
+        } else {
+            self.execute_delete_paths(bufs, permanent, cx);
+        }
     }
 
-    /// Permanently delete selected items (bypasses recycle bin)
-    /// Uses std::fs::remove_file for files and std::fs::remove_dir_all for directories
+    /// Permanently delete selected items (bypasses recycle bin, honors `delete_confirmation_policy`).
     pub fn delete_permanently(&mut self, cx: &mut Context<Self>) {
         let active_view = self.state.active_view();
         if active_view.selected_indices.is_empty() {
             return;
         }
-
-        // Get selected item paths
-        let paths: Vec<_> = active_view
+        let bufs: Vec<std::path::PathBuf> = active_view
             .selected_indices
             .iter()
             .filter_map(|&i| active_view.items.get(i))
-            .map(|item| item.path.clone())
+            .map(|item| item.path.as_path().to_path_buf())
             .collect();
-
-        if paths.is_empty() {
+        if bufs.is_empty() {
             return;
         }
-        let bufs: Vec<std::path::PathBuf> =
-            paths.iter().map(|p| p.as_path().to_path_buf()).collect();
-        let engine = self.state.progress_engine.clone();
-        let weak = cx.weak_entity();
-        let mut async_cx = cx.to_async();
-        cx.foreground_executor()
-            .spawn(async move {
-                use crate::core::progress::OpKind;
-                use crate::core::transfer::{TransferOutcome, run_delete_job_rt};
-                let n = bufs.len();
-                let job = engine
-                    .start_job(format!("Delete ({} items)", n), OpKind::Delete)
-                    .await;
-                let _parent_to_inv = bufs.first().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-                match run_delete_job_rt(engine.clone(), job, bufs, false).await {
-                    TransferOutcome::Done => {
-                        engine.complete_job(job).await;
-                    }
-                    TransferOutcome::Cancelled => {
-                        weak.update(&mut async_cx, |this, cx| {
-                            this.state.status_center.update_job(
-                                job,
-                                crate::core::progress::OperationStatus::Cancelled,
-                            );
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                    TransferOutcome::Failed(reason) => {
-                        engine.fail_job(job, reason).await;
-                    }
-                }
-                weak.update(&mut async_cx, |this, cx| {
-                    this.clear_selection(cx);
-                    this.refresh(cx);
-                })
-                .ok();
-            })
-            .detach();
+        let policy = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .preferences
+            .delete_confirmation_policy
+            .clone();
+        if policy != "never" {
+            self.state.active_dialog = Some(DialogType::ConfirmDelete {
+                paths: bufs,
+                permanent: true,
+            });
+            cx.notify();
+        } else {
+            self.execute_delete_paths(bufs, true, cx);
+        }
     }
 
     pub fn start_edit_mode(&mut self, cx: &mut Context<Self>) {

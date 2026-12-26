@@ -55,6 +55,7 @@ impl SidebarView {
     pub fn build(
         state: &SidebarState,
         app_state: &AppState,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let collapsed = state.collapsed;
@@ -225,6 +226,7 @@ impl SidebarView {
                 collapsed,
                 is_home_active,
                 state,
+                loc,
                 view.clone(),
             ))
             // Scrollable sections area
@@ -380,10 +382,15 @@ impl SidebarView {
         collapsed: bool,
         is_active: bool,
         state: &SidebarState,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let v = view.clone();
         let reorder_mode = state.reorder_mode;
+        let home_label = {
+            let s = loc.t_ref("sidebar_home");
+            if s == "sidebar_home" { "Home".to_string() } else { s }
+        };
 
         let mut item = if collapsed {
             // Just the icon, no text
@@ -443,7 +450,7 @@ impl SidebarView {
                             FontWeight(400.0)
                         })
                         .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                        .child("Home"),
+                        .child(home_label),
                 )
         };
 

@@ -24,7 +24,7 @@ pub struct DiffRow {
     pub kind: DiffKind,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiffResult {
     pub rows: Vec<DiffRow>,
     pub added: usize,

@@ -103,6 +103,18 @@ impl crate::ui::components::dialogs::DialogsView {
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
         submenu_progress: f32,
     ) -> impl IntoElement {
+        let (
+            ctx_show_create_shortcut,
+            ctx_show_open_terminal,
+            ctx_show_pin_to_sidebar,
+        ) = {
+            let p = &view.read(_cx).state.settings.read(_cx).config().preferences;
+            (
+                p.ctx_show_create_shortcut,
+                p.ctx_show_open_terminal,
+                p.ctx_show_pin_to_sidebar,
+            )
+        };
         // Files shows different menus for file / folder / multi-select.
         let is_multi = selected_count > 1;
         // Clone view for closures
@@ -405,7 +417,7 @@ impl crate::ui::components::dialogs::DialogsView {
             }
 
             // Create Shortcut (single selection only)
-            if !is_multi {
+            if !is_multi && ctx_show_create_shortcut {
                 items.push(Self::context_menu_row(
                     "\u{E71B}",
                     "Create Shortcut",
@@ -437,6 +449,32 @@ impl crate::ui::components::dialogs::DialogsView {
                         }
                     },
                 ).into_any_element());
+                items_acc_h += 32.0;
+            }
+
+            // Compare Files (exactly 2 regular files selected)
+            if selected_paths.len() == 2
+                && selected_paths[0].is_file()
+                && selected_paths[1].is_file()
+            {
+                let left_p = selected_paths[0].clone();
+                let right_p = selected_paths[1].clone();
+                let v_diff = v_close.clone();
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E9D2}",
+                        "Compare Files",
+                        MenuTrailing::None,
+                        move |_, _, cx| {
+                            let l = left_p.clone();
+                            let r = right_p.clone();
+                            v_diff.update(cx, |this, cx| {
+                                this.open_file_diff(l, r, cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                );
                 items_acc_h += 32.0;
             }
 
@@ -765,6 +803,7 @@ impl crate::ui::components::dialogs::DialogsView {
             items_acc_h += 32.0;
 
             // Pin / Unpin from Sidebar (current folder)
+            if ctx_show_pin_to_sidebar {
             let (pin_glyph, pin_label) = if is_pinned_to_sidebar {
                 ("\u{E77A}", "Unpin from Sidebar")
             } else {
@@ -791,11 +830,13 @@ impl crate::ui::components::dialogs::DialogsView {
                 },
             ).into_any_element());
             items_acc_h += 32.0;
+            }
 
             items.push(Self::context_menu_separator().into_any_element());
             items_acc_h += 7.0;
 
             // Open in Terminal (Ctrl+`)
+            if ctx_show_open_terminal {
             items.push(Self::context_menu_row("\u{E756}", "Open in Terminal", MenuTrailing::Hint("Ctrl+`"), {
                 let v = v_close.clone();
                 move |_, _, cx| {
@@ -806,6 +847,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 }
             }).into_any_element());
             items_acc_h += 32.0;
+            }
 
             // Properties (Alt+Enter) for current folder
             items.push(Self::context_menu_row("\u{E713}", "Properties", MenuTrailing::Hint("Alt+Enter"), {

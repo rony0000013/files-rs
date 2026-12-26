@@ -1103,4 +1103,48 @@ impl AppWindow {
             })
             .detach();
     }
+
+    /// Open the side-by-side 2-file text diff modal and compute `files_core::file_diff::diff_files` off-thread.
+    pub fn open_file_diff(
+        &mut self,
+        left_path: PathBuf,
+        right_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.active_dialog = Some(crate::ui::components::dialogs::DialogType::FileDiff {
+            left_path: left_path.clone(),
+            right_path: right_path.clone(),
+            result: None,
+            error: None,
+            loading: true,
+        });
+        cx.notify();
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::file_diff::diff_files(&left_path, &right_path)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let outcome = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Some(crate::ui::components::dialogs::DialogType::FileDiff {
+                        ref mut result,
+                        ref mut error,
+                        ref mut loading,
+                        ..
+                    }) = this.state.active_dialog
+                    {
+                        *loading = false;
+                        match outcome {
+                            Ok(diff) => *result = Some(diff),
+                            Err(e) => *error = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+    }
 }

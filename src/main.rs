@@ -123,18 +123,42 @@ fn main() {
         let mica_alt = config.appearance.mica_alt;
         let transparent_window = config.appearance.transparent_window;
         let backdrop_material = config.appearance.backdrop_material.clone();
+        let initial_locale = config.preferences.locale.clone();
+        let saved_win_size = config.window_size;
+        let saved_win_maximized = config.window_maximized;
+        let initial_root = if is_picker_mode || positional_path.is_some() {
+            root.clone()
+        } else {
+            match config.session.startup_mode.as_str() {
+                "specific_pages" => config
+                    .session
+                    .startup_pages
+                    .first()
+                    .filter(|p| !p.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| root.clone()),
+                "home" => std::path::PathBuf::from("Home"),
+                _ => root.clone(),
+            }
+        };
         let settings = cx.new(|_cx| SettingsModel::new(config));
         let nav = cx.new(|_cx| {
             files_rs::core::navigation_manager::NavigationState::new(
-                FilesPath::new(&root),
+                FilesPath::new(&initial_root),
                 initial_view_mode,
             )
         });
-        let loc = cx.new(|_cx| files_rs::localization::localization::LocalizationManager::new());
+        let loc = cx.new(|_cx| {
+            let mut m = files_rs::localization::localization::LocalizationManager::new();
+            if !initial_locale.is_empty() && initial_locale != "en" {
+                m.set_language(&initial_locale);
+            }
+            m
+        });
         let slot = cx.reserve_entity();
         let file_items = cx.insert_entity(slot, |_| FileItems::default());
         let mut state = AppState::new(
-            FilesPath::new(&root),
+            FilesPath::new(&initial_root),
             file_items,
             settings.clone(),
             loc.clone(),
@@ -166,6 +190,13 @@ fn main() {
                 size(px(940.0), px(620.0)),
                 cx,
             )))
+        } else if let Some((w, h)) = saved_win_size.filter(|(w, h)| *w >= 500.0 && *h >= 340.0) {
+            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+            if saved_win_maximized {
+                Some(WindowBounds::Maximized(bounds))
+            } else {
+                Some(WindowBounds::Windowed(bounds))
+            }
         } else {
             Some(WindowBounds::Maximized(Bounds::new(
                 point(px(0.0), px(0.0)),

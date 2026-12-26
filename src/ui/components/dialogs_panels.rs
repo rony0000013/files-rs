@@ -1428,6 +1428,85 @@ impl crate::ui::components::dialogs::DialogsView {
             ));
         }
 
+        // File Locks card (Win32 Restart Manager)
+        if !state.is_dir && state.paths.len() <= 1 {
+            let mut locks_card = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .p(px(12.0))
+                .gap(px(6.0))
+                .rounded(px(6.0))
+                .bg(rgba(0xFFFFFF08u32))
+                .border(px(1.0))
+                .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight(600.0))
+                        .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                        .child("File Locks"),
+                );
+            if !state.locks_loaded {
+                locks_card = locks_card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .child("Checking locking processes…"),
+                );
+            } else if state.locking_processes.is_empty() {
+                locks_card = locks_card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                        .child("No processes locking this file."),
+                );
+            } else {
+                for proc_info in &state.locking_processes {
+                    let pid = proc_info.pid;
+                    let lock_path = std::path::PathBuf::from(&state.path);
+                    let v_kill = view.clone();
+                    locks_card = locks_card.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x44272688u32))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .child(format!("{} (PID {})", proc_info.name, pid)),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("end-lock-proc-{pid}")))
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgba(0xC42B1CFFu32))
+                                    .hover(|s| s.bg(rgba(0xE03E2EFFu32)))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let p = lock_path.clone();
+                                        v_kill.update(cx, |this, cx| {
+                                            this.end_locking_process(pid, p, cx);
+                                        });
+                                    })
+                                    .child("End Process"),
+                            ),
+                    );
+                }
+            }
+            page = page.child(locks_card);
+        }
+
         page
     }
 

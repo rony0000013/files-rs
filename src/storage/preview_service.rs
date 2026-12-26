@@ -286,6 +286,9 @@ pub fn extract_image_preview(path: &FilesPath, ext: &str) -> Result<ImagePreview
         exposure_time,
         focal_length,
         exif_date,
+        ocr_text: None,
+        ocr_error: None,
+        ocr_loading: false,
     })
 }
 

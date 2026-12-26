@@ -480,7 +480,7 @@ impl MainView {
 
         let main_preview: AnyElement = match &state.preview_content {
             PreviewContent::Image(info) => {
-                Self::render_image_preview(info, state, item, is_peek).into_any_element()
+                Self::render_image_preview(info, state, item, is_peek, view.clone()).into_any_element()
             }
             PreviewContent::Svg(info) => {
                 Self::render_svg_preview(info, state, item).into_any_element()
@@ -3684,8 +3684,9 @@ impl MainView {
     fn render_image_preview(
         info: &ImagePreviewInfo,
         state: &MainViewState,
-        _item: &FileItem,
+        item: &FileItem,
         is_peek: bool,
+        view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         if is_peek {
             let max_h = if state.peek_fullscreen { 880.0 } else { 640.0 };
@@ -3710,7 +3711,7 @@ impl MainView {
                 );
         }
 
-        div()
+        let mut root = div()
             .relative()
             .w_full()
             .h(px(280.0))
@@ -3763,8 +3764,113 @@ impl MainView {
                             .into_any_element()]
                     } else {
                         vec![]
+                    })
+                    .child({
+                        let v_ocr = view.clone();
+                        let ocr_path = item.path.as_path().to_path_buf();
+                        let label = if info.ocr_loading {
+                            "Scanning…"
+                        } else {
+                            "Extract Text (OCR)"
+                        };
+                        div()
+                            .id("preview-image-ocr-btn")
+                            .cursor_pointer()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x000000CCu32))
+                            .border(px(1.0))
+                            .border_color(rgba(0xFFFFFF28u32))
+                            .hover(|s| s.bg(rgba(0xFFFFFF22u32)))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight(500.0))
+                            .text_color(rgb(0x60CDFF))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let p = ocr_path.clone();
+                                v_ocr.update(cx, |this, cx| {
+                                    this.run_preview_image_ocr(p, cx);
+                                });
+                            })
+                            .child(label)
                     }),
-            )
+            );
+        if let Some(text) = info.ocr_text.clone() {
+            let copy_text = text.clone();
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(8.0))
+                    .left(px(8.0))
+                    .right(px(8.0))
+                    .max_h(px(110.0))
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(rgba(0x181818E8u32))
+                    .border(px(1.0))
+                    .border_color(rgba(0xFFFFFF20u32))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight(600.0))
+                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                    .child("Extracted Text (OCR)"),
+                            )
+                            .child(
+                                div()
+                                    .id("preview-ocr-copy-btn")
+                                    .cursor_pointer()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(rgba(0xFFFFFF18u32))
+                                    .hover(|s| s.bg(rgba(0xFFFFFF28u32)))
+                                    .text_size(px(10.0))
+                                    .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            copy_text.clone(),
+                                        ));
+                                    })
+                                    .child("Copy Text"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("preview-ocr-text-scroll")
+                            .overflow_y_scroll()
+                            .max_h(px(72.0))
+                            .text_size(px(11.0))
+                            .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
+                            .child(text),
+                    ),
+            );
+        } else if let Some(err) = info.ocr_error.clone() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom(px(8.0))
+                    .left(px(8.0))
+                    .right(px(8.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(0x442726E0u32))
+                    .text_size(px(10.5))
+                    .text_color(rgb(0xFF99A4))
+                    .child(err),
+            );
+        }
+        root
     }
 
     /// Render Vector SVG Preview (`resvg` + `tiny-skia` rasterized 512×512 PNG + viewBox/element HUD + XML source).

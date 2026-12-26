@@ -177,6 +177,7 @@ impl ToolbarView {
             false,
             0,
             None,
+            None,
             view,
         )
     }
@@ -185,6 +186,7 @@ impl ToolbarView {
     pub fn build_from_state(
         state: &AppState,
         show_labels: bool,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let mv = state.active_view();
@@ -237,6 +239,7 @@ impl ToolbarView {
             selected_is_image,
             mv.recycle_bin_items.len(),
             Some(state),
+            Some(loc),
             view,
         )
     }
@@ -261,8 +264,21 @@ impl ToolbarView {
         selected_is_image: bool,
         recycle_bin_count: usize,
         app_state: Option<&AppState>,
+        loc: Option<&crate::localization::localization::LocalizationManager>,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
+        let tr = |key: &str, fallback: &str| -> String {
+            loc.map(|l| l.t_ref(key))
+                .filter(|s| s != key)
+                .unwrap_or_else(|| fallback.to_string())
+        };
+        let lbl_new = tr("toolbar_new", "New");
+        let lbl_cut = tr("toolbar_cut", "Cut");
+        let lbl_copy = tr("toolbar_copy", "Copy");
+        let lbl_paste = tr("toolbar_paste", "Paste");
+        let lbl_rename = tr("toolbar_rename", "Rename");
+        let lbl_share = tr("toolbar_share", "Share");
+        let lbl_delete = tr("toolbar_delete", "Delete");
         let is_recycle_bin = matches!(target, ViewTarget::RecycleBin);
         let is_home = matches!(target, ViewTarget::Home);
         let is_settings = matches!(target, ViewTarget::Settings);
@@ -397,7 +413,7 @@ impl ToolbarView {
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight(500.0))
                                 .text_color(rgba(UiConstants::TEXT_PRIMARY_RGBA))
-                                .child("New"),
+                                .child(lbl_new.clone()),
                         ),
                 )
                 .child(div().w(px(1.0)).h(px(16.0)).bg(rgba(0xFFFFFF18u32)))
@@ -467,8 +483,8 @@ impl ToolbarView {
             left_group = left_group.child(ToolbarButton::build_with_tooltip(
                 "tb-cut",
                 "\u{E8C6}",
-                if show_labels { Some("Cut") } else { None },
-                "Cut",
+                if show_labels { Some(lbl_cut.as_str()) } else { None },
+                lbl_cut.as_str(),
                 Some("Ctrl+X"),
                 has_selection && can_modify_dir,
                 false,
@@ -489,8 +505,8 @@ impl ToolbarView {
             left_group = left_group.child(ToolbarButton::build_with_tooltip(
                 "tb-copy",
                 "\u{E8C8}",
-                if show_labels { Some("Copy") } else { None },
-                "Copy",
+                if show_labels { Some(lbl_copy.as_str()) } else { None },
+                lbl_copy.as_str(),
                 Some("Ctrl+C"),
                 has_selection,
                 false,
@@ -511,8 +527,8 @@ impl ToolbarView {
             left_group = left_group.child(ToolbarButton::build_with_tooltip(
                 "tb-paste",
                 "\u{E77F}",
-                if show_labels { Some("Paste") } else { None },
-                "Paste",
+                if show_labels { Some(lbl_paste.as_str()) } else { None },
+                lbl_paste.as_str(),
                 Some("Ctrl+V"),
                 has_clipboard && can_modify_dir,
                 false,
@@ -534,8 +550,8 @@ impl ToolbarView {
             left_group = left_group.child(ToolbarButton::build_with_tooltip(
                 "tb-rename",
                 "\u{E8AC}",
-                if show_labels { Some("Rename") } else { None },
-                "Rename",
+                if show_labels { Some(lbl_rename.as_str()) } else { None },
+                lbl_rename.as_str(),
                 Some("F2"),
                 single_selection && can_modify_dir,
                 false,
@@ -557,8 +573,8 @@ impl ToolbarView {
             left_group = left_group.child(ToolbarButton::build_with_tooltip(
                 "tb-share",
                 "\u{E72D}",
-                if show_labels { Some("Share") } else { None },
-                "Share",
+                if show_labels { Some(lbl_share.as_str()) } else { None },
+                lbl_share.as_str(),
                 None,
                 has_selection && can_modify_dir,
                 false,
@@ -580,8 +596,8 @@ impl ToolbarView {
             left_group = left_group.child(ToolbarButton::build_with_tooltip(
                 "tb-delete",
                 "\u{E74D}",
-                if show_labels { Some("Delete") } else { None },
-                "Delete",
+                if show_labels { Some(lbl_delete.as_str()) } else { None },
+                lbl_delete.as_str(),
                 Some("Del"),
                 has_selection && (!is_home && !is_settings),
                 false,
@@ -1699,18 +1715,18 @@ impl ToolbarButton {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_with_tooltip(
-        id: impl Into<ElementId>,
+    fn build_with_tooltip<I: Into<ElementId>, F: Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>(
+        id: I,
         glyph: &str,
         label: Option<&str>,
-        tip_text: &'static str,
+        tip_text: &str,
         tip_shortcut: Option<&'static str>,
         is_enabled: bool,
         is_toggled: bool,
         keytip: ToolbarKeyTip,
         view: Entity<crate::app::AppWindow>,
-        on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-    ) -> impl IntoElement {
+        on_click: F,
+    ) -> impl IntoElement + use<I, F> {
         let v_tip = view.clone();
         let v_click = view.clone();
         let text = tip_text.to_string();

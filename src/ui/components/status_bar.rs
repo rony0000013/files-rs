@@ -657,6 +657,7 @@ impl StatusBarView {
     pub fn build(
         state: &StatusBarState,
         app: &AppState,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
         available_width: f32,
     ) -> impl IntoElement {
@@ -732,16 +733,33 @@ impl StatusBarView {
         let item_count_text = if state.total_count == 1 {
             "1 item".to_string()
         } else {
-            format!("{} items", state.total_count)
+            let cnt = state.total_count.to_string();
+            let s = loc.t_ref_with_args("status_items", &[("count", cnt.as_str())]);
+            if s == "status_items" {
+                format!("{} items", state.total_count)
+            } else {
+                s
+            }
         };
 
         let selected_count_text = if state.selected_count > 0 {
+            let cnt = state.selected_count.to_string();
             if layout.compact_selection_text {
-                Some(format!("{} selected", state.selected_count))
+                let s = loc.t_ref_with_args("status_selected", &[("count", cnt.as_str())]);
+                Some(if s == "status_selected" {
+                    format!("{} selected", state.selected_count)
+                } else {
+                    s
+                })
             } else if state.selected_count == 1 {
                 Some("1 item selected".to_string())
             } else {
-                Some(format!("{} items selected", state.selected_count))
+                let s = loc.t_ref_with_args("status_selected", &[("count", cnt.as_str())]);
+                Some(if s == "status_selected" {
+                    format!("{} items selected", state.selected_count)
+                } else {
+                    s
+                })
             }
         } else {
             None

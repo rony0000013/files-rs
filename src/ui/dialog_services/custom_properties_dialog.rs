@@ -412,6 +412,11 @@ pub struct CustomPropertiesState {
     /// Loading states for async operations
     pub loading_hashes: bool,
     pub loading_signature: bool,
+    /// Processes currently locking this file (Win32 Restart Manager)
+    #[serde(skip)]
+    pub locking_processes: Vec<crate::core::file_lock_service::LockingProcess>,
+    #[serde(skip)]
+    pub locks_loaded: bool,
     /// Error or status message
     pub error: Option<String>,
     /// Optional cached thumbnail or shell icon for the 56x56 overview preview box
@@ -501,6 +506,8 @@ impl Default for CustomPropertiesState {
             details_sections: Vec::new(),
             loading_hashes: false,
             loading_signature: false,
+            locking_processes: Vec::new(),
+            locks_loaded: false,
             error: None,
             thumbnail: None,
             thumbnail_path: None,

@@ -196,6 +196,19 @@ pub enum DialogType {
     Conflict {
         state: Box<crate::ui::dialog_services::conflict_dialog::ConflictDialogState>,
     },
+    /// Delete confirmation modal driven by `delete_confirmation_policy`
+    ConfirmDelete {
+        paths: Vec<std::path::PathBuf>,
+        permanent: bool,
+    },
+    /// Side-by-side 2-file text diff modal
+    FileDiff {
+        left_path: std::path::PathBuf,
+        right_path: std::path::PathBuf,
+        result: Option<files_core::file_diff::DiffResult>,
+        error: Option<String>,
+        loading: bool,
+    },
     /// Rename Conflict Resolution Dialog (prevents silent overwrite on duplicate name)
     RenameConflict {
         pane_focus: crate::core::navigation_manager::PaneFocus,
@@ -751,6 +764,24 @@ impl DialogsView {
             DialogType::Conflict { state } => {
                 Self::build_conflict_dialog(state, view.clone()).into_any_element()
             }
+            DialogType::ConfirmDelete { paths, permanent } => {
+                Self::build_confirm_delete_dialog(paths, *permanent, view.clone()).into_any_element()
+            }
+            DialogType::FileDiff {
+                left_path,
+                right_path,
+                result,
+                error,
+                loading,
+            } => Self::build_file_diff_dialog(
+                left_path,
+                right_path,
+                result.as_ref(),
+                error.as_deref(),
+                *loading,
+                view.clone(),
+            )
+            .into_any_element(),
             DialogType::RenameConflict {
                 pane_focus,
                 item_index,
@@ -1015,6 +1046,12 @@ impl DialogsView {
             | DialogType::Conflict { .. }
             | DialogType::BulkRename { .. } => {
                 container = container.w(px(540.0)).p(px(0.0)).overflow_hidden();
+            }
+            DialogType::FileDiff { .. } => {
+                container = container.w(px(880.0)).max_h(px(620.0)).p(px(0.0)).overflow_hidden();
+            }
+            DialogType::ConfirmDelete { .. } => {
+                container = container.w(px(440.0)).p(px(0.0)).overflow_hidden();
             }
             DialogType::CreateArchive { .. } => {
                 container = container.w(px(460.0)).p(px(UiConstants::PADDING_LARGE_RAW as f32));

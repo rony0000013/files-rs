@@ -109,22 +109,32 @@ impl LocalizationManager {
 
     /// Get a simple localized string (no arguments).
     pub fn t(&mut self, key: &str) -> String {
-        self.format_message(key, None)
+        self.t_ref(key)
+    }
+
+    /// Get a simple localized string without requiring `&mut self`.
+    pub fn t_ref(&self, key: &str) -> String {
+        self.format_message_ref(key, None)
     }
 
     /// Get a localized string with arguments.
     /// Arguments are passed as key-value pairs.
     /// Example: manager.t_with_args("greeting", &[("name", "World")])
     pub fn t_with_args(&mut self, key: &str, args: &[(&str, &str)]) -> String {
+        self.t_ref_with_args(key, args)
+    }
+
+    /// Get a localized string with arguments without requiring `&mut self`.
+    pub fn t_ref_with_args(&self, key: &str, args: &[(&str, &str)]) -> String {
         let mut fluent_args = FluentArgs::new();
         for (k, v) in args {
             fluent_args.set(*k, FluentValue::from(*v));
         }
-        self.format_message(key, Some(&fluent_args))
+        self.format_message_ref(key, Some(&fluent_args))
     }
 
     /// Format a message with the given key and optional arguments (with "en" fallback).
-    fn format_message(&mut self, key: &str, args: Option<&FluentArgs>) -> String {
+    fn format_message_ref(&self, key: &str, args: Option<&FluentArgs>) -> String {
         let mut selected: Option<(&FluentBundle<FluentResource>, fluent::FluentMessage<'_>)> = None;
         if let Some(bundle) = self.bundles.get(&self.current_lang)
             && let Some(msg) = bundle.get_message(key) {
@@ -288,5 +298,25 @@ mod tests {
         let count = manager.message_count();
         // Should return 0 when language not loaded
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_t_ref_resolves_en_es_fr_and_falls_back() {
+        let mut manager = LocalizationManager::new();
+        assert_eq!(manager.t_ref("nav_back"), "Back");
+        assert_eq!(manager.t_ref("toolbar_delete"), "Delete");
+        assert_eq!(manager.t_ref("settings_header"), "Settings");
+
+        manager.set_language("es");
+        assert_eq!(manager.t_ref("nav_back"), "Atrás");
+        assert_eq!(manager.t_ref("toolbar_delete"), "Eliminar");
+        assert_eq!(manager.t_ref("settings_header"), "Ajustes");
+        assert!(manager.t_ref_with_args("status_items", &[("count", "5")]).contains('5'));
+
+        manager.set_language("fr");
+        assert_eq!(manager.t_ref("nav_back"), "Précédent");
+        assert_eq!(manager.t_ref("toolbar_delete"), "Supprimer");
+        assert_eq!(manager.t_ref("settings_header"), "Paramètres");
+        assert_eq!(manager.t_ref("missing_key_xyz"), "missing_key_xyz");
     }
 }

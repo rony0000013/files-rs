@@ -1061,6 +1061,19 @@ impl AppWindow {
                                         m.selected_indices =
                                             this.state.main_view.selected_indices.clone();
                                     });
+                                    if let Some(child_name) =
+                                        this.state.pending_select_child_name.take()
+                                        && let Some(found_idx) = this
+                                            .state
+                                            .main_view
+                                            .items
+                                            .iter()
+                                            .position(|it| it.name == child_name)
+                                    {
+                                        let pf = crate::core::navigation_manager::PaneFocus::Primary;
+                                        this.select_item_in_pane(pf, found_idx, false, false, cx);
+                                        this.scroll_item_into_view(pf, found_idx);
+                                    }
                                     this.state.main_view.primary_path = p1.clone();
                                     this.state.main_view.folder_background = new_bg;
                                     this.state.main_view.access_denied = is_access_denied;
@@ -1420,6 +1433,21 @@ impl AppWindow {
     pub fn navigate_up(&mut self, cx: &mut Context<Self>) {
         let pane_focus = self.state.active_pane_focus();
         let current = self.state.pane_view(pane_focus).primary_path.clone();
+        let remember = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .actions
+            .scroll_to_previous_folder_when_navigating_up;
+        if remember {
+            self.state.pending_select_child_name = current
+                .as_path()
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+        } else {
+            self.state.pending_select_child_name = None;
+        }
         if let Ok(parent) = NavigationService::get_parent_path(&current) {
             self.navigate_pane(parent, pane_focus, cx);
         }
