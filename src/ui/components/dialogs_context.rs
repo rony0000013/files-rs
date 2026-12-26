@@ -612,6 +612,26 @@ impl crate::ui::components::dialogs::DialogsView {
                     );
                     items_acc_h += 32.0;
                 }
+                if crate::core::shortcut_service::ShortcutService::is_shortcut(p) {
+                    let lnk_pb = target_pb.clone();
+                    let v_lnk = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E838}",
+                            "Open file location",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let lp = lnk_pb.clone();
+                                v_lnk.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.open_shortcut_target_location(lp, cx);
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
                 if crate::storage::archive_service::ArchiveService::is_supported_archive(p.as_path())
                 {
                     let arch_pb = target_pb.clone();
@@ -1096,6 +1116,69 @@ impl crate::ui::components::dialogs::DialogsView {
                 .into_any_element(),
             );
             items_acc_h += 32.0;
+
+            // Git Init / Git Sync / Open Repo in IDE (background menu)
+            let is_git_repo = cur_dir
+                .ancestors()
+                .any(|dir| dir.join(".git").exists());
+            if is_git_repo {
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E895}",
+                        "Git Sync",
+                        MenuTrailing::None,
+                        {
+                            let v = v_close.clone();
+                            move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.git_sync_current_folder(cx);
+                                });
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E943}",
+                        "Open Repo in IDE",
+                        MenuTrailing::None,
+                        {
+                            let v = v_close.clone();
+                            move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.open_repo_in_ide(cx);
+                                });
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            } else {
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E8F4}",
+                        "Git Init",
+                        MenuTrailing::None,
+                        {
+                            let v = v_close.clone();
+                            move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.git_init_current_folder(cx);
+                                });
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
 
             // Open in Terminal (Ctrl+`)
             if ctx_show_open_terminal {

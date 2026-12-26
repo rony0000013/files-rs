@@ -999,6 +999,60 @@ impl AppWindow {
             .detach();
     }
 
+    /// Resolve a `.lnk` shortcut off-thread and navigate to its target's parent directory,
+    /// selecting the target item (or opening the folder if the target is a directory).
+    pub fn open_shortcut_target_location(
+        &mut self,
+        lnk_path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            let fp = FilesPath::from(lnk_path);
+            crate::core::shortcut_service::ShortcutService::get_target(&fp)
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(target) => {
+                        let target_pb = target.as_path().to_path_buf();
+                        if target_pb.is_dir() {
+                            this.navigate(target, cx);
+                        } else if let Some(parent) = target_pb.parent() {
+                            let parent_fp = FilesPath::from(parent.to_path_buf());
+                            let target_name = target_pb
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string());
+                            this.navigate(parent_fp, cx);
+                            if let Some(name) = target_name {
+                                this.push_toast(
+                                    format!("Opened location of {name}"),
+                                    crate::ui::components::status_center::ToastSeverity::Info,
+                                    cx,
+                                );
+                            }
+                        } else {
+                            this.push_toast(
+                                "Shortcut target parent directory not found".to_string(),
+                                crate::ui::components::status_center::ToastSeverity::Warning,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        this.push_toast(
+                            format!("Could not resolve shortcut target: {e}"),
+                            crate::ui::components::status_center::ToastSeverity::Warning,
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+    }
+
 }
 /// Recursively copy a directory (SendTo folder targets, folder-with-selection
 /// support). Best-effort: ignores individual failures.

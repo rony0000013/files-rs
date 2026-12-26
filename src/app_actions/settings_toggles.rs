@@ -1849,4 +1849,68 @@ impl AppWindow {
             .detach();
     }
 
+    /// Walk ancestors of the active pane's current directory to find a `.git` repository root
+    /// and open it in VS Code (`code`) or fall back to the default terminal.
+    pub fn open_repo_in_ide(&mut self, cx: &mut Context<Self>) {
+        let start = self.state.active_view().primary_path.as_path().to_path_buf();
+        let repo_root = start
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(|dir| dir.to_path_buf());
+
+        let Some(root) = repo_root else {
+            self.push_toast(
+                "No Git repository found in this folder or its parents".to_string(),
+                crate::ui::components::status_center::ToastSeverity::Info,
+                cx,
+            );
+            return;
+        };
+
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let root_clone = root.clone();
+        let bg = cx.background_executor().spawn(async move {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                std::process::Command::new("cmd")
+                    .args(["/C", "code"])
+                    .arg(&root_clone)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+            #[cfg(not(windows))]
+            {
+                std::process::Command::new("code")
+                    .arg(&root_clone)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let res = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| match res {
+                    Ok(()) => this.push_toast(
+                        format!("Opened {} in IDE", root.display()),
+                        crate::ui::components::status_center::ToastSeverity::Info,
+                        cx,
+                    ),
+                    Err(e) => {
+                        this.push_toast(
+                            format!("Could not launch IDE (`code`): {e}"),
+                            crate::ui::components::status_center::ToastSeverity::Warning,
+                            cx,
+                        );
+                    }
+                });
+            })
+            .detach();
+    }
+
 }

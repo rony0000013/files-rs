@@ -158,6 +158,20 @@ impl MainView {
                             cx.stop_propagation();
                         } else if this.state.pane_view(pane_focus).lasso_state.is_some() {
                             this.update_lasso_in_pane(pane_focus, pos, pane_w, cx);
+                        } else if ev.pressed_button == Some(MouseButton::Left)
+                            && let Some(target_checked) =
+                                this.state.pane_view(pane_focus).checkbox_drag_target
+                        {
+                            let view = this.state.pane_view_mut(pane_focus);
+                            let currently_selected = view.selected_indices.contains(&idx);
+                            if target_checked && !currently_selected {
+                                view.selected_indices.insert(idx);
+                                view.selection_anchor_index = Some(idx);
+                                cx.notify();
+                            } else if !target_checked && currently_selected {
+                                view.selected_indices.remove(&idx);
+                                cx.notify();
+                            }
                         } else if is_hover_select {
                             this.handle_item_hover(idx, cx);
                         }
@@ -232,6 +246,13 @@ impl MainView {
                         cx.stop_propagation();
                         v_cb.update(cx, |this, cx| {
                             this.focus_pane(pane_focus, cx);
+                            let new_checked = !this
+                                .state
+                                .pane_view(pane_focus)
+                                .selected_indices
+                                .contains(&idx);
+                            this.state.pane_view_mut(pane_focus).checkbox_drag_target =
+                                Some(new_checked);
                             this.toggle_checkbox_selection(idx, cx);
                         });
                     })

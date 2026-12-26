@@ -297,6 +297,7 @@ impl SidebarView {
                                                     idx,
                                                     state,
                                                     active_path.as_ref(),
+                                                    loc,
                                                     view.clone(),
                                                 )
                                                 .into_any_element()
@@ -478,6 +479,7 @@ impl SidebarView {
         section_idx: usize,
         state: &SidebarState,
         active_path: Option<&FilesPath>,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let collapsed = section.collapsed;
@@ -526,6 +528,7 @@ impl SidebarView {
                 section,
                 section_idx,
                 state,
+                loc,
                 view,
             ))
             .children(children_els)
@@ -590,9 +593,23 @@ impl SidebarView {
         section: &SidebarSectionData,
         section_idx: usize,
         state: &SidebarState,
+        loc: &crate::localization::localization::LocalizationManager,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
-        let title = section.title.clone();
+        let loc_key = match section.id {
+            SectionId::Favorites => Some("sidebar_pinned"),
+            SectionId::ThisPc => Some("sidebar_drives"),
+            SectionId::CloudDrives => Some("sidebar_cloud"),
+            SectionId::Network => Some("sidebar_network"),
+            SectionId::Tags => Some("sidebar_tags"),
+            SectionId::Libraries | SectionId::Wsl => None,
+        };
+        let title = loc_key
+            .map(|k| {
+                let s = loc.t_ref(k);
+                if s == k { section.title.clone() } else { s }
+            })
+            .unwrap_or_else(|| section.title.clone());
         let section_id = section.id;
         let reorder_mode = state.reorder_mode;
         let is_dragging_this = state.drag_section_idx == Some(section_idx);

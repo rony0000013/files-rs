@@ -1034,6 +1034,8 @@ impl Render for AppWindow {
                         if this.finish_active_text_drag() {
                             cx.notify();
                         }
+                        this.state.main_view.checkbox_drag_target = None;
+                        this.state.secondary_view.checkbox_drag_target = None;
                         if let Some(DialogType::CustomProperties { ref mut state }) =
                             this.state.active_dialog
                             && state.drag_anchor.is_some()
