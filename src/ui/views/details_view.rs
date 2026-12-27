@@ -1144,68 +1144,6 @@ impl MainView {
                 })
         };
 
-        let _make_col_button = |label: &'static str,
-                               col_variant: SortBy,
-                               active: bool,
-                               width_opt: Option<f32>,
-                               v_btn: Entity<crate::app::AppWindow>| {
-            let mut btn = div()
-                .h(px(24.0))
-                .px(px(6.0))
-                .rounded(px(4.0))
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .cursor_pointer()
-                .bg(if active {
-                    rgba(0x0078D422u32)
-                } else {
-                    rgba(0x00000000u32)
-                })
-                .hover(|s| s.bg(rgba(UiConstants::BG_ITEM_HOVER_RGBA)))
-                .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
-                    cx.stop_propagation();
-                    let c = col_variant.clone();
-                    let shift = ev.modifiers.shift;
-                    v_btn.update(cx, |this, cx| {
-                        this.focus_pane(pane_focus, cx);
-                        if shift {
-                            this.set_secondary_sort(c, cx);
-                        } else {
-                            this.sort_by(c, cx);
-                        }
-                    });
-                })
-                .child(
-                    div()
-                        .font_weight(FontWeight(600.0))
-                        .text_size(px(11.5))
-                        .text_color(if active {
-                            rgb(0x60CDFF)
-                        } else {
-                            rgb(UiConstants::TEXT_SECONDARY_RGB)
-                        })
-                        .child(label),
-                );
-
-            if let Some(w) = width_opt {
-                btn = btn.w(px(w)).flex_shrink_0();
-            } else {
-                btn = btn.flex_grow(1.0).min_w(px(widths.name));
-            }
-
-            if active {
-                btn = btn.child(
-                    div()
-                        .text_size(px(9.5))
-                        .font_family(UiConstants::FONT_MDL2)
-                        .text_color(rgb(0x60CDFF))
-                        .child(sort_chevron),
-                );
-            }
-            btn
-        };
-
         let mut header = div()
             .flex()
             .flex_row()

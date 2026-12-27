@@ -334,7 +334,6 @@ impl Render for AppWindow {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(std::path::PathBuf::from)
-                .filter(|p| p.exists())
                 .map(crate::core::path_util::FilesPath::new);
             let mut bg = state.main_view.folder_background.clone();
             if global_bg.is_some() {
@@ -905,38 +904,53 @@ impl Render for AppWindow {
                                                                 let focused =
                                                                     state.terminal_drawer_focused;
                                                                 let history_rows: Vec<AnyElement> =
-                                                                    state
-                                                                        .terminal_history
-                                                                        .iter()
-                                                                        .rev()
-                                                                        .take(12)
-                                                                        .rev()
-                                                                        .map(|(cmd, out, is_err)| {
-                                                                            div()
-                                                                                .flex()
-                                                                                .flex_col()
-                                                                                .gap(px(2.0))
-                                                                                .child(
-                                                                                    div()
-                                                                                        .text_size(px(11.5))
-                                                                                        .text_color(rgb(0x60CDFF))
-                                                                                        .child(format!("> {cmd}")),
-                                                                                )
-                                                                                .children(if !out.is_empty() {
-                                                                                    vec![div()
-                                                                                        .text_size(px(11.0))
-                                                                                        .text_color(if *is_err {
-                                                                                            rgb(0xFF99A4)
-                                                                                        } else {
-                                                                                            rgba(UiConstants::TEXT_SECONDARY_RGBA)
-                                                                                        })
-                                                                                        .child(out.clone())]
-                                                                                } else {
-                                                                                    vec![]
-                                                                                })
-                                                                                .into_any_element()
-                                                                        })
-                                                                        .collect();
+                                                                    if let Some(ref pty) =
+                                                                        state.pty_session
+                                                                    {
+                                                                        pty.snapshot_lines(18)
+                                                                            .into_iter()
+                                                                            .map(|line| {
+                                                                                div()
+                                                                                    .text_size(px(11.0))
+                                                                                    .text_color(rgba(UiConstants::TEXT_SECONDARY_RGBA))
+                                                                                    .child(line)
+                                                                                    .into_any_element()
+                                                                            })
+                                                                            .collect()
+                                                                    } else {
+                                                                        state
+                                                                            .terminal_history
+                                                                            .iter()
+                                                                            .rev()
+                                                                            .take(12)
+                                                                            .rev()
+                                                                            .map(|(cmd, out, is_err)| {
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .flex_col()
+                                                                                    .gap(px(2.0))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_size(px(11.5))
+                                                                                            .text_color(rgb(0x60CDFF))
+                                                                                            .child(format!("> {cmd}")),
+                                                                                    )
+                                                                                    .children(if !out.is_empty() {
+                                                                                        vec![div()
+                                                                                            .text_size(px(11.0))
+                                                                                            .text_color(if *is_err {
+                                                                                                rgb(0xFF99A4)
+                                                                                            } else {
+                                                                                                rgba(UiConstants::TEXT_SECONDARY_RGBA)
+                                                                                            })
+                                                                                            .child(out.clone())]
+                                                                                    } else {
+                                                                                        vec![]
+                                                                                    })
+                                                                                    .into_any_element()
+                                                                            })
+                                                                            .collect()
+                                                                    };
                                                                 let v_clr = cx.entity();
                                                                 let v_cls = cx.entity();
                                                                 let v_foc = cx.entity();
@@ -980,6 +994,9 @@ impl Render for AppWindow {
                                                                                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                                                                                 cx.stop_propagation();
                                                                                                 v_clr.update(cx, |this, cx| {
+                                                                                                    if let Some(ref pty) = this.state.pty_session {
+                                                                                                        pty.clear_screen();
+                                                                                                    }
                                                                                                     this.state.terminal_history.clear();
                                                                                                     cx.notify();
                                                                                                 });
@@ -1155,6 +1172,7 @@ impl Render for AppWindow {
             || state.main_view.peek_bouncy_scroll.animating
             || state.main_view.peek_bouncy_scroll.post_settle_cooldown > 0
             || state.main_view.video_playing
+            || (state.terminal_drawer_open && state.pty_session.is_some())
             || state.main_view.side_pane_resize_start_x.is_some()
             || self.state.highlighted_button.is_some()
         {

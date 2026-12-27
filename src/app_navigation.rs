@@ -259,6 +259,12 @@ impl AppWindow {
         };
 
         let same_path_refresh = path == current_pane_path;
+        if !same_path_refresh
+            && self.state.terminal_drawer_open
+            && let Some(ref mut pty) = self.state.pty_session
+        {
+            let _ = pty.cd_to(path.as_path());
+        }
 
         let cancel_token = if is_secondary {
             if !same_path_refresh {

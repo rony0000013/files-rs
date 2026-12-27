@@ -924,8 +924,7 @@ impl ArchiveService {
                 Self::list_tar_entries(archive_path, format, compressed_size, &policy, &cancel)?
             }
             ArchiveFormat::Iso => {
-                let bytes = std::fs::read(archive_path)?;
-                let raw = files_core::pure_archive::list_iso_entries(&bytes)
+                let raw = files_core::pure_archive::list_iso_entries_from_file(archive_path)
                     .map_err(|e| anyhow::anyhow!("ISO read error: {e}"))?;
                 let mut total_uncompressed = 0u64;
                 let entries: Vec<ArchiveEntryInfo> = raw
@@ -1464,8 +1463,7 @@ impl ArchiveService {
                 Ok(out_path)
             }
             ArchiveFormat::Iso => {
-                let bytes = std::fs::read(archive_path)?;
-                let raw = files_core::pure_archive::list_iso_entries(&bytes)
+                let raw = files_core::pure_archive::list_iso_entries_from_file(archive_path)
                     .map_err(|e| anyhow::anyhow!("ISO read error: {e}"))?;
                 let entry = raw
                     .into_iter()
@@ -1474,7 +1472,7 @@ impl ArchiveService {
                 if entry.size > max_bytes {
                     bail!("File exceeds {} MB preview/open safety limit", max_bytes / (1024 * 1024));
                 }
-                let data = files_core::pure_archive::extract_iso_entry(&bytes, &entry)
+                let data = files_core::pure_archive::extract_iso_entry_from_file(archive_path, &entry)
                     .map_err(|e| anyhow::anyhow!("ISO extract error: {e}"))?;
                 std::fs::write(&out_path, data)?;
                 Ok(out_path)
@@ -1615,8 +1613,7 @@ impl ArchiveService {
                 })
             }
             ArchiveFormat::Iso => {
-                let bytes = std::fs::read(&opts.archive_path)?;
-                let raw = files_core::pure_archive::list_iso_entries(&bytes)
+                let raw = files_core::pure_archive::list_iso_entries_from_file(&opts.archive_path)
                     .map_err(|e| anyhow::anyhow!("ISO read error: {e}"))?;
                 let total = raw.len();
                 let mut extracted_files = 0usize;
@@ -1638,8 +1635,11 @@ impl ArchiveService {
                         if let Some(parent) = out_path.parent() {
                             std::fs::create_dir_all(parent)?;
                         }
-                        let data = files_core::pure_archive::extract_iso_entry(&bytes, entry)
-                            .map_err(|e| anyhow::anyhow!("ISO extract error: {e}"))?;
+                        let data = files_core::pure_archive::extract_iso_entry_from_file(
+                            &opts.archive_path,
+                            entry,
+                        )
+                        .map_err(|e| anyhow::anyhow!("ISO extract error: {e}"))?;
                         let len = data.len() as u64;
                         std::fs::write(&out_path, data)?;
                         extracted_files += 1;

@@ -1753,12 +1753,6 @@ impl AppWindow {
         if let Some(ref mut pty) = self.state.pty_session {
             match pty.write_line(&cmd) {
                 Ok(()) => {
-                    let tail = pty.snapshot_lines(12).join("\n");
-                    self.state.terminal_history.push((cmd, tail, false));
-                    if self.state.terminal_history.len() > 100 {
-                        let excess = self.state.terminal_history.len() - 100;
-                        self.state.terminal_history.drain(0..excess);
-                    }
                     cx.notify();
                     return;
                 }

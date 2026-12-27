@@ -269,6 +269,134 @@ pub fn extract_iso_entry(data: &[u8], entry: &PureArchiveEntry) -> Result<Vec<u8
     Ok(data[start..end].to_vec())
 }
 
+fn walk_iso_dir_file<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    file_len: u64,
+    lba: u32,
+    size: u32,
+    prefix: &str,
+    out: &mut Vec<PureArchiveEntry>,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 32 {
+        return Err("ISO directory nesting limit exceeded".to_string());
+    }
+    let start = (lba as u64).saturating_mul(ISO_SECTOR_SIZE as u64);
+    let max_dir_bytes = (size as u64).min(16 * 1024 * 1024);
+    if start >= file_len || start.saturating_add(max_dir_bytes) > file_len {
+        return Ok(());
+    }
+    reader
+        .seek(std::io::SeekFrom::Start(start))
+        .map_err(|e| format!("ISO seek failed: {e}"))?;
+    let mut dir_buf = vec![0u8; max_dir_bytes as usize];
+    reader
+        .read_exact(&mut dir_buf)
+        .map_err(|e| format!("ISO dir read failed: {e}"))?;
+
+    let mut pos = 0usize;
+    while pos < dir_buf.len() {
+        let len = dir_buf[pos] as usize;
+        if len == 0 {
+            let next_sector = ((pos / ISO_SECTOR_SIZE) + 1) * ISO_SECTOR_SIZE;
+            if next_sector >= dir_buf.len() {
+                break;
+            }
+            pos = next_sector;
+            continue;
+        }
+        if len < 34 || pos + len > dir_buf.len() {
+            break;
+        }
+        let rec = &dir_buf[pos..pos + len];
+        let ext_lba = read_u32_le(&rec[2..6]);
+        let ext_size = read_u32_le(&rec[10..14]);
+        let flags = rec[25];
+        let is_dir = (flags & 0x02) != 0;
+        let id_len = rec[32] as usize;
+        if 33 + id_len > len {
+            break;
+        }
+        let id_bytes = &rec[33..33 + id_len];
+        if id_bytes != [0] && id_bytes != [1] {
+            let raw_name = String::from_utf8_lossy(id_bytes);
+            let clean_name = strip_iso_version(&raw_name);
+            let full_path = if prefix.is_empty() {
+                clean_name
+            } else {
+                format!("{prefix}/{clean_name}")
+            };
+            out.push(PureArchiveEntry {
+                path: full_path.clone(),
+                size: ext_size as u64,
+                is_dir,
+                offset: (ext_lba as u64) * (ISO_SECTOR_SIZE as u64),
+            });
+            if is_dir {
+                walk_iso_dir_file(reader, file_len, ext_lba, ext_size, &full_path, out, depth + 1)?;
+            }
+        }
+        pos += len;
+    }
+    Ok(())
+}
+
+/// Stream-list entries inside an ISO 9660 image file using `File::seek` (O(1) memory even for multi-GB ISOs).
+pub fn list_iso_entries_from_file(path: &Path) -> Result<Vec<PureArchiveEntry>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| format!("Failed to open ISO: {e}"))?;
+    let file_len = f
+        .metadata()
+        .map_err(|e| format!("Failed to stat ISO: {e}"))?
+        .len();
+    if file_len < (ISO_PVD_OFFSET + ISO_SECTOR_SIZE) as u64 {
+        return Err("File too small to be an ISO 9660 image".to_string());
+    }
+    f.seek(SeekFrom::Start(ISO_PVD_OFFSET as u64))
+        .map_err(|e| format!("ISO seek failed: {e}"))?;
+    let mut pvd = [0u8; ISO_SECTOR_SIZE];
+    f.read_exact(&mut pvd)
+        .map_err(|e| format!("Failed to read ISO PVD: {e}"))?;
+    if pvd[0] != 1 || &pvd[1..6] != b"CD001" {
+        return Err("Invalid ISO 9660 Primary Volume Descriptor".to_string());
+    }
+    let root_rec = &pvd[156..190];
+    let root_lba = read_u32_le(&root_rec[2..6]);
+    let root_size = read_u32_le(&root_rec[10..14]);
+    let mut entries = Vec::new();
+    walk_iso_dir_file(&mut f, file_len, root_lba, root_size, "", &mut entries, 0)?;
+    Ok(entries)
+}
+
+/// Stream-extract a single entry from an ISO 9660 image file using `File::seek`.
+pub fn extract_iso_entry_from_file(
+    path: &Path,
+    entry: &PureArchiveEntry,
+) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if entry.is_dir {
+        return Err("Cannot extract directory entry bytes".to_string());
+    }
+    let mut f = std::fs::File::open(path).map_err(|e| format!("Failed to open ISO: {e}"))?;
+    let file_len = f
+        .metadata()
+        .map_err(|e| format!("Failed to stat ISO: {e}"))?
+        .len();
+    let end = entry
+        .offset
+        .checked_add(entry.size)
+        .ok_or_else(|| "ISO entry size overflow".to_string())?;
+    if end > file_len {
+        return Err(format!("Truncated ISO entry: {}", entry.path));
+    }
+    f.seek(SeekFrom::Start(entry.offset))
+        .map_err(|e| format!("ISO seek failed: {e}"))?;
+    let mut out = vec![0u8; entry.size as usize];
+    f.read_exact(&mut out)
+        .map_err(|e| format!("ISO entry read failed: {e}"))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

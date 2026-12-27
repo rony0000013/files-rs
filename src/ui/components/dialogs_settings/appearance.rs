@@ -98,22 +98,47 @@ impl crate::ui::components::dialogs::DialogsView {
             .iter()
             .map(|&(name, bg, acc)| (name.to_string(), bg, acc))
             .collect();
-        if let Some(themes_dir) = crate::config::config::AppConfig::config_path()
-            .parent()
-            .map(|p| p.join("themes"))
         {
-            for pack in files_core::theme_pack::load_user_theme_packs(&themes_dir) {
-                if all_presets
-                    .iter()
-                    .any(|(existing, _, _)| existing.eq_ignore_ascii_case(&pack.name))
-                {
-                    continue;
+            static USER_THEMES_CACHE: std::sync::OnceLock<
+                parking_lot::Mutex<Option<(std::time::Instant, Vec<(String, u32, u32)>)>>,
+            > = std::sync::OnceLock::new();
+            let cache = USER_THEMES_CACHE.get_or_init(|| parking_lot::Mutex::new(None));
+            let user_entries: Vec<(String, u32, u32)> = {
+                let mut guard = cache.lock();
+                let fresh = guard
+                    .as_ref()
+                    .is_some_and(|(t, _)| t.elapsed() < std::time::Duration::from_secs(5));
+                if fresh {
+                    guard.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
+                } else {
+                    let mut loaded = Vec::new();
+                    if let Some(themes_dir) = crate::config::config::AppConfig::config_path()
+                        .parent()
+                        .map(|p| p.join("themes"))
+                    {
+                        for pack in files_core::theme_pack::load_user_theme_packs(&themes_dir) {
+                            let bg = crate::ui::constants::ThemePalette::parse_hex_rgb(
+                                &pack.bg_main_hex,
+                            )
+                            .unwrap_or(0x1F1F1F);
+                            let acc = crate::ui::constants::ThemePalette::parse_hex_rgb(
+                                &pack.accent_hex,
+                            )
+                            .unwrap_or(0x0078D4);
+                            loaded.push((pack.name, bg, acc));
+                        }
+                    }
+                    *guard = Some((std::time::Instant::now(), loaded.clone()));
+                    loaded
                 }
-                let bg = crate::ui::constants::ThemePalette::parse_hex_rgb(&pack.bg_main_hex)
-                    .unwrap_or(0x1F1F1F);
-                let acc = crate::ui::constants::ThemePalette::parse_hex_rgb(&pack.accent_hex)
-                    .unwrap_or(0x0078D4);
-                all_presets.push((pack.name, bg, acc));
+            };
+            for (name, bg, acc) in user_entries {
+                if !all_presets
+                    .iter()
+                    .any(|(existing, _, _)| existing.eq_ignore_ascii_case(&name))
+                {
+                    all_presets.push((name, bg, acc));
+                }
             }
         }
 

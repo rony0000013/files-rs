@@ -5,6 +5,7 @@ use parking_lot::Mutex;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// A live persistent shell session powering the embedded `F4` terminal drawer.
@@ -13,6 +14,7 @@ pub struct PtyTerminalSession {
     _master: Box<dyn MasterPty + Send>,
     _child: Box<dyn Child + Send + Sync>,
     screen: Arc<Mutex<VtScreen>>,
+    version: Arc<AtomicU64>,
 }
 
 impl PtyTerminalSession {
@@ -58,6 +60,8 @@ impl PtyTerminalSession {
 
         let screen = Arc::new(Mutex::new(VtScreen::new(500)));
         let screen_bg = screen.clone();
+        let version = Arc::new(AtomicU64::new(0));
+        let version_bg = version.clone();
         std::thread::Builder::new()
             .name("files-rs-pty-reader".to_string())
             .spawn(move || {
@@ -67,6 +71,7 @@ impl PtyTerminalSession {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             screen_bg.lock().feed(&buf[..n]);
+                            version_bg.fetch_add(1, Ordering::Release);
                         }
                     }
                 }
@@ -78,6 +83,7 @@ impl PtyTerminalSession {
             _master: pair.master,
             _child: child,
             screen,
+            version,
         })
     }
 
@@ -114,5 +120,16 @@ impl PtyTerminalSession {
         let all = guard.lines();
         let start = all.len().saturating_sub(max_lines);
         all[start..].to_vec()
+    }
+
+    /// Clear the rolling VT100 buffer.
+    pub fn clear_screen(&self) {
+        self.screen.lock().clear();
+        self.version.fetch_add(1, Ordering::Release);
+    }
+
+    /// Monotonic counter incremented whenever the PTY reader appends output.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
     }
 }
