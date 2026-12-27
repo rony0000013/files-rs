@@ -1893,12 +1893,70 @@ impl AppWindow {
             .detach();
     }
 
+    /// Scan the local network for peers advertising a `LanDropReceiver` via UDP beacon.
+    pub fn scan_lan_peers_action(&mut self, cx: &mut Context<Self>) {
+        if let Some(DialogType::LanShare {
+            ref mut status,
+            ref mut busy,
+            ..
+        }) = self.state.active_dialog
+        {
+            *busy = true;
+            *status = Some("Scanning LAN for peers...".to_string());
+            cx.notify();
+        }
+        let weak = cx.weak_entity();
+        let mut async_cx = cx.to_async();
+        let bg = cx.background_executor().spawn(async move {
+            files_core::lan_drop::discover_lan_peers(std::time::Duration::from_millis(900))
+        });
+        cx.foreground_executor()
+            .spawn(async move {
+                let peers = bg.await;
+                let _ = weak.update(&mut async_cx, |this, cx| {
+                    if let Some(DialogType::LanShare {
+                        ref mut status,
+                        ref mut busy,
+                        ref mut peer_input,
+                        ..
+                    }) = this.state.active_dialog
+                    {
+                        *busy = false;
+                        if let Some(first) = peers.first() {
+                            if peer_input.text.trim().is_empty() {
+                                peer_input.set_text(format!("{}:{}", first.host, first.port));
+                            }
+                            let summary = peers
+                                .iter()
+                                .map(|p| format!("{} ({}:{})", p.device_name, p.host, p.port))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            *status = Some(format!("Found: {summary}"));
+                        } else {
+                            *status = Some("No LAN Drop peers found yet".to_string());
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+    }
+
     /// Start a single-shot PIN-protected LAN Drop receiver saving into the active directory.
     pub fn start_lan_drop_receiver_action(&mut self, cx: &mut Context<Self>) {
         let dest_dir = self.state.active_view().primary_path.as_path().to_path_buf();
         let pin = files_core::lan_drop::generate_pairing_pin();
         let rx = match files_core::lan_drop::LanDropReceiver::bind_ephemeral(pin.clone()) {
-            Ok(r) => r,
+            Ok(r) => {
+                let port = r.local_port();
+                let host = std::env::var("COMPUTERNAME")
+                    .or_else(|_| std::env::var("HOSTNAME"))
+                    .unwrap_or_else(|_| "Files-Rust".to_string());
+                std::thread::spawn(move || {
+                    let _ = files_core::lan_drop::broadcast_peer_announcement(port, &host);
+                });
+                r
+            }
             Err(e) => {
                 if let Some(DialogType::LanShare { ref mut status, .. }) =
                     self.state.active_dialog

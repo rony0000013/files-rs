@@ -42,9 +42,40 @@ impl crate::ui::components::dialogs::DialogsView {
                     config.preferences.custom_hooks.len()
                 )),
                 div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                    .child(format!("{} active", config.preferences.custom_hooks.len())),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_wrap()
+                    .children(config.preferences.custom_hooks.iter().enumerate().map(|(idx, h)| {
+                        let v_rm = view.clone();
+                        let label = format!("{} ×", h.name);
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0xFFFFFF12u32))
+                            .border(px(1.0))
+                            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                            .text_size(px(11.5))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xC42B1C55u32)))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                v_rm.update(cx, |this, cx| {
+                                    this.remove_custom_hook(idx, cx);
+                                });
+                            })
+                            .child(label)
+                    }))
+                    .child(Self::build_compact_btn("+ Add Sample Hook", false, {
+                        let v_add = view.clone();
+                        move |_, _, cx| {
+                            v_add.update(cx, |this, cx| {
+                                this.add_sample_custom_hook(cx);
+                            });
+                        }
+                    })),
             )
             .into_any_element(),
             Self::settings_expander_row(

@@ -2780,6 +2780,24 @@ impl Sha512Hasher {
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Parse included folder `<url>...</url>` entries from a Windows `.library-ms` XML file.
+pub fn parse_library_ms_locations(xml: &str) -> Vec<String> {
+    let mut locations = Vec::new();
+    let mut rest = xml;
+    while let Some(open_idx) = rest.find("<url>") {
+        let after_open = &rest[open_idx + 5..];
+        let Some(close_idx) = after_open.find("</url>") else {
+            break;
+        };
+        let url = after_open[..close_idx].trim();
+        if !url.is_empty() {
+            locations.push(url.to_string());
+        }
+        rest = &after_open[close_idx + 6..];
+    }
+    locations
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3036,5 +3054,28 @@ mod tests {
         let result = state.validate();
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("No file specified"));
+    }
+
+    #[test]
+    fn test_parse_library_ms_locations() {
+        let xml = r#"
+<libraryDescription xmlns="http://schemas.microsoft.com/windows/2009/library">
+  <searchConnectorDescriptionList>
+    <searchConnectorDescription>
+      <simpleLocation><url>knownfolder:{FDD39AD0-238F-46AF-ADB4-6C85480369C7}</url></simpleLocation>
+    </searchConnectorDescription>
+    <searchConnectorDescription>
+      <simpleLocation><url>D:\Projects\Notes</url></simpleLocation>
+    </searchConnectorDescription>
+  </searchConnectorDescriptionList>
+</libraryDescription>"#;
+        let locs = parse_library_ms_locations(xml);
+        assert_eq!(
+            locs,
+            vec![
+                "knownfolder:{FDD39AD0-238F-46AF-ADB4-6C85480369C7}".to_string(),
+                "D:\\Projects\\Notes".to_string()
+            ]
+        );
     }
 }

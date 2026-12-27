@@ -1355,6 +1355,45 @@ impl crate::ui::components::dialogs::DialogsView {
             );
             items_acc_h += 32.0;
 
+            // Virtual Collections (background menu — shows all non-empty named collections)
+            let mut non_empty_cols: Vec<String> = settings
+                .read(_cx)
+                .config
+                .collections
+                .iter()
+                .filter_map(|(name, items)| {
+                    if !items.is_empty() && name != "Quick Collection" {
+                        Some(name.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            non_empty_cols.sort();
+            for col_name in non_empty_cols {
+                let open_name = col_name.clone();
+                let label = format!("Open Collection: {col_name}");
+                items.push(
+                    Self::context_menu_row(
+                        "\u{E728}",
+                        &label,
+                        MenuTrailing::None,
+                        {
+                            let v = v_close.clone();
+                            move |_, _, cx| {
+                                let n = open_name.clone();
+                                v.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    this.open_collection(n, cx);
+                                });
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                );
+                items_acc_h += 32.0;
+            }
+
             // Git Init / Git Sync / Open Repo in IDE (background menu)
             let has_quick_col = settings
                 .read(_cx)

@@ -872,6 +872,22 @@ impl crate::ui::components::dialogs::DialogsView {
             }
             PropertiesTab::Library => {
                 let path_str = state.path.display().to_string();
+                let is_lib_ms = state
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("library-ms"));
+                let locations = if is_lib_ms {
+                    std::fs::read_to_string(&state.path)
+                        .map(|xml| {
+                            crate::ui::dialog_services::custom_properties_dialog::parse_library_ms_locations(
+                                &xml,
+                            )
+                        })
+                        .unwrap_or_default()
+                } else {
+                    vec![path_str.clone()]
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -884,15 +900,15 @@ impl crate::ui::components::dialogs::DialogsView {
                             .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
                             .child("Library Locations"),
                     )
-                    .child(
+                    .children(locations.into_iter().map(|loc| {
                         div()
                             .p(px(10.0))
                             .rounded(px(6.0))
                             .bg(rgba(0xFFFFFF0Cu32))
                             .text_size(px(12.5))
                             .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                            .child(format!("Included location: {path_str}")),
-                    )
+                            .child(format!("Included location: {loc}"))
+                    }))
                     .child(
                         div()
                             .text_size(px(12.0))

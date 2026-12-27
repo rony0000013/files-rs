@@ -329,6 +329,34 @@ impl AppWindow {
         }
     }
 
+    /// Append a starter custom shell hook (user can customize command/extensions in `settings.json`).
+    pub fn add_sample_custom_hook(&mut self, cx: &mut Context<Self>) {
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _| {
+            s.config.preferences.custom_hooks.push(files_core::hooks::CustomHook {
+                name: "Echo File Path".to_string(),
+                command: "echo {path}".to_string(),
+                extensions: Vec::new(),
+                kind: files_core::hooks::HookKind::ContextAction,
+                timeout_ms: 3_000,
+            });
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
+
+    /// Remove a custom shell hook by index.
+    pub fn remove_custom_hook(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _| {
+            if idx < s.config.preferences.custom_hooks.len() {
+                s.config.preferences.custom_hooks.remove(idx);
+                let _ = s.config.save();
+            }
+        });
+        cx.notify();
+    }
+
     /// Reset theme & preset overrides back to the OS default (`SetDefaultTheme`).
     pub fn reset_theme_to_default(&mut self, cx: &mut Context<Self>) {
         let settings = self.state.settings.clone();

@@ -2137,6 +2137,18 @@ impl DialogsView {
                         v_close.update(cx, |this, cx| this.close_dialog(cx));
                     }))
                     .child(Self::build_button(
+                        if busy { "Scanning..." } else { "Scan LAN" },
+                        false,
+                        {
+                            let v_scan = view.clone();
+                            move |_, _, cx| {
+                                v_scan.update(cx, |this, cx| {
+                                    this.scan_lan_peers_action(cx);
+                                });
+                            }
+                        },
+                    ))
+                    .child(Self::build_button(
                         if busy { "Listening..." } else { "Start Receiving" },
                         false,
                         move |_, _, cx| {
