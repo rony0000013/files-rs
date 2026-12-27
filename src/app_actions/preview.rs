@@ -1473,13 +1473,23 @@ impl AppWindow {
         static CACHED_HANDLER: OnceLock<ThirdPartyHandler> = OnceLock::new();
         *CACHED_HANDLER
             .get_or_init(|| {
-                if Command::new("peek.exe").arg("--version").output().is_ok() {
+                let probe = |bin: &str, arg: &str| -> bool {
+                    let mut cmd = Command::new(bin);
+                    cmd.arg(arg);
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x0800_0000);
+                    }
+                    cmd.output().is_ok()
+                };
+                if probe("peek.exe", "--version") {
                     return ThirdPartyHandler::Peek;
                 }
-                if Command::new("quicklook.exe").arg("-v").output().is_ok() {
+                if probe("quicklook.exe", "-v") {
                     return ThirdPartyHandler::QuickLook;
                 }
-                if Command::new("seer.exe").arg("--version").output().is_ok() {
+                if probe("seer.exe", "--version") {
                     return ThirdPartyHandler::SeerPro;
                 }
                 ThirdPartyHandler::None

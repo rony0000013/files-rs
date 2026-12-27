@@ -280,6 +280,7 @@ impl MtpDeviceService {
         // MTP storage info is typically queried via WPD API
         // This is a simplified implementation using WMI
 
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         let drive_letter = device_id.chars().next().unwrap_or('Z');
@@ -293,6 +294,7 @@ impl MtpDeviceService {
                     drive_letter
                 ),
             ])
+            .creation_flags(0x0800_0000)
             .output();
 
         match output {

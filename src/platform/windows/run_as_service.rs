@@ -186,8 +186,10 @@ if ([string]::IsNullOrEmpty($env:FILES_RUNAS_ARGS)) {
     /// Checks if a username exists on the system
     #[cfg(windows)]
     pub async fn user_exists(&self, username: &str) -> Result<bool> {
+        use std::os::windows::process::CommandExt;
         let output = Command::new("net")
             .args(["user", username])
+            .creation_flags(0x0800_0000)
             .output()
             .context("Failed to check user existence")?;
 

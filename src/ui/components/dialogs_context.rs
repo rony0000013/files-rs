@@ -98,6 +98,7 @@ impl crate::ui::components::dialogs::DialogsView {
         is_pinned_to_sidebar: bool,
         available_tags: Vec<crate::config::config::TagDefinition>,
         item_tags: Vec<String>,
+        settings: &Entity<crate::config::settings_model::SettingsModel>,
         view: Entity<crate::app::AppWindow>,
         _cx: &mut Context<crate::app::AppWindow>,
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
@@ -118,7 +119,7 @@ impl crate::ui::components::dialogs::DialogsView {
             move_shell_extensions_to_submenu,
             show_flatten_options,
         ) = {
-            let cfg = view.read(_cx).state.settings.read(_cx).config();
+            let cfg = settings.read(_cx).config();
             let p = &cfg.preferences;
             (
                 p.ctx_show_create_shortcut,
@@ -1207,10 +1208,7 @@ impl crate::ui::components::dialogs::DialogsView {
             items_acc_h += 32.0;
 
             // Git Init / Git Sync / Open Repo in IDE (background menu)
-            let has_quick_col = view
-                .read(_cx)
-                .state
-                .settings
+            let has_quick_col = settings
                 .read(_cx)
                 .config
                 .collections

@@ -107,16 +107,22 @@ pub struct ExtractedKeyframe {
 pub fn probe_media(path: &Path) -> Result<MediaProbeInfo> {
     let ffprobe = crate::core::optional_components::resolve_ffprobe_binary()
         .context("ffprobe not found (install optional FFmpeg engine in Settings)")?;
-    let output = Command::new(&ffprobe)
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-        ])
-        .arg(path)
+    let mut cmd = Command::new(&ffprobe);
+    cmd.args([
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+    ])
+    .arg(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
         .output()
         .with_context(|| format!("Failed to execute {}", ffprobe.display()))?;
     if !output.status.success() {
@@ -234,6 +240,11 @@ pub fn extract_scene_keyframes_with_hwaccel(
     let vf = format!("select='gt(scene,{scene_threshold:.2})',showinfo");
 
     let mut cmd = Command::new(&ffmpeg);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd.args(["-hide_banner", "-y"]);
     if let Some(hw) = hwaccel.ffmpeg_flag() {
         cmd.args(["-hwaccel", hw]);
@@ -270,7 +281,13 @@ pub fn extract_scene_keyframes_with_hwaccel(
         let target = max_frames.clamp(1, 8);
         let fps = (target as f64 / dur_s).clamp(0.1, 2.0);
         let vf_fb = format!("fps={fps:.4},showinfo");
-        let fb = Command::new(&ffmpeg)
+        let mut fb_cmd = Command::new(&ffmpeg);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            fb_cmd.creation_flags(0x0800_0000);
+        }
+        let fb = fb_cmd
             .args(["-hide_banner", "-y", "-i"])
             .arg(video_path)
             .args([
@@ -329,7 +346,13 @@ pub fn extract_embedded_subtitles(video_path: &Path, stream_index: u32) -> Resul
     let ffmpeg = crate::core::optional_components::resolve_ffmpeg_binary()
         .context("ffmpeg not found")?;
     let map_arg = format!("0:{stream_index}");
-    let out = Command::new(&ffmpeg)
+    let mut cmd = Command::new(&ffmpeg);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd
         .args(["-v", "error", "-i"])
         .arg(video_path)
         .args(["-map", &map_arg, "-f", "srt", "pipe:1"])
@@ -348,6 +371,11 @@ pub fn extract_audio_pcm_16k(video_path: &Path, max_secs: Option<u32>) -> Result
     let ffmpeg = crate::core::optional_components::resolve_ffmpeg_binary()
         .context("ffmpeg not found")?;
     let mut cmd = Command::new(&ffmpeg);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd.args(["-v", "error", "-i"]).arg(video_path);
     if let Some(secs) = max_secs {
         cmd.args(["-t", &secs.to_string()]);

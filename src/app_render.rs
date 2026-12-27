@@ -1263,6 +1263,7 @@ impl Render for AppWindow {
             let submenu_progress = state.submenu_entrance_progress;
             let dialog_el = crate::ui::components::dialogs::DialogsView::build_with_submenu_progress(
                 dialog,
+                state,
                 cx.entity(),
                 cx,
                 settings_data,

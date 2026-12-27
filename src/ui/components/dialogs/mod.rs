@@ -582,16 +582,26 @@ impl DialogsView {
 
     pub fn build(
         dialog: &DialogType,
+        app_state: &crate::app_state::AppState,
         view: Entity<crate::app::AppWindow>,
         cx: &mut Context<crate::app::AppWindow>,
         _settings_data: Option<SettingsPreReadData>,
         mica_geo: Option<crate::wallpaper_mica::MicaGeo>,
     ) -> impl IntoElement {
-        Self::build_with_submenu_progress(dialog, view, cx, _settings_data, mica_geo, 1.0)
+        Self::build_with_submenu_progress(
+            dialog,
+            app_state,
+            view,
+            cx,
+            _settings_data,
+            mica_geo,
+            1.0,
+        )
     }
 
     pub fn build_with_submenu_progress(
         dialog: &DialogType,
+        app_state: &crate::app_state::AppState,
         view: Entity<crate::app::AppWindow>,
         cx: &mut Context<crate::app::AppWindow>,
         _settings_data: Option<SettingsPreReadData>,
@@ -714,6 +724,7 @@ impl DialogsView {
                 *is_pinned_to_sidebar,
                 available_tags.clone(),
                 item_tags.clone(),
+                &app_state.settings,
                 view.clone(),
                 cx,
                 mica_geo.clone(),
@@ -787,18 +798,16 @@ impl DialogsView {
                 Self::build_custom_properties_dialog(state, view.clone()).into_any_element()
             }
             DialogType::Conflict { state } => {
-                let loc = view.read(cx).state.localization.read(cx);
+                let loc = app_state.localization.read(cx);
                 Self::build_conflict_dialog(state, loc, view.clone()).into_any_element()
             }
             DialogType::ConfirmDelete { paths, permanent } => {
-                let loc = view.read(cx).state.localization.read(cx);
+                let loc = app_state.localization.read(cx);
                 Self::build_confirm_delete_dialog(paths, *permanent, loc, view.clone())
                     .into_any_element()
             }
             DialogType::ConnectRemote { input } => {
-                let bookmarks = view
-                    .read(cx)
-                    .state
+                let bookmarks = app_state
                     .settings
                     .read(cx)
                     .config

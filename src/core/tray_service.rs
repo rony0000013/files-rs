@@ -142,9 +142,11 @@ impl SystemTrayManager {
             }
             // Kill only the specific PowerShell process we spawned, not all powershell.exe
             if let Some(pid) = self.powershell_pid.take() {
+                use std::os::windows::process::CommandExt;
                 let pid_str = pid.to_string();
                 let _ = std::process::Command::new("taskkill")
                     .args(["/F", "/PID", &pid_str])
+                    .creation_flags(0x0800_0000)
                     .output();
                 tracing::info!("System tray icon removed (killed PID {})", pid);
             } else {
@@ -175,8 +177,10 @@ $icon.Dispose()
                 message = message.replace("'", "''")
             );
 
+            use std::os::windows::process::CommandExt;
             let result = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .creation_flags(0x0800_0000)
                 .output()
                 .map_err(|e| format!("Failed to show notification: {}", e))?;
 

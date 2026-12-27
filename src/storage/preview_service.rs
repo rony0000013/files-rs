@@ -582,7 +582,8 @@ fn render_pdf_page_to_png(
 
     // 1. Try Poppler `pdftoppm` (cross-platform: Linux, macOS, Windows)
     let out_prefix = cache_dir.join(format!("{}_pdf_page_{}", cache_key, page_num));
-    if let Ok(status) = std::process::Command::new("pdftoppm")
+    let mut pdftoppm_cmd = std::process::Command::new("pdftoppm");
+    pdftoppm_cmd
         .args([
             "-png",
             "-r",
@@ -596,14 +597,20 @@ fn render_pdf_page_to_png(
             &out_prefix.to_string_lossy(),
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        pdftoppm_cmd.creation_flags(0x0800_0000);
+    }
+    if let Ok(status) = pdftoppm_cmd.status()
         && status.success() && out_png.exists() {
             return (Some(out_png), "Poppler PDF Engine".to_string());
         }
 
     // 2. Try MuPDF `mutool draw` (cross-platform)
-    if let Ok(status) = std::process::Command::new("mutool")
+    let mut mutool_cmd = std::process::Command::new("mutool");
+    mutool_cmd
         .args([
             "draw",
             "-o",
@@ -614,14 +621,20 @@ fn render_pdf_page_to_png(
             &page_str,
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        mutool_cmd.creation_flags(0x0800_0000);
+    }
+    if let Ok(status) = mutool_cmd.status()
         && status.success() && out_png.exists() {
             return (Some(out_png), "MuPDF Raster Engine".to_string());
         }
 
     // 3. Try Ghostscript `gs` (cross-platform)
-    if let Ok(status) = std::process::Command::new("gs")
+    let mut gs_cmd = std::process::Command::new("gs");
+    gs_cmd
         .args([
             "-dSAFER",
             "-dBATCH",
@@ -634,8 +647,13 @@ fn render_pdf_page_to_png(
             &pdf_path_str,
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        gs_cmd.creation_flags(0x0800_0000);
+    }
+    if let Ok(status) = gs_cmd.status()
         && status.success() && out_png.exists() {
             return (Some(out_png), "Ghostscript PDF Engine".to_string());
         }
@@ -1239,7 +1257,8 @@ pub fn extract_video_frame_at_timestamp(
     let ffmpeg_bin = crate::core::optional_components::resolve_ffmpeg_binary()
         .unwrap_or_else(|| PathBuf::from("ffmpeg"));
     // 1. Cross-platform `ffmpeg` fast input-seek (`-ss` before `-i` seeks directly to keyframe in <15ms!)
-    if let Ok(status) = std::process::Command::new(&ffmpeg_bin)
+    let mut ffmpeg_cmd = std::process::Command::new(&ffmpeg_bin);
+    ffmpeg_cmd
         .args([
             "-ss",
             &ts_str,
@@ -1253,8 +1272,13 @@ pub fn extract_video_frame_at_timestamp(
             &out_png.to_string_lossy(),
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        ffmpeg_cmd.creation_flags(0x0800_0000);
+    }
+    if let Ok(status) = ffmpeg_cmd.status()
         && status.success() && out_png.exists() {
             return Some(out_png);
         }

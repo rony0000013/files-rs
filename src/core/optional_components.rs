@@ -169,6 +169,7 @@ pub fn install_ffmpeg_blocking(on_progress: impl Fn(f32, &str)) -> Result<PathBu
             let url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
             let zip_path = tmp_dir.join("ffmpeg.zip");
             on_progress(0.15, "Downloading FFmpeg essentials…");
+            use std::os::windows::process::CommandExt;
             let status = std::process::Command::new("powershell")
                 .args([
                     "-NoProfile",
@@ -178,6 +179,7 @@ pub fn install_ffmpeg_blocking(on_progress: impl Fn(f32, &str)) -> Result<PathBu
                         zip_path.to_string_lossy().replace('\'', "''")
                     ),
                 ])
+                .creation_flags(0x0800_0000)
                 .status()
                 .context("Failed to launch PowerShell download")?;
             if !status.success() || !zip_path.is_file() {
@@ -308,6 +310,7 @@ pub fn install_pdfium_blocking(on_progress: impl Fn(f32, &str)) -> Result<PathBu
             let url = "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz";
             let tgz_path = tmp_dir.join("pdfium.tgz");
             on_progress(0.15, "Downloading PDFium binary…");
+            use std::os::windows::process::CommandExt;
             let status = std::process::Command::new("powershell")
                 .args([
                     "-NoProfile",
@@ -317,6 +320,7 @@ pub fn install_pdfium_blocking(on_progress: impl Fn(f32, &str)) -> Result<PathBu
                         tgz_path.to_string_lossy().replace('\'', "''")
                     ),
                 ])
+                .creation_flags(0x0800_0000)
                 .status()
                 .context("Failed to launch PowerShell download")?;
             if !status.success() || !tgz_path.is_file() {

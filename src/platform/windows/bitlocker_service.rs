@@ -239,9 +239,11 @@ impl BitLockerService {
     pub fn unlock_drive(drive_letter: char, password: &str) -> Result<()> {
         let drive_str = format!("{}:", drive_letter);
 
+        use std::os::windows::process::CommandExt;
         // BitLocker unlock via manage-bde with password from stdin
         let mut child = std::process::Command::new("manage-bde")
             .args(["-unlock", &drive_str, "-password"])
+            .creation_flags(0x0800_0000)
             .stdin(std::process::Stdio::piped())
             .spawn()?;
 
@@ -272,12 +274,14 @@ impl BitLockerService {
     /// Lock a BitLocker-protected drive
     #[cfg(windows)]
     pub fn lock_drive(drive_letter: char) -> Result<()> {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         let drive_str = format!("{}:", drive_letter);
 
         let output = Command::new("manage-bde")
             .args(["-lock", &drive_str])
+            .creation_flags(0x0800_0000)
             .output()
             .map_err(|e| anyhow!("Failed to execute manage-bde: {}", e))?;
 
@@ -323,11 +327,13 @@ impl BitLockerService {
     /// Enable BitLocker on a drive (requires admin privileges)
     #[cfg(windows)]
     pub fn enable_bitlocker(drive_letter: char, password: Option<&str>) -> Result<()> {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         let drive_str = format!("{}:", drive_letter);
 
         let mut cmd = Command::new("manage-bde");
+        cmd.creation_flags(0x0800_0000);
         cmd.args(["-on", &drive_str]);
 
         if let Some(_pwd) = password {

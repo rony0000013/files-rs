@@ -98,8 +98,10 @@ $path = '{}'
                 drive_path.replace("'", "''")
             );
 
+            use std::os::windows::process::CommandExt;
             let output = Command::new("powershell")
                 .args(["-NoProfile", "-Command", &ps_script])
+                .creation_flags(0x0800_0000)
                 .output()
                 .context("Failed to execute PowerShell for format dialog")?;
 
@@ -232,11 +234,13 @@ $path = '{}'
     /// Checks if a drive letter is valid and accessible
     #[cfg(windows)]
     pub async fn is_drive_accessible(&self, drive_letter: char) -> bool {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         let drive_path = format!("{}:\\", drive_letter.to_ascii_uppercase());
         let output = Command::new("cmd")
             .args(["/c", "dir", &drive_path])
+            .creation_flags(0x0800_0000)
             .output();
 
         match output {
@@ -255,10 +259,12 @@ $path = '{}'
     /// Gets a list of available drive letters
     #[cfg(windows)]
     pub fn get_available_drives() -> Vec<char> {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         let output = Command::new("wmic")
             .args(["logicaldisk", "get", "name"])
+            .creation_flags(0x0800_0000)
             .output();
 
         match output {

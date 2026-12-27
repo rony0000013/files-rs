@@ -1188,10 +1188,17 @@ impl AppWindow {
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();
         let bg = cx.background_executor().spawn(async move {
-            let has_ffmpeg = std::process::Command::new("ffmpeg")
+            let mut ffmpeg_probe = std::process::Command::new("ffmpeg");
+            ffmpeg_probe
                 .arg("-version")
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                ffmpeg_probe.creation_flags(0x0800_0000);
+            }
+            let has_ffmpeg = ffmpeg_probe
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);

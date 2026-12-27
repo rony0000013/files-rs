@@ -155,11 +155,14 @@ impl NetworkLocationsService {
     /// Enumerate SMB shares using Windows APIs
     #[cfg(all(windows, not(test)))]
     fn enumerate_smb_shares(&mut self) {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        // Use net view to enumerate shares on the local network
-        // This is a basic implementation - a full implementation would use SMB APIs
-        let output = Command::new("net").args(["view", "/domain"]).output();
+        // Use net view to enumerate shares on the local network without flashing a console
+        let output = Command::new("net")
+            .args(["view", "/domain"])
+            .creation_flags(0x0800_0000)
+            .output();
 
         if let Ok(out) = output {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -181,10 +184,12 @@ impl NetworkLocationsService {
     /// Enumerate shares for a specific SMB server
     #[cfg(all(windows, not(test)))]
     fn enumerate_shares_for_server(&mut self, server: &str) {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         let output = Command::new("net")
             .args(["view", &format!("\\\\{}", server)])
+            .creation_flags(0x0800_0000)
             .output();
 
         if let Ok(out) = output {
@@ -253,6 +258,7 @@ impl NetworkLocationsService {
     ) -> Result<FilesPath, String> {
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
             use std::process::Command;
 
             let path = &location.path;
@@ -267,7 +273,10 @@ impl NetworkLocationsService {
                 args.push(format!("/user:{}", user));
             }
 
-            let output = Command::new("net").args(&args).output();
+            let output = Command::new("net")
+                .args(&args)
+                .creation_flags(0x0800_0000)
+                .output();
 
             match output {
                 Ok(out) if out.status.success() => {
@@ -292,9 +301,13 @@ impl NetworkLocationsService {
     pub fn disconnect(&self, path: &str) -> Result<(), String> {
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
             use std::process::Command;
 
-            let output = Command::new("net").args(["use", path, "/delete"]).output();
+            let output = Command::new("net")
+                .args(["use", path, "/delete"])
+                .creation_flags(0x0800_0000)
+                .output();
 
             match output {
                 Ok(out) if out.status.success() => {

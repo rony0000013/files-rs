@@ -88,8 +88,10 @@ impl InstallService {
             path_str
         );
 
+        use std::os::windows::process::CommandExt;
         let output = Command::new("powershell")
             .args(["-NoProfile", "-Command", &ps_script])
+            .creation_flags(0x0800_0000)
             .output()
             .context("Failed to execute PowerShell for Appx installation")?;
 
