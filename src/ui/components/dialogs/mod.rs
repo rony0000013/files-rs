@@ -781,10 +781,19 @@ impl DialogsView {
             )
             .into_any_element(),
             DialogType::ColumnVisibilityMenu { position } => {
-                Self::build_column_visibility_menu(*position, view.clone()).into_any_element()
+                Self::build_column_visibility_menu(
+                    *position,
+                    app_state.active_view().column_visibility,
+                    view.clone(),
+                )
+                .into_any_element()
             }
             DialogType::ToolbarCustomization => {
-                Self::build_toolbar_customization_dialog(view.clone()).into_any_element()
+                Self::build_toolbar_customization_dialog(
+                    &app_state.main_view.toolbar_customization,
+                    view.clone(),
+                )
+                .into_any_element()
             }
             DialogType::CreateShortcut { state } => {
                 Self::build_create_shortcut_dialog(state, view.clone()).into_any_element()

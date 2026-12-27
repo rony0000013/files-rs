@@ -654,40 +654,133 @@ impl DialogsView {
             )
     }
 
-    /// Build toolbar customization dialog for managing toolbar buttons
-    pub(super) fn build_toolbar_customization_dialog(view: Entity<crate::app::AppWindow>) -> impl IntoElement {
-        // Use separate clones for each closure to avoid move errors
+    /// Build toolbar customization dialog for managing toolbar buttons (persisted order & visibility).
+    pub(super) fn build_toolbar_customization_dialog(
+        toolbar: &crate::ui::views::types::ToolbarCustomizationState,
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
         let v_close1 = view.clone();
         let v_close2 = view.clone();
-        let v_close3 = view.clone();
         let v_reset = view.clone();
 
-        // Define available toolbar buttons
-        let available_buttons = vec![
-            ("New", "\u{E710}", true),
-            ("Cut", "\u{E8C6}", true),
-            ("Copy", "\u{E8C8}", true),
-            ("Paste", "\u{E77F}", true),
-            ("Delete", "\u{E74D}", true),
-            ("Rename", "\u{E8AC}", true),
-            ("Search", "\u{E721}", true),
-            ("View Toggle", "\u{E8A9}", true),
-            ("Sort", "\u{E8DE}", true),
-            ("Select All", "\u{E8B3}", true),
-        ];
+        let label_for = |id: &str| -> String {
+            match id {
+                "new_folder" => "New Folder",
+                "new_file" => "New File",
+                "cut" => "Cut",
+                "copy" => "Copy",
+                "paste" => "Paste",
+                "delete" => "Delete",
+                "rename" => "Rename",
+                "details_view" => "Details View",
+                "grid_view" => "Grid View",
+                "columns_view" => "Columns View",
+                "preview_pane" => "Preview Pane",
+                "info_pane" => "Info Pane",
+                "compact_mode" => "Compact Mode",
+                "search" => "Search",
+                other => other,
+            }
+            .to_string()
+        };
 
-        // Define shown buttons (current toolbar state)
-        let shown_buttons = [("New", "\u{E710}"),
-            ("Cut", "\u{E8C6}"),
-            ("Copy", "\u{E8C8}"),
-            ("Paste", "\u{E77F}"),
-            ("View Toggle", "\u{E8A9}")];
+        let mut rows = div().flex().flex_col().gap(px(4.0)).w_full().max_h(px(340.0));
+        for id in &toolbar.button_order {
+            let visible = toolbar.is_visible(id);
+            let id_toggle = id.clone();
+            let id_up = id.clone();
+            let id_down = id.clone();
+            let v_t = view.clone();
+            let v_u = view.clone();
+            let v_d = view.clone();
+            let lbl = label_for(id).to_string();
+
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(rgba(0xFFFFFF0Cu32))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let k = id_toggle.clone();
+                                v_t.update(cx, |this, cx| this.toggle_toolbar_button(&k, cx));
+                            })
+                            .child(
+                                div()
+                                    .w(px(16.0))
+                                    .text_size(px(12.0))
+                                    .font_family(UiConstants::FONT_ICONS)
+                                    .text_color(rgb(if visible {
+                                        crate::ui::constants::ThemePalette::current().accent_rgb
+                                    } else {
+                                        UiConstants::TEXT_MUTED_RGB
+                                    }))
+                                    .child(if visible { "\u{E73E}" } else { "\u{E739}" }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(if visible {
+                                        UiConstants::TEXT_PRIMARY_RGB
+                                    } else {
+                                        UiConstants::TEXT_MUTED_RGB
+                                    }))
+                                    .child(lbl),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(3.0))
+                                    .bg(rgba(0xFFFFFF12u32))
+                                    .text_size(px(11.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let k = id_up.clone();
+                                        v_u.update(cx, |this, cx| this.move_toolbar_button(&k, -1, cx));
+                                    })
+                                    .child("\u{2191}"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(3.0))
+                                    .bg(rgba(0xFFFFFF12u32))
+                                    .text_size(px(11.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        let k = id_down.clone();
+                                        v_d.update(cx, |this, cx| this.move_toolbar_button(&k, 1, cx));
+                                    })
+                                    .child("\u{2193}"),
+                            ),
+                    ),
+            );
+        }
 
         div()
+            .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(14.0))
             .w(px(450.0))
-            // Header
             .child(
                 div()
                     .flex()
@@ -704,140 +797,39 @@ impl DialogsView {
                         div()
                             .cursor_pointer()
                             .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
-                            .hover(|s| s.text_color(rgb(UiConstants::TEXT_PRIMARY_RGB)))
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 v_close1.update(cx, |this, cx| this.close_dialog(cx));
                             })
                             .child("\u{E8BB}"),
                     ),
             )
-            // Description
             .child(
                 div()
-                    .text_size(AbsoluteLength::Pixels(px(13.0)))
+                    .text_size(AbsoluteLength::Pixels(px(12.5)))
                     .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                    .child("Drag items to reorder. Click to show or hide."),
+                    .child("Click a button to show/hide it. Use arrows to reorder."),
             )
-            // Current toolbar preview
-            .child(
-                div()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(AbsoluteLength::Pixels(px(12.0)))
-                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
-                            .mb(px(4.0))
-                            .child("CURRENT TOOLBAR"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.0))
-                            .p(px(8.0))
-                            .bg(rgba(0xFFFFFF10u32))
-                            .rounded(px(6.0))
-                            .border(px(1.0))
-                            .border_color(rgba(UiConstants::DIVIDER_RGBA))
-                            .children(shown_buttons.iter().map(|(name, icon)| {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .bg(rgba(0xFFFFFF15u32))
-                                    .rounded(px(4.0))
-                                    .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
-                                    .child(*icon)
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                                            .child(*name),
-                                    )
-                            })),
-                    ),
-            )
-            // Available buttons
-            .child(
-                div()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(AbsoluteLength::Pixels(px(12.0)))
-                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
-                            .mb(px(4.0))
-                            .child("AVAILABLE BUTTONS"),
-                    )
-                    .child(
-                        div()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .p(px(4.0))
-                            .bg(rgba(0xFFFFFF08u32))
-                            .rounded(px(6.0))
-                            .border(px(1.0))
-                            .border_color(rgba(UiConstants::DIVIDER_RGBA))
-                            .children(
-                                available_buttons
-                                    .iter()
-                                    .filter(|(_, _, available)| *available)
-                                    .map(|(name, icon, _)| {
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .px(px(8.0))
-                                            .py(px(6.0))
-                                            .rounded(px(4.0))
-                                            .hover(|s| s.bg(rgba(0xFFFFFF10u32)))
-                                            .cursor_pointer()
-                                            .text_size(px(14.0))
-                                            .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
-                                            .child(*icon)
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.0))
-                                                    .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
-                                                    .child(*name),
-                                            )
-                                    }),
-                            ),
-                    ),
-            )
-            // Buttons
+            .child(rows)
             .child(
                 div()
                     .flex()
                     .justify_between()
-                    .mt(px(8.0))
+                    .mt(px(4.0))
                     .child(
                         div()
                             .text_size(px(13.0))
-                            .text_color(rgb(UiConstants::ACCENT_COLOR_RGB))
+                            .text_color(rgb(crate::ui::constants::ThemePalette::current().accent_rgb))
                             .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(UiConstants::TEXT_PRIMARY_RGB)))
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 v_reset.update(cx, |this, cx| {
-                                    // Reset toolbar to default
-                                    this.close_dialog(cx);
+                                    this.reset_toolbar_customization(cx);
                                 });
                             })
                             .child("Reset to Defaults"),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.0))
-                            .child(Self::build_button("Cancel", false, move |_, _, cx| {
-                                v_close2.update(cx, |this, cx| this.close_dialog(cx));
-                            }))
-                            .child(Self::build_button("Done", true, move |_, _, cx| {
-                                v_close3.update(cx, |this, cx| this.close_dialog(cx));
-                            })),
-                    ),
+                    .child(Self::build_button("Done", true, move |_, _, cx| {
+                        v_close2.update(cx, |this, cx| this.close_dialog(cx));
+                    })),
             )
     }
 

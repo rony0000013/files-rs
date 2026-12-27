@@ -62,7 +62,7 @@ impl MainViewState {
             folder_usage_top: Vec::new(),
             column_widths: ColumnWidths::default(),
             column_visibility: ColumnVisibility::default(),
-            column_order: DetailsColumn::DEFAULT_ORDER,
+            column_order: default_column_order(),
             dragging_column: None,
             list_h_scroll: 0.0,
             group_by: GroupColumn::None,

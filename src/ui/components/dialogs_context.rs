@@ -3366,9 +3366,19 @@ impl crate::ui::components::dialogs::DialogsView {
     /// Build column visibility toggle menu (shown on right-click of column header)
     pub(crate) fn build_column_visibility_menu(
         _position: Point<Pixels>,
+        col_vis: crate::ui::views::types::ColumnVisibility,
         view: Entity<crate::app::AppWindow>,
     ) -> impl IntoElement {
         let v_close = view.clone();
+        let col_item = |checked: bool, label: &'static str, key: &'static str, v: Entity<crate::app::AppWindow>| {
+            let glyph = if checked { "\u{E73E}" } else { " " };
+            Self::context_menu_item(glyph, label, move |_, _, cx| {
+                v.update(cx, |this, cx| {
+                    this.toggle_column_visibility(key.to_string(), cx);
+                    this.close_dialog(cx);
+                });
+            })
+        };
 
         div()
             .flex_col()
@@ -3379,7 +3389,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     .py(px(6.0))
                     .text_size(AbsoluteLength::Pixels(px(12.0)))
                     .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
-                    .child("Click column header to sort"),
+                    .child("Columns & Property Picker"),
             )
             .child(
                 div()
@@ -3388,37 +3398,33 @@ impl crate::ui::components::dialogs::DialogsView {
                     .mx(px(8.0))
                     .my(px(4.0)),
             )
-            .child(Self::context_menu_item("\u{E8FB}", "Name", {
+            .child(col_item(col_vis.date, "Date Modified", "Date Modified", v_close.clone()))
+            .child(col_item(col_vis.type_col, "Type", "Type", v_close.clone()))
+            .child(col_item(col_vis.size, "Size", "Size", v_close.clone()))
+            .child(col_item(col_vis.tags, "Tags", "Tags", v_close.clone()))
+            .child(col_item(col_vis.extension, "Extension", "Extension", v_close.clone()))
+            .child(col_item(col_vis.git_status, "Git Status", "Git Status", v_close.clone()))
+            .child(
+                div()
+                    .h(px(1.0))
+                    .bg(rgba(UiConstants::DIVIDER_RGBA))
+                    .mx(px(8.0))
+                    .my(px(4.0)),
+            )
+            .child(Self::context_menu_item("\u{E740}", "Auto-fit columns", {
                 let v = v_close.clone();
                 move |_, _, cx| {
                     v.update(cx, |this, cx| {
+                        this.auto_fit_columns(cx);
                         this.close_dialog(cx);
                     });
                 }
             }))
-            .child(Self::context_menu_item("\u{E787}", "Date Modified", {
+            .child(Self::context_menu_item("\u{E72C}", "Reset columns", {
                 let v = v_close.clone();
                 move |_, _, cx| {
                     v.update(cx, |this, cx| {
-                        this.toggle_column_visibility("Date Modified".to_string(), cx);
-                        this.close_dialog(cx);
-                    });
-                }
-            }))
-            .child(Self::context_menu_item("\u{E8A5}", "Type", {
-                let v = v_close.clone();
-                move |_, _, cx| {
-                    v.update(cx, |this, cx| {
-                        this.toggle_column_visibility("Type".to_string(), cx);
-                        this.close_dialog(cx);
-                    });
-                }
-            }))
-            .child(Self::context_menu_item("\u{E8FD}", "Size", {
-                let v = v_close.clone();
-                move |_, _, cx| {
-                    v.update(cx, |this, cx| {
-                        this.toggle_column_visibility("Size".to_string(), cx);
+                        this.reset_details_column_order(cx);
                         this.close_dialog(cx);
                     });
                 }

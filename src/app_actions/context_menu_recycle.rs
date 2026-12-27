@@ -763,6 +763,18 @@ impl AppWindow {
                 self.state.main_view.column_visibility.size =
                     !self.state.main_view.column_visibility.size;
             }
+            "Tags" => {
+                self.state.main_view.column_visibility.tags =
+                    !self.state.main_view.column_visibility.tags;
+            }
+            "Extension" => {
+                self.state.main_view.column_visibility.extension =
+                    !self.state.main_view.column_visibility.extension;
+            }
+            "Git Status" => {
+                self.state.main_view.column_visibility.git_status =
+                    !self.state.main_view.column_visibility.git_status;
+            }
             _ => {}
         }
         cx.notify();

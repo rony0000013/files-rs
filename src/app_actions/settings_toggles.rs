@@ -203,6 +203,125 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Auto-fit Details view columns to the longest visible item name.
+    pub fn auto_fit_columns(&mut self, cx: &mut Context<Self>) {
+        let pane_focus = self.state.active_pane_focus();
+        let view = self.state.pane_view_mut(pane_focus);
+        let max_chars = view
+            .items
+            .iter()
+            .take(500)
+            .map(|it| it.name.chars().count())
+            .max()
+            .unwrap_or(24);
+        let fitted = ((max_chars as f32) * 7.5 + 56.0).clamp(180.0, 520.0);
+        view.column_widths.name = fitted;
+        view.column_widths.date = 148.0;
+        view.column_widths.type_col = 112.0;
+        view.column_widths.size = 86.0;
+        cx.notify();
+    }
+
+    /// Reset Details view column order back to default.
+    pub fn reset_details_column_order(&mut self, cx: &mut Context<Self>) {
+        let pane_focus = self.state.active_pane_focus();
+        let view = self.state.pane_view_mut(pane_focus);
+        view.column_order = crate::ui::views::types::default_column_order();
+        view.column_visibility = crate::ui::views::types::ColumnVisibility::default();
+        cx.notify();
+    }
+
+    /// Toggle visibility of a toolbar button by ID.
+    pub fn toggle_toolbar_button(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.state.main_view.toolbar_customization.toggle(id);
+        cx.notify();
+    }
+
+    /// Reorder a toolbar button up (`delta = -1`) or down (`delta = 1`).
+    pub fn move_toolbar_button(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
+        self.state
+            .main_view
+            .toolbar_customization
+            .move_button(id, delta);
+        cx.notify();
+    }
+
+    /// Reset toolbar button order and visibility to defaults.
+    pub fn reset_toolbar_customization(&mut self, cx: &mut Context<Self>) {
+        self.state.main_view.toolbar_customization.reset();
+        cx.notify();
+    }
+
+    /// Export the active appearance palette as a declarative `theme.toml` file.
+    pub fn export_current_theme_toml(&mut self, cx: &mut Context<Self>) {
+        let palette = crate::ui::constants::ThemePalette::current();
+        let preset_name = self.state.settings.read(cx).config().appearance.theme_preset.clone();
+        let pack = files_core::theme_pack::ThemePack {
+            name: if preset_name == "Default" || preset_name.is_empty() {
+                "Custom Export".to_string()
+            } else {
+                preset_name.clone()
+            },
+            is_dark: palette.is_dark,
+            accent_hex: format!("#{:06X}", palette.accent_rgb),
+            bg_main_hex: format!("#{:06X}", palette.bg_main_rgb),
+            bg_sidebar_hex: format!("#{:06X}", (palette.bg_sidebar_rgba >> 8) & 0xFFFFFF),
+            bg_card_hex: format!("#{:06X}", (palette.bg_card_rgba >> 8) & 0xFFFFFF),
+            text_primary_hex: format!("#{:06X}", palette.text_primary_rgb),
+            text_secondary_hex: format!("#{:06X}", (palette.text_secondary_rgba >> 8) & 0xFFFFFF),
+            border_hex: format!("#{:06X}", (palette.card_stroke_rgba >> 8) & 0xFFFFFF),
+            corner_radius: 8.0,
+            row_density: files_core::theme_pack::RowDensity::Standard,
+        };
+        let toml = files_core::theme_pack::export_theme_pack_toml(&pack);
+        let slug: String = pack
+            .name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let themes_dir = crate::config::config::AppConfig::config_path()
+            .parent()
+            .map(|p| p.join("themes"))
+            .unwrap_or_else(|| std::path::PathBuf::from("themes"));
+        if let Err(e) = std::fs::create_dir_all(&themes_dir) {
+            self.push_toast(
+                format!("Failed to create themes folder: {e}"),
+                crate::ui::components::status_center::ToastSeverity::Error,
+                cx,
+            );
+            return;
+        }
+        let target = themes_dir.join(format!("{slug}.toml"));
+        match std::fs::write(&target, toml) {
+            Ok(()) => self.push_toast(
+                format!("Exported theme to {}", target.display()),
+                crate::ui::components::status_center::ToastSeverity::Success,
+                cx,
+            ),
+            Err(e) => self.push_toast(
+                format!("Failed to export theme: {e}"),
+                crate::ui::components::status_center::ToastSeverity::Error,
+                cx,
+            ),
+        }
+    }
+
+    /// Reset theme & preset overrides back to the OS default (`SetDefaultTheme`).
+    pub fn reset_theme_to_default(&mut self, cx: &mut Context<Self>) {
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _| {
+            s.config.appearance.theme = "system".to_string();
+            s.config.appearance.theme_preset = "Default".to_string();
+            s.config.appearance.custom_accent_hex = None;
+            s.config.appearance.custom_surface_hex = None;
+            s.config.appearance.custom_sidebar_hex = None;
+            let _ = s.config.save();
+            crate::ui::constants::ThemePalette::apply_from_appearance(&s.config.appearance);
+        });
+        cx.notify();
+    }
+
     /// Switch between the modern redesigned Files Properties panel and the original Windows classic Properties dialog.
     pub fn set_use_classic_properties_dialog(
         &mut self,

@@ -253,9 +253,17 @@ impl ThemePalette {
         };
 
         let (mut preset_dark_bg, mut preset_accent, mut preset_accent_light) =
-            if let Some(pack) =
-                files_core::theme_pack::find_builtin_theme_pack(&appearance.theme_preset)
-            {
+            if let Some(pack) = files_core::theme_pack::find_builtin_theme_pack(
+                &appearance.theme_preset,
+            )
+            .or_else(|| {
+                let themes_dir = crate::config::config::AppConfig::config_path()
+                    .parent()
+                    .map(|p| p.join("themes"))?;
+                files_core::theme_pack::load_user_theme_packs(&themes_dir)
+                    .into_iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(&appearance.theme_preset))
+            }) {
                 let bg = Self::parse_hex_rgb(&pack.bg_main_hex).unwrap_or(0x191919);
                 let accent = Self::parse_hex_rgb(&pack.accent_hex).unwrap_or(0x0078D4);
                 (bg, accent, accent)

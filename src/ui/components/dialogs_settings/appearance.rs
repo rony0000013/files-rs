@@ -309,6 +309,31 @@ impl crate::ui::components::dialogs::DialogsView {
         }
 
         let mut theme_color_items: Vec<AnyElement> = vec![preset_grid.into_any_element()];
+        {
+            let v_exp = view.clone();
+            let v_rst = view.clone();
+            theme_color_items.push(
+                Self::settings_expander_row(
+                    "Theme Packs (theme.toml)",
+                    Some("Export your active palette to themes/*.toml or reset to the OS system theme"),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(Self::build_compact_btn("Export theme.toml", false, move |_, _, cx| {
+                            v_exp.update(cx, |this, cx| {
+                                this.export_current_theme_toml(cx);
+                            });
+                        }))
+                        .child(Self::build_compact_btn("Reset to System", false, move |_, _, cx| {
+                            v_rst.update(cx, |this, cx| {
+                                this.reset_theme_to_default(cx);
+                            });
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
         if config.appearance.backdrop_material != "solid" {
             theme_color_items.push(
                 Self::settings_expander_row(

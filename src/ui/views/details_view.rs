@@ -483,10 +483,16 @@ impl MainView {
                     }),
             );
 
-        let mut row_children: Vec<AnyElement> = vec![name_row.into_any_element()];
+        let mut row_children: Vec<AnyElement> = Vec::with_capacity(main_state.column_order.len() * 2 + 1);
+        let mut name_opt = Some(name_row.into_any_element());
 
-        for col in main_state.column_order {
+        for &col in &main_state.column_order {
             match col {
+                crate::ui::views::types::DetailsColumn::Name => {
+                    if let Some(nr) = name_opt.take() {
+                        row_children.push(nr);
+                    }
+                }
                 crate::ui::views::types::DetailsColumn::DateModified if col_vis.date => {
                     let date_str = format_system_time(item.modified);
                     let age_dot = if main_state.show_age_indicators {
@@ -561,8 +567,69 @@ impl MainView {
                             .into_any_element(),
                     );
                 }
+                crate::ui::views::types::DetailsColumn::Tags if col_vis.tags => {
+                    let tags_text = main_state
+                        .item_tags(item)
+                        .map(|t| t.join(", "))
+                        .unwrap_or_default();
+                    row_children.push(div().w(px(6.0)).into_any_element());
+                    row_children.push(
+                        div()
+                            .w(px(120.0))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(text_size_sm))
+                            .line_height(px(sm_line_h))
+                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                            .child(tags_text)
+                            .into_any_element(),
+                    );
+                }
+                crate::ui::views::types::DetailsColumn::Extension if col_vis.extension => {
+                    let ext_text = if is_dir {
+                        "Folder".to_string()
+                    } else if ext.is_empty() {
+                        String::new()
+                    } else {
+                        ext.to_uppercase()
+                    };
+                    row_children.push(div().w(px(6.0)).into_any_element());
+                    row_children.push(
+                        div()
+                            .w(px(72.0))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(text_size_sm))
+                            .line_height(px(sm_line_h))
+                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                            .child(ext_text)
+                            .into_any_element(),
+                    );
+                }
+                crate::ui::views::types::DetailsColumn::GitStatus if col_vis.git_status => {
+                    let git_label = main_state
+                        .git_status_cache
+                        .get(&item.path)
+                        .map(|s| format!("{s:?}"))
+                        .unwrap_or_default();
+                    row_children.push(div().w(px(6.0)).into_any_element());
+                    row_children.push(
+                        div()
+                            .w(px(72.0))
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(px(text_size_sm))
+                            .line_height(px(sm_line_h))
+                            .text_color(rgb(0x60CDFF))
+                            .child(git_label)
+                            .into_any_element(),
+                    );
+                }
                 _ => {}
             }
+        }
+        if let Some(nr) = name_opt.take() {
+            row_children.insert(0, nr);
         }
 
         // Trailing empty meta-column (File Pilot v0.8 parity): gives effortless
@@ -1162,7 +1229,7 @@ impl MainView {
                 SortBy::Name,
                 is_col_active(&SortBy::Name),
                 None,
-                vn,
+                vn.clone(),
             ))
             .child(resize_handle("Name", "name"));
 
@@ -1242,7 +1309,7 @@ impl MainView {
                 })
         };
 
-        for col in state.column_order {
+        for &col in &state.column_order {
             match col {
                 crate::ui::views::types::DetailsColumn::DateModified if col_vis.date => {
                     header = header
@@ -1273,6 +1340,33 @@ impl MainView {
                         SortBy::Size,
                         widths.size,
                         vs.clone(),
+                    ));
+                }
+                crate::ui::views::types::DetailsColumn::Tags if col_vis.tags => {
+                    header = header.child(make_draggable_meta_header(
+                        col,
+                        "Tags",
+                        SortBy::Tag,
+                        120.0,
+                        vs.clone(),
+                    ));
+                }
+                crate::ui::views::types::DetailsColumn::Extension if col_vis.extension => {
+                    header = header.child(make_draggable_meta_header(
+                        col,
+                        "Ext",
+                        SortBy::Type,
+                        72.0,
+                        vt.clone(),
+                    ));
+                }
+                crate::ui::views::types::DetailsColumn::GitStatus if col_vis.git_status => {
+                    header = header.child(make_draggable_meta_header(
+                        col,
+                        "Git",
+                        SortBy::Name,
+                        72.0,
+                        vn.clone(),
                     ));
                 }
                 _ => {}

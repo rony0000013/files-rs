@@ -795,25 +795,33 @@ pub struct ColumnResizeState {
 /// Reorderable metadata columns in `Details` view (`Name` stays pinned as leading column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DetailsColumn {
+    Name,
     DateModified,
     FileType,
     Size,
+    Tags,
+    Extension,
+    GitStatus,
 }
 
 impl DetailsColumn {
-    pub const DEFAULT_ORDER: [DetailsColumn; 3] = [
+    pub const DEFAULT_ORDER: &'static [DetailsColumn] = &[
+        DetailsColumn::Name,
         DetailsColumn::DateModified,
         DetailsColumn::FileType,
         DetailsColumn::Size,
+        DetailsColumn::Tags,
+        DetailsColumn::Extension,
+        DetailsColumn::GitStatus,
     ];
 }
 
-pub fn default_column_order() -> [DetailsColumn; 3] {
-    DetailsColumn::DEFAULT_ORDER
+pub fn default_column_order() -> Vec<DetailsColumn> {
+    DetailsColumn::DEFAULT_ORDER.to_vec()
 }
 
 impl MainViewState {
-    /// Reorder a metadata column in `Details` view by moving `from` to the slot of `to`.
+    /// Reorder a column in `Details` view by moving `from` to the slot of `to`.
     pub fn reorder_details_column(&mut self, from: DetailsColumn, to: DetailsColumn) {
         if from == to {
             return;
@@ -833,6 +841,12 @@ pub struct ColumnVisibility {
     pub date: bool,
     pub type_col: bool,
     pub size: bool,
+    #[serde(default)]
+    pub tags: bool,
+    #[serde(default)]
+    pub extension: bool,
+    #[serde(default)]
+    pub git_status: bool,
 }
 
 impl Default for ColumnVisibility {
@@ -841,6 +855,9 @@ impl Default for ColumnVisibility {
             date: true,
             type_col: true,
             size: true,
+            tags: false,
+            extension: false,
+            git_status: false,
         }
     }
 }
@@ -887,37 +904,48 @@ pub struct DetailsPaneCache {
 }
 
 /// Toolbar customization: tracks which toolbar buttons are visible.
+pub fn default_toolbar_order() -> Vec<String> {
+    [
+        "new_folder",
+        "new_file",
+        "cut",
+        "copy",
+        "paste",
+        "delete",
+        "rename",
+        "details_view",
+        "grid_view",
+        "columns_view",
+        "preview_pane",
+        "info_pane",
+        "compact_mode",
+        "search",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
 /// Uses a HashMap of button ID -> visible state. Missing entries default to visible.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolbarCustomizationState {
     pub visible_buttons: std::collections::HashMap<String, bool>,
+    #[serde(default = "default_toolbar_order")]
+    pub button_order: Vec<String>,
     #[serde(skip)]
     pub active_flyout: Option<String>,
 }
 
 impl Default for ToolbarCustomizationState {
     fn default() -> Self {
+        let button_order = default_toolbar_order();
         let mut map = std::collections::HashMap::new();
-        for id in &[
-            "new_folder",
-            "new_file",
-            "cut",
-            "copy",
-            "paste",
-            "delete",
-            "rename",
-            "details_view",
-            "grid_view",
-            "columns_view",
-            "preview_pane",
-            "info_pane",
-            "compact_mode",
-            "search",
-        ] {
-            map.insert(id.to_string(), true);
+        for id in &button_order {
+            map.insert(id.clone(), true);
         }
         Self {
             visible_buttons: map,
+            button_order,
             active_flyout: None,
         }
     }
@@ -929,9 +957,20 @@ impl ToolbarCustomizationState {
     }
 
     pub fn toggle(&mut self, id: &str) {
-        if let Some(v) = self.visible_buttons.get_mut(id) {
-            *v = !*v;
-        }
+        let entry = self.visible_buttons.entry(id.to_string()).or_insert(true);
+        *entry = !*entry;
+    }
+
+    pub fn move_button(&mut self, id: &str, delta: isize) {
+        let Some(idx) = self.button_order.iter().position(|b| b == id) else {
+            return;
+        };
+        let target = (idx as isize + delta).clamp(0, self.button_order.len().saturating_sub(1) as isize) as usize;
+        self.button_order.swap(idx, target);
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -1101,9 +1140,9 @@ pub struct MainViewState {
     pub column_widths: ColumnWidths,
     /// Column visibility for Details view (Name is always visible)
     pub column_visibility: ColumnVisibility,
-    /// Order of reorderable metadata columns in Details view
+    /// Order of reorderable columns in Details view
     #[serde(default = "default_column_order")]
-    pub column_order: [DetailsColumn; 3],
+    pub column_order: Vec<DetailsColumn>,
     /// Metadata column currently being dragged to reorder in Details view header
     #[serde(skip)]
     pub dragging_column: Option<DetailsColumn>,
