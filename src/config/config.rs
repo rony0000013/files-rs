@@ -1115,8 +1115,12 @@ impl Default for AppConfig {
 
 #[allow(dead_code)]
 impl AppConfig {
-    /// Returns the path to the config file in the user's config directory.
+    /// Returns the path to the config file (`<exe_dir>/config/settings.json` in portable mode,
+    /// otherwise inside the user's OS config directory).
     pub fn config_path() -> PathBuf {
+        if let Some(root) = files_core::portable::portable_root() {
+            return root.join("config").join("settings.json");
+        }
         if let Some(cfg_dir) = dirs::config_dir() {
             cfg_dir.join("files-rs").join("Files-Rust").join("config").join("settings.json")
         } else {

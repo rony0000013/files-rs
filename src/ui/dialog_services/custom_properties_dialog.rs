@@ -14,12 +14,14 @@ pub enum PropertiesTab {
     #[default]
     General,
     Security,
+    SecurityAdvanced,
     Customization,
     Hashes,
     Compatibility,
     Signatures,
     Details,
     Shortcut,
+    Library,
 }
 
 
@@ -55,6 +57,7 @@ impl PropertiesTab {
             tabs.push(PropertiesTab::Signatures);
         }
         tabs.push(PropertiesTab::Security);
+        tabs.push(PropertiesTab::SecurityAdvanced);
         if !state.is_dir {
             tabs.push(PropertiesTab::Hashes);
         }
@@ -62,6 +65,9 @@ impl PropertiesTab {
             tabs.push(PropertiesTab::Shortcut);
         }
         tabs.push(PropertiesTab::Details);
+        if state.is_dir {
+            tabs.push(PropertiesTab::Library);
+        }
         if state.is_dir || state.is_shortcut {
             tabs.push(PropertiesTab::Customization);
         }
@@ -76,26 +82,30 @@ impl PropertiesTab {
         match self {
             PropertiesTab::General => "General",
             PropertiesTab::Security => "Security",
+            PropertiesTab::SecurityAdvanced => "Advanced Security",
             PropertiesTab::Customization => "Customization",
             PropertiesTab::Hashes => "Hashes",
             PropertiesTab::Compatibility => "Compatibility",
             PropertiesTab::Signatures => "Signatures",
             PropertiesTab::Details => "Details",
             PropertiesTab::Shortcut => "Shortcut",
+            PropertiesTab::Library => "Library",
         }
     }
 
     /// Get the Fluent icon glyph for the sidebar navigation item
     pub fn icon_glyph(&self) -> &'static str {
         match self {
-            PropertiesTab::General => "\u{E7C3}",       // Page / General
-            PropertiesTab::Security => "\u{EA18}",      // Shield
-            PropertiesTab::Hashes => "\u{E943}",        // Hash / Code
-            PropertiesTab::Details => "\u{E946}",       // Info / Details
-            PropertiesTab::Shortcut => "\u{E71B}",      // Link / Shortcut
-            PropertiesTab::Customization => "\u{E790}", // Color / Customize
-            PropertiesTab::Compatibility => "\u{E770}", // System / Compatibility
-            PropertiesTab::Signatures => "\u{EB95}",    // Certificate / Signature
+            PropertiesTab::General => "\u{E7C3}",          // Page / General
+            PropertiesTab::Security => "\u{EA18}",         // Shield
+            PropertiesTab::SecurityAdvanced => "\u{E72E}", // Lock / Advanced ACL
+            PropertiesTab::Hashes => "\u{E943}",           // Hash / Code
+            PropertiesTab::Details => "\u{E946}",          // Info / Details
+            PropertiesTab::Shortcut => "\u{E71B}",         // Link / Shortcut
+            PropertiesTab::Customization => "\u{E790}",    // Color / Customize
+            PropertiesTab::Compatibility => "\u{E770}",    // System / Compatibility
+            PropertiesTab::Signatures => "\u{EB95}",       // Certificate / Signature
+            PropertiesTab::Library => "\u{E8F1}",          // Library
         }
     }
 }
@@ -2799,7 +2809,7 @@ mod tests {
 
     #[test]
     fn test_contextual_tabs_for_single_and_multi() {
-        // Single PDF file -> General, Security, Hashes, Details
+        // Single PDF file -> General, Security, SecurityAdvanced, Hashes, Details
         let pdf_state = CustomPropertiesState::from_paths(vec![PathBuf::from("D:\\IITJ\\LOR.pdf")]);
         let pdf_tabs = PropertiesTab::contextual_tabs(&pdf_state);
         assert_eq!(
@@ -2807,6 +2817,7 @@ mod tests {
             vec![
                 PropertiesTab::General,
                 PropertiesTab::Security,
+                PropertiesTab::SecurityAdvanced,
                 PropertiesTab::Hashes,
                 PropertiesTab::Details
             ]

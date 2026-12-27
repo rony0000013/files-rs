@@ -821,6 +821,86 @@ impl crate::ui::components::dialogs::DialogsView {
             PropertiesTab::Security => {
                 Self::build_properties_security_tab(state, view).into_any_element()
             }
+            PropertiesTab::SecurityAdvanced => {
+                let path_str = state.path.display().to_string();
+                let v_classic = view.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .child("Advanced Security (ACL Summary)"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                            .child(format!("Object: {path_str}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                            .child(format!(
+                                "Owner: {} • Permissions: {} • Inheritance editing delegates safely to the native OS ACL dialog.",
+                                state.security.owner.as_deref().unwrap_or("Unknown"),
+                                state.security.permissions_summary
+                            )),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0xFFFFFF18u32))
+                            .text_size(px(12.5))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                v_classic.update(cx, |this, cx| {
+                                    this.open_classic_properties_from_dialog(cx);
+                                });
+                            })
+                            .child("Open Classic Security Sheet"),
+                    )
+                    .into_any_element()
+            }
+            PropertiesTab::Library => {
+                let path_str = state.path.display().to_string();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .child("Library Locations"),
+                    )
+                    .child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(6.0))
+                            .bg(rgba(0xFFFFFF0Cu32))
+                            .text_size(px(12.5))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .child(format!("Included location: {path_str}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                            .child(format!("Default save location: {path_str}")),
+                    )
+                    .into_any_element()
+            }
             PropertiesTab::Hashes => {
                 Self::build_properties_hashes_tab(state, view).into_any_element()
             }

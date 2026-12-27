@@ -367,12 +367,15 @@ impl AppWindow {
         self.state.main_view.search_state.recursive = opts.recursive;
 
         // 1. Immediate sub-millisecond evaluation of current directory items
+        // (with offline natural-language -> AQS translation, Files v4.4 parity)
+        let effective_query = files_core::nl_search::translate_natural_language_query(&query)
+            .unwrap_or_else(|| query.clone());
         let tags_cache = &self.state.main_view.tags_cache;
         let mut matching_indices = std::collections::HashSet::new();
         for (idx, item) in self.state.main_view.items.iter().enumerate() {
             if crate::domain::search::SearchService::evaluate_file_item(
                 item,
-                &query,
+                &effective_query,
                 &opts,
                 tags_cache,
             )
@@ -811,10 +814,12 @@ impl AppWindow {
                     }
                     let parsed = crate::core::semantic_db::parse_semantic_query(&raw);
                     let raw_query = raw.clone();
-                    let db_path = dirs::data_dir()
-                        .unwrap_or_else(|| std::path::PathBuf::from("."))
-                        .join("files-rs")
-                        .join("semantic.db");
+                    let db_path = files_core::portable::resolve_data_dir(
+                        dirs::data_dir()
+                            .unwrap_or_else(|| std::path::PathBuf::from("."))
+                            .join("files-rs"),
+                    )
+                    .join("semantic.db");
                     let this_weak = cx.entity().downgrade();
                     let mut async_cx = cx.to_async();
                     let bg = cx.background_executor().spawn(async move {

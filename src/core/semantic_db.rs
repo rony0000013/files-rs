@@ -1258,6 +1258,23 @@ pub fn format_timestamp_ms(ms: i64) -> String {
     }
 }
 
+/// Fuse FTS5 lexical hits and vector similarity hits using Reciprocal Rank Fusion (RRF).
+///
+/// `score(id) = sum(1.0 / (k + rank))` (1-indexed ranks), sorted descending by score.
+pub fn fuse_rrf_scores(fts_ids: &[i64], vec_ids: &[(i64, f32)], k: f32) -> Vec<(i64, f32)> {
+    let k = k.max(1.0);
+    let mut scores: std::collections::HashMap<i64, f32> = std::collections::HashMap::new();
+    for (rank, &id) in fts_ids.iter().enumerate() {
+        *scores.entry(id).or_insert(0.0) += 1.0 / (k + (rank as f32) + 1.0);
+    }
+    for (rank, &(id, _sim)) in vec_ids.iter().enumerate() {
+        *scores.entry(id).or_insert(0.0) += 1.0 / (k + (rank as f32) + 1.0);
+    }
+    let mut out: Vec<(i64, f32)> = scores.into_iter().collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1372,5 +1389,17 @@ mod tests {
             shard.release();
             assert!(!shard.is_mapped());
         }
+    }
+
+    #[test]
+    fn test_fuse_rrf_scores_rewards_dual_modality_hits() {
+        let fts = [10i64, 20, 30];
+        let vec_hits = [(30i64, 0.95), (40, 0.80), (10, 0.70)];
+        let fused = fuse_rrf_scores(&fts, &vec_hits, 60.0);
+        // Item 10 (#1 FTS, #3 vec) and 30 (#3 FTS, #1 vec) tie at the top ahead of single-modality hits 20 & 40.
+        assert!(fused[0].0 == 10 || fused[0].0 == 30);
+        assert!(fused[1].0 == 10 || fused[1].0 == 30);
+        assert!(fused[0].1 > fused[2].1);
+        assert_eq!(fused.len(), 4);
     }
 }

@@ -474,7 +474,54 @@ impl crate::ui::components::dialogs::DialogsView {
                 let v_add = view.clone();
                 let v_index = view.clone();
                 let v_probe = view.clone();
+                let v_models = view.clone();
+                let models_dir = files_core::portable::resolve_data_dir(
+                    dirs::data_dir()
+                        .unwrap_or_else(|| std::path::PathBuf::from("."))
+                        .join("files-rs"),
+                )
+                .join("models");
+                let models_dir_nav = models_dir.clone();
+                let storage_mode_desc = if files_core::portable::is_portable_mode() {
+                    "Portable (portable.flag detected — config, DBs, and models stored beside executable)"
+                } else {
+                    "Standard (User Profile — create portable.flag beside executable for portable mode)"
+                };
                 let mut semantic_items: Vec<AnyElement> = vec![
+                    Self::settings_expander_row(
+                        "Storage mode",
+                        Some(storage_mode_desc),
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                            .child(if files_core::portable::is_portable_mode() {
+                                "Portable"
+                            } else {
+                                "Standard"
+                            }),
+                    )
+                    .into_any_element(),
+                    Self::settings_expander_row(
+                        "Local AI models folder",
+                        Some(&format!(
+                            "Recommended tier: {} • {}",
+                            rec.tier.label(),
+                            models_dir.display()
+                        )),
+                        Self::build_compact_btn(
+                            "Open Models Folder",
+                            false,
+                            move |_, _, cx| {
+                                let p = models_dir_nav.clone();
+                                let _ = std::fs::create_dir_all(&p);
+                                v_models.update(cx, |this, cx| {
+                                    this.navigate(crate::core::path_util::FilesPath::new(p), cx);
+                                    this.close_dialog(cx);
+                                });
+                            },
+                        ),
+                    )
+                    .into_any_element(),
                     Self::settings_expander_row(
                         "IMDb X-Ray character timelines",
                         Some("Match recurring faces across scene keyframes on allowlisted folders"),
