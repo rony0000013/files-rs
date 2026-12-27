@@ -876,6 +876,9 @@ pub struct DetailsPaneCache {
     #[serde(default)]
     pub git_commit_message: Option<String>,
     pub exif_camera: Option<String>,
+    /// Output rows produced by matching `HookKind::InspectorRow` custom shell hooks.
+    #[serde(default)]
+    pub hook_rows: Vec<(String, String)>,
     pub exif_date: Option<String>,
     pub exif_dimensions: Option<String>,
     #[serde(default)]

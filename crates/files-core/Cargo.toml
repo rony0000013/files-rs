@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
+blake3.workspace = true
 dirs.workspace = true
 dunce.workspace = true
 git2.workspace = true

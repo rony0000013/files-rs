@@ -25,3 +25,4 @@ pub mod tag_service;
 pub mod terminal_service;
 pub mod theme_pack;
 pub mod thumbnail_cache;
+pub mod vt_screen;

@@ -379,6 +379,8 @@ pub struct AppState {
     pub context_menu_gen: u64,
     /// Pending first key of a multi-key chord (e.g., `g` waiting for `h`/`d`/`c`/`p`/`g`).
     pub pending_chord: Option<(String, std::time::Instant)>,
+    /// Persistent `portable-pty` session backing the F4 terminal drawer.
+    pub pty_session: Option<crate::core::pty_terminal::PtyTerminalSession>,
     /// Fluent entrance animation progress (0.0..=1.0) for context-menu flyout submenus
     pub submenu_entrance_progress: f32,
     /// State for the separate OS Properties window (when `open_properties_in_separate_window` is enabled)
@@ -432,6 +434,16 @@ impl AppState {
         let mut main_view = MainViewState::new(root.clone(), default_view_mode);
         main_view.sort.folders_first = folders_first;
         main_view.sort.files_first = files_first;
+        if !config.config().appearance.toolbar_button_order.is_empty() {
+            main_view.toolbar_customization.button_order =
+                config.config().appearance.toolbar_button_order.clone();
+        }
+        for hidden_id in &config.config().appearance.toolbar_hidden_buttons {
+            main_view
+                .toolbar_customization
+                .visible_buttons
+                .insert(hidden_id.clone(), false);
+        }
         let mut secondary_view = MainViewState::new(root.clone(), default_view_mode);
         secondary_view.sort.folders_first = folders_first;
         secondary_view.sort.files_first = files_first;
@@ -513,6 +525,7 @@ impl AppState {
             overlay_entrance_progress: 1.0,
             context_menu_gen: 0,
             pending_chord: None,
+            pty_session: None,
             submenu_entrance_progress: 1.0,
             standalone_properties: None,
             picker: None,

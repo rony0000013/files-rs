@@ -81,6 +81,10 @@ impl LocalizationManager {
             "en" => Some(include_str!("../../locales/en/messages.ftl").to_string()),
             "es" => Some(include_str!("../../locales/es/messages.ftl").to_string()),
             "fr" => Some(include_str!("../../locales/fr/messages.ftl").to_string()),
+            "de" => Some(include_str!("../../locales/de/messages.ftl").to_string()),
+            "ja" => Some(include_str!("../../locales/ja/messages.ftl").to_string()),
+            "zh-CN" => Some(include_str!("../../locales/zh-CN/messages.ftl").to_string()),
+            "pt-BR" => Some(include_str!("../../locales/pt-BR/messages.ftl").to_string()),
             _ => None,
         };
         let content = std::fs::read_to_string(&path).ok().or(embedded);

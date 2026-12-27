@@ -1725,10 +1725,21 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Toggle the embedded F4 tracking terminal/command drawer.
+    /// Toggle the embedded F4 tracking terminal/command drawer (lazy-spawns `portable-pty`).
     pub fn toggle_terminal_drawer(&mut self, cx: &mut Context<Self>) {
         self.state.terminal_drawer_open = !self.state.terminal_drawer_open;
         self.state.terminal_drawer_focused = self.state.terminal_drawer_open;
+        if self.state.terminal_drawer_open && self.state.pty_session.is_none() {
+            let cwd = self.state.active_view().primary_path.as_path().to_path_buf();
+            match crate::core::pty_terminal::PtyTerminalSession::spawn(&cwd) {
+                Ok(sess) => {
+                    self.state.pty_session = Some(sess);
+                }
+                Err(e) => {
+                    tracing::warn!("PTY spawn unavailable, falling back to command runner: {e}");
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -1739,6 +1750,23 @@ impl AppWindow {
             return;
         }
         self.state.terminal_input.clear();
+        if let Some(ref mut pty) = self.state.pty_session {
+            match pty.write_line(&cmd) {
+                Ok(()) => {
+                    let tail = pty.snapshot_lines(12).join("\n");
+                    self.state.terminal_history.push((cmd, tail, false));
+                    if self.state.terminal_history.len() > 100 {
+                        let excess = self.state.terminal_history.len() - 100;
+                        self.state.terminal_history.drain(0..excess);
+                    }
+                    cx.notify();
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("PTY write failed, falling back to one-shot runner: {e}");
+                }
+            }
+        }
         let cwd = self.state.active_view().primary_path.as_path().to_path_buf();
         let weak = cx.weak_entity();
         let mut async_cx = cx.to_async();

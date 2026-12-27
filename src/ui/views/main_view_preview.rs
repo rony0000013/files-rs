@@ -1216,6 +1216,28 @@ impl MainView {
             } else {
                 vec![]
             })
+            // Custom Shell Hook Inspector Rows (`HookKind::InspectorRow`)
+            .children(if !state.details_cache.hook_rows.is_empty() {
+                let mut rows: Vec<AnyElement> =
+                    vec![section_header("Custom Inspector Hooks").into_any_element()];
+                for (k, v) in &state.details_cache.hook_rows {
+                    rows.push(info_row(k, v).into_any_element());
+                }
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .p(px(10.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(0xFFFFFF0Au32))
+                        .border(px(1.0))
+                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                        .children(rows),
+                )
+            } else {
+                None
+            })
             // 4. EXIF / Media Metadata Card
             .children(
                 if state.details_cache.exif_dimensions.is_some()

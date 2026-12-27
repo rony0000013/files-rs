@@ -1528,6 +1528,50 @@ impl AppWindow {
         self.state.main_view.details_cache = cache;
 
         let req_id = self.state.main_view.preview_request_id;
+        let inspector_hooks: Vec<files_core::hooks::CustomHook> = self
+            .state
+            .settings
+            .read(cx)
+            .config()
+            .preferences
+            .custom_hooks
+            .iter()
+            .filter(|h| {
+                h.kind == files_core::hooks::HookKind::InspectorRow
+                    && h.matches_path(path.as_path())
+            })
+            .cloned()
+            .collect();
+        if !inspector_hooks.is_empty() {
+            let hp = path.as_path().to_path_buf();
+            let bg_hooks = cx.background_executor().spawn(async move {
+                let mut rows = Vec::with_capacity(inspector_hooks.len());
+                for h in inspector_hooks {
+                    if let Ok(out) = h.execute_for_path(&hp) {
+                        let val = out.lines().next().unwrap_or("").trim().to_string();
+                        if !val.is_empty() {
+                            rows.push((h.name, val));
+                        }
+                    }
+                }
+                rows
+            });
+            cx.spawn(move |weak: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let mut async_cx = cx.clone();
+                async move {
+                    let rows = bg_hooks.await;
+                    if !rows.is_empty() {
+                        let _ = weak.update(&mut async_cx, |this, cx| {
+                            if this.state.main_view.preview_request_id == req_id {
+                                this.state.main_view.details_cache.hook_rows = rows;
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
+            })
+            .detach();
+        }
         let path_clone = path.clone();
         let mut async_cx = cx.to_async();
         let this_weak = cx.weak_entity();

@@ -12,6 +12,8 @@ impl crate::ui::components::dialogs::DialogsView {
             ("fr", "Français"),
             ("de", "Deutsch"),
             ("ja", "日本語"),
+            ("zh-CN", "简体中文"),
+            ("pt-BR", "Português (BR)"),
         ];
         let mut locale_pills = div().flex().flex_row().gap(px(4.0)).flex_wrap();
         for (code, label) in locales {

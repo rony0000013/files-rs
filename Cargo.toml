@@ -4,6 +4,7 @@ resolver = "3"
 
 [workspace.dependencies]
 anyhow = "1.0"
+blake3 = "1.8"
 dirs = "7.0"
 dunce = "1.0.5"
 git2 = { version = "0.22.0", default-features = false, features = ["vendored-libgit2"] }
@@ -89,8 +90,9 @@ pdf-render = "2.0.2"     # Pure-Rust PDF rasterizer fallback (no native DLL)
 jxl-oxide = "0.12"       # Pure-Rust JPEG XL (.jxl) decoder (no native C/nasm deps)
 oxipng = { version = "10", default-features = false, features = ["parallel"] }
 sha2 = "0.11"
-blake3 = "1.8"
+blake3.workspace = true
 md-5 = "0.11"
+portable-pty = "0.9"
 crc32fast = "1.4"
 regex = "1.11"
 rodio = "0.23"             # Preview video audio output (pure-Rust decode chain via MF PCM)

@@ -28,6 +28,7 @@ pub mod optional_components;
 pub use files_core::path_util;
 pub mod perf;
 pub mod play_all_service;
+pub mod pty_terminal;
 pub use files_core::progress;
 pub mod semantic_db;
 pub use files_core::session_service;

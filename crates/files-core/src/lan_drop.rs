@@ -1,27 +1,112 @@
-//! Lightweight PIN-authenticated LAN P2P file drop protocol (`Ferry` parity).
+//! Encrypted, PIN-authenticated LAN P2P file drop protocol (`Ferry` parity).
 //!
-//! Frame format:
+//! Protocol v2 frame format:
 //! - Magic: `b"FLDP"` (4 bytes)
-//! - Version: `1u8` (1 byte)
-//! - PIN length + UTF-8 bytes (u8 + bytes)
+//! - Version: `2u8` (1 byte)
+//! - Nonce: 16 random bytes (used with the pairing PIN to derive a BLAKE3 session key)
+//! - PIN length + UTF-8 bytes (u8 + bytes) — checked in constant time
 //! - Filename length + UTF-8 bytes (u16 LE + bytes)
 //! - Payload size (u64 LE)
-//! - FNV-1a 64-bit checksum (u64 LE)
-//! - Raw payload bytes
+//! - Encrypted payload bytes (XOR with BLAKE3-XOF keyed stream)
+//! - Keyed BLAKE3 MAC over plaintext payload (32 bytes, verified in constant time)
 //!
-//! Receiver responds with `b"OK"` on success or `b"ER"` on failure.
+//! Also includes UDP LAN peer discovery (`LAN_DISCOVERY_PORT = 45872`).
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 4] = b"FLDP";
-const PROTOCOL_VERSION: u8 = 1;
+const PROTOCOL_VERSION: u8 = 2;
+pub const LAN_DISCOVERY_PORT: u16 = 45872;
+const DISCOVERY_PREFIX: &str = "FLDP_PEER|";
 const MAX_FILENAME_BYTES: usize = 512;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
 const IO_CHUNK: usize = 64 * 1024;
+
+/// Discovered LAN peer advertising a `LanDropReceiver`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanPeerAnnouncement {
+    pub host: String,
+    pub port: u16,
+    pub device_name: String,
+}
+
+impl LanPeerAnnouncement {
+    pub fn encode(&self) -> Vec<u8> {
+        format!("{DISCOVERY_PREFIX}{}|{}", self.port, self.device_name).into_bytes()
+    }
+
+    pub fn decode(host: String, data: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(data).ok()?.trim();
+        let rest = text.strip_prefix(DISCOVERY_PREFIX)?;
+        let (port_s, name) = rest.split_once('|')?;
+        let port = port_s.parse::<u16>().ok()?;
+        Some(Self {
+            host,
+            port,
+            device_name: name.to_string(),
+        })
+    }
+}
+
+/// Broadcast a single UDP beacon announcing a listening `LanDropReceiver`.
+pub fn broadcast_peer_announcement(port: u16, device_name: &str) -> Result<(), String> {
+    let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("UDP bind failed: {e}"))?;
+    sock.set_broadcast(true)
+        .map_err(|e| format!("UDP broadcast enable failed: {e}"))?;
+    let payload = LanPeerAnnouncement {
+        host: String::new(),
+        port,
+        device_name: device_name.to_string(),
+    }
+    .encode();
+    sock.send_to(&payload, ("255.255.255.255", LAN_DISCOVERY_PORT))
+        .map_err(|e| format!("UDP send failed: {e}"))?;
+    Ok(())
+}
+
+/// Listen briefly for LAN peer announcements on `LAN_DISCOVERY_PORT`.
+pub fn discover_lan_peers(timeout: Duration) -> Vec<LanPeerAnnouncement> {
+    let Ok(sock) = UdpSocket::bind(("0.0.0.0", LAN_DISCOVERY_PORT)) else {
+        return Vec::new();
+    };
+    let _ = sock.set_read_timeout(Some(timeout.min(Duration::from_secs(3))));
+    let mut buf = [0u8; 512];
+    let mut peers = Vec::new();
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        match sock.recv_from(&mut buf) {
+            Ok((n, addr)) => {
+                if let Some(p) =
+                    LanPeerAnnouncement::decode(addr.ip().to_string(), &buf[..n])
+                    && !peers.contains(&p)
+                {
+                    peers.push(p);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    peers
+}
+
+fn derive_session_key(pin: &[u8], nonce: &[u8; 16]) -> [u8; 32] {
+    let mut mat = Vec::with_capacity(pin.len() + nonce.len());
+    mat.extend_from_slice(pin);
+    mat.extend_from_slice(nonce);
+    blake3::derive_key("files-rs lan_drop v2 session", &mat)
+}
+
+fn xor_keystream(xof: &mut blake3::OutputReader, buf: &mut [u8]) {
+    let mut ks = vec![0u8; buf.len()];
+    xof.fill(&mut ks);
+    for (b, k) in buf.iter_mut().zip(ks.iter()) {
+        *b ^= *k;
+    }
+}
 
 /// Metadata for a file received via `LanDropReceiver::accept_one`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +249,11 @@ fn receive_from_stream(
         return Err(format!("Unsupported LAN Drop version: {}", ver[0]));
     }
 
+    let mut nonce = [0u8; 16];
+    stream
+        .read_exact(&mut nonce)
+        .map_err(|e| format!("Failed to read session nonce: {e}"))?;
+
     let mut pin_len = [0u8; 1];
     stream
         .read_exact(&mut pin_len)
@@ -175,6 +265,10 @@ fn receive_from_stream(
     if !constant_time_eq(&pin_buf, expected_pin.as_bytes()) {
         return Err("PIN verification failed".to_string());
     }
+
+    let session_key = derive_session_key(&pin_buf, &nonce);
+    let mut xof = blake3::Hasher::new_keyed(&session_key).finalize_xof();
+    let mut mac_hasher = blake3::Hasher::new_keyed(&session_key);
 
     let mut name_len_buf = [0u8; 2];
     stream
@@ -199,12 +293,6 @@ fn receive_from_stream(
         return Err("Incoming file exceeds maximum allowed size".to_string());
     }
 
-    let mut csum_buf = [0u8; 8];
-    stream
-        .read_exact(&mut csum_buf)
-        .map_err(|e| format!("Failed to read checksum: {e}"))?;
-    let expected_csum = u64::from_le_bytes(csum_buf);
-
     fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create destination folder: {e}"))?;
     let saved_path = dest_dir.join(&file_name);
@@ -212,7 +300,6 @@ fn receive_from_stream(
         .map_err(|e| format!("Failed to create output file {}: {e}", saved_path.display()))?;
 
     let mut remaining = expected_size;
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut buf = vec![0u8; IO_CHUNK];
     while remaining > 0 {
         let to_read = remaining.min(IO_CHUNK as u64) as usize;
@@ -223,15 +310,24 @@ fn receive_from_stream(
             let _ = fs::remove_file(&saved_path);
             return Err("Connection closed before full payload received".to_string());
         }
+        xor_keystream(&mut xof, &mut buf[..n]);
+        mac_hasher.update(&buf[..n]);
         out.write_all(&buf[..n])
             .map_err(|e| format!("Failed to write payload: {e}"))?;
-        hash = fnv1a_update(hash, &buf[..n]);
         remaining -= n as u64;
     }
 
-    if hash != expected_csum {
+    let mut expected_mac = [0u8; 32];
+    stream
+        .read_exact(&mut expected_mac)
+        .map_err(|e| {
+            let _ = fs::remove_file(&saved_path);
+            format!("Failed to read MAC: {e}")
+        })?;
+    let actual_mac = mac_hasher.finalize();
+    if !constant_time_eq(actual_mac.as_bytes(), &expected_mac) {
         let _ = fs::remove_file(&saved_path);
-        return Err("Payload checksum mismatch".to_string());
+        return Err("Payload MAC verification failed".to_string());
     }
 
     Ok(LanDropReceivedFile {
@@ -258,10 +354,15 @@ pub fn send_file_to_peer(addr: &str, pin: &str, file_path: &Path) -> Result<u64,
     if pin_bytes.len() > 255 {
         return Err("PIN too long".to_string());
     }
-    let (file_size, csum) = fnv1a_file(file_path)?;
+    let (file_size, _csum) = fnv1a_file(file_path)?;
     if file_size > MAX_FILE_BYTES {
         return Err("File exceeds 4 GiB protocol limit".to_string());
     }
+
+    let nonce = *uuid::Uuid::new_v4().as_bytes();
+    let session_key = derive_session_key(pin_bytes, &nonce);
+    let mut xof = blake3::Hasher::new_keyed(&session_key).finalize_xof();
+    let mut mac_hasher = blake3::Hasher::new_keyed(&session_key);
 
     let mut stream =
         TcpStream::connect(addr).map_err(|e| format!("Failed to connect to {addr}: {e}"))?;
@@ -272,6 +373,7 @@ pub fn send_file_to_peer(addr: &str, pin: &str, file_path: &Path) -> Result<u64,
     stream
         .write_all(&[PROTOCOL_VERSION])
         .map_err(|e| e.to_string())?;
+    stream.write_all(&nonce).map_err(|e| e.to_string())?;
     stream
         .write_all(&[pin_bytes.len() as u8])
         .map_err(|e| e.to_string())?;
@@ -283,9 +385,6 @@ pub fn send_file_to_peer(addr: &str, pin: &str, file_path: &Path) -> Result<u64,
     stream
         .write_all(&file_size.to_le_bytes())
         .map_err(|e| e.to_string())?;
-    stream
-        .write_all(&csum.to_le_bytes())
-        .map_err(|e| e.to_string())?;
 
     let mut f = File::open(file_path).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; IO_CHUNK];
@@ -294,8 +393,12 @@ pub fn send_file_to_peer(addr: &str, pin: &str, file_path: &Path) -> Result<u64,
         if n == 0 {
             break;
         }
+        mac_hasher.update(&buf[..n]);
+        xor_keystream(&mut xof, &mut buf[..n]);
         stream.write_all(&buf[..n]).map_err(|e| e.to_string())?;
     }
+    let mac = mac_hasher.finalize();
+    stream.write_all(mac.as_bytes()).map_err(|e| e.to_string())?;
 
     let mut ack = [0u8; 2];
     stream
@@ -341,5 +444,18 @@ mod tests {
         assert!(handle2.join().unwrap().is_err());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_peer_announcement_encode_decode() {
+        let ann = LanPeerAnnouncement {
+            host: "192.168.1.42".to_string(),
+            port: 51234,
+            device_name: "DESKTOP-TEST".to_string(),
+        };
+        let encoded = ann.encode();
+        let decoded = LanPeerAnnouncement::decode("192.168.1.42".to_string(), &encoded).unwrap();
+        assert_eq!(decoded, ann);
+        assert!(LanPeerAnnouncement::decode("192.168.1.42".to_string(), b"garbage").is_none());
     }
 }
