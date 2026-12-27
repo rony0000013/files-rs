@@ -1,7 +1,8 @@
 # 06 — Exhaustive Competitive Analysis, Micro-Feature Audit & Roadmap (`files-rs`)
 
-**Audit Date:** 2026-12-26  
-**`files-rs` Baseline:** `master` @ `5e4bd65` (`GPUI 0.3.0`, Rust `2024`, `1,296` passing unit tests, `0` Clippy warnings)  
+**Audit Date:** 2026-12-27  
+**`files-rs` Baseline:** `master` @ `08d127a` (`GPUI 0.3.0`, Rust `2024`, **`1,325` passing unit tests**, `0` Clippy warnings, `0` compiler warnings)  
+**Status:** **P0–P4 & Hardening / Depth Passes complete on `master`** (`2a0c7ee` → `08d127a`)  
 **Synced `Files-community` Baseline:** `main` @ `d912751` (tag **`v4.4`**, fast-forwarded from `d06004d`: `206` files changed, `+6,984 / -1,766` lines)
 
 > [!IMPORTANT]
