@@ -1144,7 +1144,7 @@ impl MainView {
                 })
         };
 
-        let make_col_button = |label: &'static str,
+        let _make_col_button = |label: &'static str,
                                col_variant: SortBy,
                                active: bool,
                                width_opt: Option<f32>,
@@ -1223,15 +1223,7 @@ impl MainView {
                         this.show_column_visibility_menu(ev.position, cx);
                     });
                 }
-            })
-            .child(make_col_button(
-                "Name",
-                SortBy::Name,
-                is_col_active(&SortBy::Name),
-                None,
-                vn.clone(),
-            ))
-            .child(resize_handle("Name", "name"));
+            });
 
         let make_draggable_meta_header = |col_kind: crate::ui::views::types::DetailsColumn,
                                           label: &'static str,
@@ -1311,6 +1303,17 @@ impl MainView {
 
         for &col in &state.column_order {
             match col {
+                crate::ui::views::types::DetailsColumn::Name => {
+                    header = header
+                        .child(make_draggable_meta_header(
+                            col,
+                            "Name",
+                            SortBy::Name,
+                            widths.name,
+                            vn.clone(),
+                        ))
+                        .child(resize_handle("Name", "name"));
+                }
                 crate::ui::views::types::DetailsColumn::DateModified if col_vis.date => {
                     header = header
                         .child(make_draggable_meta_header(

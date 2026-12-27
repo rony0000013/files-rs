@@ -32,6 +32,7 @@ pub enum ArchiveFormat {
     Bzip2,
     Xz,
     Zstd,
+    Iso,
 }
 
 impl ArchiveFormat {
@@ -49,6 +50,7 @@ impl ArchiveFormat {
             Self::Bzip2 => "BZip2 Compressed File",
             Self::Xz => "XZ Compressed File",
             Self::Zstd => "Zstd Compressed File",
+            Self::Iso => "ISO 9660 Disc Image",
         }
     }
 
@@ -66,6 +68,7 @@ impl ArchiveFormat {
             Self::Bzip2 => "BZ2",
             Self::Xz => "XZ",
             Self::Zstd => "ZST",
+            Self::Iso => "ISO",
         }
     }
 
@@ -106,6 +109,7 @@ impl ArchiveFormat {
             "bz2" => Some(Self::Bzip2),
             "xz" => Some(Self::Xz),
             "zst" | "zstd" => Some(Self::Zstd),
+            "iso" => Some(Self::Iso),
             _ => None,
         }
     }
@@ -791,6 +795,40 @@ impl ArchiveService {
         ArchiveFormat::detect(path).is_some()
     }
 
+    /// Returns `true` when double-clicking or pressing Enter on `path` should browse into
+    /// it as a virtual archive folder, rather than launching its registered OS handler.
+    /// Excludes executable packages, installers, and document containers (`.msix`, `.appx`,
+    /// `.vsix`, `.jar`, `.epub`, `.cbz`, etc.) so they still open with their normal app.
+    pub fn should_open_as_archive_on_activate(path: &Path) -> bool {
+        if !Self::is_browsable_archive(path) {
+            return false;
+        }
+        let Some(ext) = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+        else {
+            return true;
+        };
+        !matches!(
+            ext.as_str(),
+            "jar"
+                | "war"
+                | "apk"
+                | "aab"
+                | "ipa"
+                | "whl"
+                | "nupkg"
+                | "vsix"
+                | "xpi"
+                | "crx"
+                | "cbz"
+                | "epub"
+                | "msix"
+                | "appx"
+        )
+    }
+
     /// Purely lexical check (zero syscalls) that returns `true` only if `path`
     /// or any of its ancestors has a browsable archive extension.
     pub fn has_archive_ancestor(path: &Path) -> bool {
@@ -884,6 +922,36 @@ impl ArchiveService {
             | ArchiveFormat::TarZst
             | ArchiveFormat::TarLzma => {
                 Self::list_tar_entries(archive_path, format, compressed_size, &policy, &cancel)?
+            }
+            ArchiveFormat::Iso => {
+                let bytes = std::fs::read(archive_path)?;
+                let raw = files_core::pure_archive::list_iso_entries(&bytes)
+                    .map_err(|e| anyhow::anyhow!("ISO read error: {e}"))?;
+                let mut total_uncompressed = 0u64;
+                let entries: Vec<ArchiveEntryInfo> = raw
+                    .into_iter()
+                    .map(|e| {
+                        let rel = e.path.replace('\\', "/");
+                        let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+                        total_uncompressed = total_uncompressed.saturating_add(e.size);
+                        ArchiveEntryInfo {
+                            name,
+                            relative_path: rel,
+                            is_dir: e.is_dir,
+                            size: e.size,
+                            compressed_size: e.size,
+                            modified: meta.modified().ok(),
+                            is_encrypted: false,
+                        }
+                    })
+                    .collect();
+                ArchiveInventory {
+                    format,
+                    compressed_size,
+                    total_uncompressed,
+                    is_encrypted: false,
+                    entries: std::sync::Arc::new(entries),
+                }
             }
             ArchiveFormat::Gzip
             | ArchiveFormat::Bzip2
@@ -1395,6 +1463,22 @@ impl ArchiveService {
                 }
                 Ok(out_path)
             }
+            ArchiveFormat::Iso => {
+                let bytes = std::fs::read(archive_path)?;
+                let raw = files_core::pure_archive::list_iso_entries(&bytes)
+                    .map_err(|e| anyhow::anyhow!("ISO read error: {e}"))?;
+                let entry = raw
+                    .into_iter()
+                    .find(|e| e.path.replace('\\', "/") == clean_target && !e.is_dir)
+                    .ok_or_else(|| anyhow::anyhow!("Entry '{}' not found in ISO", clean_target))?;
+                if entry.size > max_bytes {
+                    bail!("File exceeds {} MB preview/open safety limit", max_bytes / (1024 * 1024));
+                }
+                let data = files_core::pure_archive::extract_iso_entry(&bytes, &entry)
+                    .map_err(|e| anyhow::anyhow!("ISO extract error: {e}"))?;
+                std::fs::write(&out_path, data)?;
+                Ok(out_path)
+            }
             ArchiveFormat::Gzip
             | ArchiveFormat::Bzip2
             | ArchiveFormat::Xz
@@ -1528,6 +1612,51 @@ impl ArchiveService {
                     final_destination: final_dest,
                     extracted_files: 1,
                     extracted_bytes: written,
+                })
+            }
+            ArchiveFormat::Iso => {
+                let bytes = std::fs::read(&opts.archive_path)?;
+                let raw = files_core::pure_archive::list_iso_entries(&bytes)
+                    .map_err(|e| anyhow::anyhow!("ISO read error: {e}"))?;
+                let total = raw.len();
+                let mut extracted_files = 0usize;
+                let mut extracted_bytes = 0u64;
+                std::fs::create_dir_all(&final_dest)?;
+                for (idx, entry) in raw.iter().enumerate() {
+                    if cancel.load(Ordering::Relaxed) {
+                        bail!("Extraction cancelled");
+                    }
+                    let rel = entry.path.replace('\\', "/");
+                    if !Self::matches_selection(opts.selected_entries.as_ref(), &rel) {
+                        continue;
+                    }
+                    let safe_rel = sanitize_archive_rel_path(&rel, &opts.policy)?;
+                    let out_path = final_dest.join(&safe_rel);
+                    if entry.is_dir {
+                        std::fs::create_dir_all(&out_path)?;
+                    } else {
+                        if let Some(parent) = out_path.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        let data = files_core::pure_archive::extract_iso_entry(&bytes, entry)
+                            .map_err(|e| anyhow::anyhow!("ISO extract error: {e}"))?;
+                        let len = data.len() as u64;
+                        std::fs::write(&out_path, data)?;
+                        extracted_files += 1;
+                        extracted_bytes = extracted_bytes.saturating_add(len);
+                    }
+                    on_progress(ExtractProgress {
+                        current_item: rel,
+                        entries_done: idx + 1,
+                        entries_total: total,
+                        bytes_done: extracted_bytes,
+                        bytes_total: extracted_bytes,
+                    });
+                }
+                Ok(ExtractReport {
+                    final_destination: final_dest,
+                    extracted_files,
+                    extracted_bytes,
                 })
             }
         }

@@ -422,6 +422,12 @@ pub struct AppearanceConfig {
     /// Show command labels alongside icons in the top ribbon toolbar
     #[serde(default = "default_true")]
     pub show_toolbar_labels: bool,
+    /// Persisted custom toolbar button order (empty = default order).
+    #[serde(default)]
+    pub toolbar_button_order: Vec<String>,
+    /// Persisted hidden toolbar button IDs.
+    #[serde(default)]
+    pub toolbar_hidden_buttons: Vec<String>,
 }
 
 fn default_font_family() -> String {
@@ -495,6 +501,8 @@ impl Default for AppearanceConfig {
             show_toolbar: true,
             show_status_bar: true,
             show_toolbar_labels: true,
+            toolbar_button_order: Vec::new(),
+            toolbar_hidden_buttons: Vec::new(),
         }
     }
 }

@@ -94,10 +94,33 @@ impl crate::ui::components::dialogs::DialogsView {
             .flex_wrap()
             .gap(px(10.0));
 
-        for &(name, bg_hex, accent_hex) in presets {
+        let mut all_presets: Vec<(String, u32, u32)> = presets
+            .iter()
+            .map(|&(name, bg, acc)| (name.to_string(), bg, acc))
+            .collect();
+        if let Some(themes_dir) = crate::config::config::AppConfig::config_path()
+            .parent()
+            .map(|p| p.join("themes"))
+        {
+            for pack in files_core::theme_pack::load_user_theme_packs(&themes_dir) {
+                if all_presets
+                    .iter()
+                    .any(|(existing, _, _)| existing.eq_ignore_ascii_case(&pack.name))
+                {
+                    continue;
+                }
+                let bg = crate::ui::constants::ThemePalette::parse_hex_rgb(&pack.bg_main_hex)
+                    .unwrap_or(0x1F1F1F);
+                let acc = crate::ui::constants::ThemePalette::parse_hex_rgb(&pack.accent_hex)
+                    .unwrap_or(0x0078D4);
+                all_presets.push((pack.name, bg, acc));
+            }
+        }
+
+        for (name, bg_hex, accent_hex) in all_presets {
             let is_sel = config.appearance.theme_preset == name;
             let v = view.clone();
-            let n_str = name.to_string();
+            let n_str = name.clone();
             preset_grid = preset_grid.child(
                 div()
                     .w(px(116.0))

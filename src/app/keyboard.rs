@@ -1461,6 +1461,16 @@ impl AppWindow {
             }
 
             if profile == crate::config::config::KeybindingProfile::Vim {
+                if keystroke.modifiers.shift && k == "g" {
+                    let pane_focus = self.state.active_pane_focus();
+                    let v = self.state.pane_view_mut(pane_focus);
+                    if let Some(last) = v.items.len().checked_sub(1) {
+                        v.selected_indices.clear();
+                        v.selected_indices.insert(last);
+                        cx.notify();
+                    }
+                    return;
+                }
                 match k.as_str() {
                     "j" | "k" => {
                         let delta: isize = if k == "j" { 1 } else { -1 };
@@ -1525,6 +1535,14 @@ impl AppWindow {
                         self.toggle_preview_pane(cx);
                         return;
                     }
+                    "f5" => {
+                        self.copy_selected(cx);
+                        return;
+                    }
+                    "f6" => {
+                        self.cut_selected(cx);
+                        return;
+                    }
                     "f7" => {
                         self.state.active_dialog = Some(DialogType::AddItem {
                             is_folder: true,
@@ -1535,6 +1553,21 @@ impl AppWindow {
                     }
                     "f8" => {
                         self.delete_selected(cx);
+                        return;
+                    }
+                    "tab"
+                        if self.state.main_view.pane_type
+                            == crate::ui::views::main_view::PaneType::Dual =>
+                    {
+                        let other = match self.state.active_pane_focus() {
+                            crate::core::navigation_manager::PaneFocus::Primary => {
+                                crate::core::navigation_manager::PaneFocus::Secondary
+                            }
+                            crate::core::navigation_manager::PaneFocus::Secondary => {
+                                crate::core::navigation_manager::PaneFocus::Primary
+                            }
+                        };
+                        self.focus_pane(other, cx);
                         return;
                     }
                     _ => {}

@@ -231,9 +231,29 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Persist the current toolbar order & hidden buttons into `settings.json`.
+    fn persist_toolbar_customization(&mut self, cx: &mut Context<Self>) {
+        let order = self.state.main_view.toolbar_customization.button_order.clone();
+        let hidden: Vec<String> = self
+            .state
+            .main_view
+            .toolbar_customization
+            .visible_buttons
+            .iter()
+            .filter_map(|(k, &v)| if !v { Some(k.clone()) } else { None })
+            .collect();
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _| {
+            s.config.appearance.toolbar_button_order = order;
+            s.config.appearance.toolbar_hidden_buttons = hidden;
+            let _ = s.config.save();
+        });
+    }
+
     /// Toggle visibility of a toolbar button by ID.
     pub fn toggle_toolbar_button(&mut self, id: &str, cx: &mut Context<Self>) {
         self.state.main_view.toolbar_customization.toggle(id);
+        self.persist_toolbar_customization(cx);
         cx.notify();
     }
 
@@ -243,12 +263,14 @@ impl AppWindow {
             .main_view
             .toolbar_customization
             .move_button(id, delta);
+        self.persist_toolbar_customization(cx);
         cx.notify();
     }
 
     /// Reset toolbar button order and visibility to defaults.
     pub fn reset_toolbar_customization(&mut self, cx: &mut Context<Self>) {
         self.state.main_view.toolbar_customization.reset();
+        self.persist_toolbar_customization(cx);
         cx.notify();
     }
 

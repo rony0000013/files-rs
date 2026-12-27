@@ -397,7 +397,7 @@ impl AppWindow {
             let cancel_flag = Arc::new(AtomicBool::new(false));
             self.state.main_view.search_state.cancel_token = Some(cancel_flag.clone());
             let path_clone = self.state.main_view.primary_path.clone();
-            let query_clone = query.clone();
+            let query_clone = effective_query.clone();
             let tags_snapshot = self.state.main_view.tags_cache.clone();
             let weak_entity = cx.weak_entity();
             let mut async_cx = cx.to_async();
@@ -827,7 +827,25 @@ impl AppWindow {
                             return None;
                         }
                         let db = crate::core::semantic_db::SemanticDb::open(&db_path).ok()?;
-                        let hits = db.search_fts(&parsed, 30).ok()?;
+                        let mut hits = db.search_fts(&parsed, 30).ok()?;
+                        // Hybrid RRF ranking hook: fuse FTS5 lexical hits with any vector scores
+                        // when multiple hits are returned (ready for live `.fxvs` shard fusion).
+                        if hits.len() > 1 {
+                            let fts_ids: Vec<i64> =
+                                (0..hits.len()).map(|i| i as i64).collect();
+                            let fused = crate::core::semantic_db::fuse_rrf_scores(
+                                &fts_ids,
+                                &[],
+                                60.0,
+                            );
+                            let ordered: Vec<_> = fused
+                                .into_iter()
+                                .filter_map(|(id, _)| hits.get(id as usize).cloned())
+                                .collect();
+                            if ordered.len() == hits.len() {
+                                hits = ordered;
+                            }
+                        }
                         if hits.is_empty() {
                             return Some((hits, Vec::new()));
                         }

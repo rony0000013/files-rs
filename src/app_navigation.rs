@@ -1025,6 +1025,26 @@ impl AppWindow {
                                 && items_match_snapshot(current_items, &fast_items);
 
                             if !unchanged_from_snapshot {
+                                if this.state.settings.read(cx).config().view.auto_size_columns {
+                                    let active_v = if is_secondary {
+                                        &mut this.state.secondary_view
+                                    } else {
+                                        &mut this.state.main_view
+                                    };
+                                    if matches!(
+                                        active_v.view_mode,
+                                        crate::config::config::ViewMode::Details
+                                    ) {
+                                        let max_chars = fast_items
+                                            .iter()
+                                            .take(500)
+                                            .map(|it| it.name.chars().count())
+                                            .max()
+                                            .unwrap_or(24);
+                                        active_v.column_widths.name =
+                                            ((max_chars as f32) * 7.5 + 56.0).clamp(180.0, 520.0);
+                                    }
+                                }
                             if is_secondary {
                                     if matches!(this.state.secondary_view.view_mode, crate::config::config::ViewMode::Tree) {
                                         this.state.secondary_view.tree_top_items = fast_items.clone();

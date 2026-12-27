@@ -36,6 +36,18 @@ impl crate::ui::components::dialogs::DialogsView {
             )
             .into_any_element(),
             Self::settings_expander_row(
+                "Custom shell hooks",
+                Some(&format!(
+                    "{} hook(s) configured (ContextAction & InspectorRow in settings.json)",
+                    config.preferences.custom_hooks.len()
+                )),
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                    .child(format!("{} active", config.preferences.custom_hooks.len())),
+            )
+            .into_any_element(),
+            Self::settings_expander_row(
                 "Middle-click on folder, breadcrumb, or sidebar item",
                 Some("Action performed when middle-clicking a folder with the mouse wheel button"),
                 div()
