@@ -175,7 +175,7 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Switch the right-click menu presentation (Settings â€º General).
+    /// Switch the right-click menu presentation (Settings › General).
     pub fn set_context_menu_style(
         &mut self,
         style: crate::config::config::ContextMenuStyle,
@@ -184,6 +184,20 @@ impl AppWindow {
         let settings = self.state.settings.clone();
         settings.update(cx, |s, _cx| {
             s.config.preferences.context_menu_style = style;
+            let _ = s.config.save();
+        });
+        cx.notify();
+    }
+
+    /// Switch the keyboard interaction profile (`Standard`, `Vim`, or `Orthodox`).
+    pub fn set_keybinding_profile(
+        &mut self,
+        profile: crate::config::config::KeybindingProfile,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = self.state.settings.clone();
+        settings.update(cx, |s, _cx| {
+            s.config.preferences.keybinding_profile = profile;
             let _ = s.config.save();
         });
         cx.notify();

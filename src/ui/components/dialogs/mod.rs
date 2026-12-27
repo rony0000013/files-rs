@@ -269,9 +269,13 @@ pub enum DialogType {
         crash_count: u32,
         last_path: String,
     },
-    /// Unhide sections dialog â€” shows hidden groups and lets user select which to restore
+    /// Unhide sections dialog — shows hidden groups and lets user select which to restore
     UnhideSections {
         hidden_sections: Vec<crate::ui::components::sidebar_state::SectionId>,
+    },
+    /// Named Workspace Switcher (`Ctrl+Shift+W`)
+    WorkspaceSwitcher {
+        input: TextInputState,
     },
 }
 
@@ -816,6 +820,17 @@ impl DialogsView {
                 Self::build_connect_remote_dialog(input, &bookmarks, view.clone())
                     .into_any_element()
             }
+            DialogType::WorkspaceSwitcher { input } => {
+                let workspaces = app_state
+                    .settings
+                    .read(cx)
+                    .config
+                    .session
+                    .saved_workspaces
+                    .clone();
+                Self::build_workspace_switcher_dialog(input, &workspaces, view.clone())
+                    .into_any_element()
+            }
             DialogType::LanShare {
                 file_path,
                 peer_input,
@@ -1141,7 +1156,8 @@ impl DialogsView {
             }
             DialogType::ConfirmDelete { .. }
             | DialogType::ConnectRemote { .. }
-            | DialogType::LanShare { .. } => {
+            | DialogType::LanShare { .. }
+            | DialogType::WorkspaceSwitcher { .. } => {
                 container = container.w(px(480.0)).p(px(0.0)).overflow_hidden();
             }
             DialogType::CreateArchive { .. } => {

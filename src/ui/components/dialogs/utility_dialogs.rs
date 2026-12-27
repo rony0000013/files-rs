@@ -2586,4 +2586,198 @@ impl DialogsView {
                     }),
             )
     }
+
+    /// Named Workspace Switcher modal (`Ctrl+Shift+W`).
+    pub(super) fn build_workspace_switcher_dialog(
+        input: &crate::ui::components::text_input::TextInputState,
+        workspaces: &[crate::config::config::NamedWorkspace],
+        view: Entity<crate::app::AppWindow>,
+    ) -> impl IntoElement {
+        let v_close = view.clone();
+        let v_save = view.clone();
+        let save_name = input.text.clone();
+
+        let mut list = div().flex().flex_col().gap(px(6.0)).w_full().max_h(px(260.0));
+        if workspaces.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(16.0))
+                    .text_size(px(12.5))
+                    .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                    .child("No saved workspaces yet. Enter a name below to snapshot your tabs and panes."),
+            );
+        } else {
+            for ws in workspaces {
+                let name_load = ws.name.clone();
+                let name_del = ws.name.clone();
+                let v_load = view.clone();
+                let v_del = view.clone();
+                let tab_count = ws.tabs.len();
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(rgba(0xFFFFFF0Cu32))
+                        .border(px(1.0))
+                        .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight(600.0))
+                                        .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                                        .child(ws.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                                        .child(format!("{tab_count} tab(s) · {}", ws.pane_layout)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgb(crate::ui::constants::ThemePalette::current().accent_rgb))
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(0x0B0B0Bu32))
+                                        .font_weight(FontWeight(600.0))
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            let n = name_load.clone();
+                                            v_load.update(cx, |this, cx| {
+                                                this.restore_named_workspace(&n, cx);
+                                                this.close_dialog(cx);
+                                            });
+                                        })
+                                        .child("Load"),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .bg(rgba(0xFFFFFF14u32))
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(UiConstants::TEXT_SECONDARY_RGB))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0xC42B1C55u32)))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                            let n = name_del.clone();
+                                            v_del.update(cx, |this, cx| {
+                                                this.delete_named_workspace(&n, cx);
+                                            });
+                                        })
+                                        .child("\u{E74D}"),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .p(px(20.0))
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgb(UiConstants::TEXT_PRIMARY_RGB))
+                            .child("Workspaces"),
+                    )
+                    .child(
+                        div()
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(rgb(UiConstants::TEXT_MUTED_RGB))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                v_close.update(cx, |this, cx| this.close_dialog(cx));
+                            })
+                            .child("\u{E8BB}"),
+                    ),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(0x00000033u32))
+                            .border(px(1.0))
+                            .border_color(rgba(UiConstants::CARD_STROKE_RGBA))
+                            .text_size(px(12.5))
+                            .text_color(if input.text.is_empty() {
+                                rgb(UiConstants::TEXT_MUTED_RGB)
+                            } else {
+                                rgb(UiConstants::TEXT_PRIMARY_RGB)
+                            })
+                            .child(if input.text.is_empty() {
+                                "New workspace name…".to_string()
+                            } else {
+                                input.text.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(crate::ui::constants::ThemePalette::current().accent_rgb))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight(600.0))
+                            .text_color(rgb(0x0B0B0Bu32))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                let n = save_name.trim().to_string();
+                                if !n.is_empty() {
+                                    v_save.update(cx, |this, cx| {
+                                        this.save_named_workspace(n, cx);
+                                        if let Some(
+                                            crate::ui::components::dialogs::DialogType::WorkspaceSwitcher {
+                                                ref mut input,
+                                            },
+                                        ) = this.state.active_dialog
+                                        {
+                                            input.set_text(String::new());
+                                        }
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .child("Save Current"),
+                    ),
+            )
+    }
 }

@@ -67,6 +67,14 @@ impl crate::ui::components::dialogs::DialogsView {
             .unwrap_or(0x0078D4);
         let presets: &[(&str, u32, u32)] = &[
             ("Default", 0x1F1F1F, 0x0078D4),
+            ("Fluent 11", 0x191919, 0x60CDFF),
+            ("Mica Alt", 0x16181D, 0x60CDFF),
+            ("OLED Pure Black", 0x000000, 0x4CC2FF),
+            ("Nord", 0x2E3440, 0x88C0D0),
+            ("Catppuccin Mocha", 0x1E1E2E, 0xCBA6F7),
+            ("Tokyo Night", 0x1A1B26, 0x7AA2F7),
+            ("Solarized", 0x002B36, 0x268BD2),
+            ("Aero Glass", 0xE8F1FA, 0x0078D4),
             ("Cool Blue", 0x132235, 0x3B9EFF),
             ("Emerald", 0x132A22, 0x10B981),
             ("Amethyst", 0x241734, 0xA855F7),

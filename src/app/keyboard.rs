@@ -1325,6 +1325,223 @@ impl AppWindow {
             return;
         }
 
+        // Ctrl+Shift+W opens the Named Workspace Switcher modal (P3.4)
+        if keystroke.modifiers.control
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && keystroke.key.as_str().eq_ignore_ascii_case("w")
+        {
+            self.state.active_dialog = Some(DialogType::WorkspaceSwitcher {
+                input: crate::ui::components::text_input::TextInputState::new(""),
+            });
+            cx.notify();
+            return;
+        }
+
+        // WorkspaceSwitcher modal keyboard input
+        if matches!(
+            self.state.active_dialog,
+            Some(DialogType::WorkspaceSwitcher { .. })
+        ) {
+            use crate::ui::components::text_input::{
+                TextInputKeyOptions, TextInputKeyOutcome, TextInputMode,
+            };
+            if keystroke.key.as_str().eq_ignore_ascii_case("escape") {
+                self.close_dialog(cx);
+                return;
+            }
+            if keystroke.key.as_str().eq_ignore_ascii_case("enter")
+                || keystroke.key.as_str().eq_ignore_ascii_case("return")
+            {
+                let name = if let Some(DialogType::WorkspaceSwitcher { ref input }) =
+                    self.state.active_dialog
+                {
+                    input.text.trim().to_string()
+                } else {
+                    String::new()
+                };
+                if !name.is_empty() {
+                    self.save_named_workspace(name, cx);
+                }
+                self.close_dialog(cx);
+                return;
+            }
+            let opts = TextInputKeyOptions {
+                mode: TextInputMode::SingleLine,
+                submit_on_enter: true,
+                disallow_filename_chars: false,
+                allow_copy: true,
+                tab_autocomplete: false,
+                allow_tab_indent: false,
+            };
+            let mut changed = false;
+            if let Some(DialogType::WorkspaceSwitcher { ref mut input }) =
+                self.state.active_dialog
+                && matches!(
+                    input.handle_keystroke(keystroke, cx, &opts),
+                    TextInputKeyOutcome::Changed
+                )
+            {
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
+            return;
+        }
+
+        // Multi-key chords (`g h`, `g d`, `g c`, `g p`, `g g`) & KeybindingProfile (`Vim` / `Orthodox`)
+        if self.state.active_dialog.is_none()
+            && !self.is_any_text_input_active()
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform
+        {
+            let k = keystroke.key.as_str().to_ascii_lowercase();
+            let profile = self
+                .state
+                .settings
+                .read(cx)
+                .config()
+                .preferences
+                .keybinding_profile;
+
+            // Resolve pending chord within 800 ms window
+            if let Some((lead, at)) = self.state.pending_chord.take()
+                && at.elapsed() <= std::time::Duration::from_millis(800)
+            {
+                match (lead.as_str(), k.as_str()) {
+                    ("g", "h") => {
+                        self.navigate(crate::core::path_util::FilesPath::new("Home"), cx);
+                        return;
+                    }
+                    ("g", "d") => {
+                        if let Some(dir) = dirs::download_dir() {
+                            self.navigate(crate::core::path_util::FilesPath::new(dir), cx);
+                        }
+                        return;
+                    }
+                    ("g", "c") => {
+                        if let Some(dir) = dirs::document_dir() {
+                            self.navigate(crate::core::path_util::FilesPath::new(dir), cx);
+                        }
+                        return;
+                    }
+                    ("g", "p") => {
+                        if let Some(dir) = dirs::picture_dir() {
+                            self.navigate(crate::core::path_util::FilesPath::new(dir), cx);
+                        }
+                        return;
+                    }
+                    ("g", "g") => {
+                        let pane_focus = self.state.active_pane_focus();
+                        let v = self.state.pane_view_mut(pane_focus);
+                        if !v.items.is_empty() {
+                            v.selected_indices.clear();
+                            v.selected_indices.insert(0);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    ("d", "d") if profile == crate::config::config::KeybindingProfile::Vim => {
+                        self.delete_selected(cx);
+                        return;
+                    }
+                    ("y", "y") if profile == crate::config::config::KeybindingProfile::Vim => {
+                        self.copy_selected(cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+
+            if k == "g" && !keystroke.modifiers.shift {
+                self.state.pending_chord = Some(("g".to_string(), std::time::Instant::now()));
+                return;
+            }
+
+            if profile == crate::config::config::KeybindingProfile::Vim {
+                match k.as_str() {
+                    "j" | "k" => {
+                        let delta: isize = if k == "j" { 1 } else { -1 };
+                        let pane_focus = self.state.active_pane_focus();
+                        let v = self.state.pane_view_mut(pane_focus);
+                        let count = v.items.len();
+                        if count > 0 {
+                            let cur = v.selected_indices.iter().next().copied().unwrap_or(0) as isize;
+                            let next = (cur + delta).clamp(0, (count - 1) as isize) as usize;
+                            v.selected_indices.clear();
+                            v.selected_indices.insert(next);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    "h" => {
+                        self.navigate_up(cx);
+                        return;
+                    }
+                    "l" => {
+                        let pane_focus = self.state.active_pane_focus();
+                        let target = self
+                            .state
+                            .pane_view(pane_focus)
+                            .selected_indices
+                            .iter()
+                            .next()
+                            .and_then(|&idx| self.state.pane_view(pane_focus).items.get(idx))
+                            .map(|it| it.path.clone());
+                        if let Some(p) = target {
+                            self.navigate(p, cx);
+                        }
+                        return;
+                    }
+                    "d" => {
+                        self.state.pending_chord = Some(("d".to_string(), std::time::Instant::now()));
+                        return;
+                    }
+                    "y" => {
+                        self.state.pending_chord = Some(("y".to_string(), std::time::Instant::now()));
+                        return;
+                    }
+                    "p" => {
+                        self.paste(cx);
+                        return;
+                    }
+                    "/" => {
+                        let pane_focus = self.state.active_pane_focus();
+                        self.state.pane_view_mut(pane_focus).show_filter_bar = true;
+                        cx.notify();
+                        return;
+                    }
+                    ":" => {
+                        self.open_command_palette(cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            } else if profile == crate::config::config::KeybindingProfile::Orthodox {
+                match k.as_str() {
+                    "f3" => {
+                        self.toggle_preview_pane(cx);
+                        return;
+                    }
+                    "f7" => {
+                        self.state.active_dialog = Some(DialogType::AddItem {
+                            is_folder: true,
+                            input: crate::ui::components::text_input::TextInputState::new(""),
+                        });
+                        cx.notify();
+                        return;
+                    }
+                    "f8" => {
+                        self.delete_selected(cx);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         // Ctrl+B toggles read-only Branch View (flat recursive folder listing)
         if self.state.active_dialog.is_none()
             && !self.is_any_text_input_active()

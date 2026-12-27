@@ -625,9 +625,25 @@ pub struct UserPreferences {
     /// Show a floating XYplorer-style hover box preview card when hovering files.
     #[serde(default)]
     pub show_hover_preview: bool,
+    /// Keybinding profile (`standard`, `vim`, or `orthodox`).
+    #[serde(default)]
+    pub keybinding_profile: KeybindingProfile,
     /// Tint filenames by extension category in Details view.
     #[serde(default)]
     pub color_filter_extensions: bool,
+    /// User-defined shell/script hooks for context menu actions and Inspector rows.
+    #[serde(default)]
+    pub custom_hooks: Vec<files_core::hooks::CustomHook>,
+}
+
+/// Keyboard interaction profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeybindingProfile {
+    #[default]
+    Standard,
+    Vim,
+    Orthodox,
 }
 
 impl Default for UserPreferences {
@@ -670,6 +686,8 @@ impl Default for UserPreferences {
             show_age_indicators: false,
             show_hover_preview: false,
             color_filter_extensions: false,
+            keybinding_profile: KeybindingProfile::Standard,
+            custom_hooks: Vec::new(),
         }
     }
 }

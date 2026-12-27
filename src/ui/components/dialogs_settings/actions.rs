@@ -9,6 +9,33 @@ impl crate::ui::components::dialogs::DialogsView {
         // 1. Mouse Combinations & Click Gestures Expander
         let mouse_items: Vec<AnyElement> = vec![
             Self::settings_expander_row(
+                "Keybinding Profile",
+                Some("Choose Standard (Explorer), Vim (j/k/h/l, dd, yy, /, :), or Orthodox (F3/F7/F8)"),
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .flex_wrap()
+                    .children(
+                        [
+                            (crate::config::config::KeybindingProfile::Standard, "Standard"),
+                            (crate::config::config::KeybindingProfile::Vim, "Vim"),
+                            (crate::config::config::KeybindingProfile::Orthodox, "Orthodox"),
+                        ]
+                        .into_iter()
+                        .map(|(prof, lbl)| {
+                            let v = view.clone();
+                            let active = config.preferences.keybinding_profile == prof;
+                            Self::build_compact_btn(lbl, active, move |_, _, cx| {
+                                v.update(cx, |this, cx| {
+                                    this.set_keybinding_profile(prof, cx);
+                                });
+                            })
+                        }),
+                    ),
+            )
+            .into_any_element(),
+            Self::settings_expander_row(
                 "Middle-click on folder, breadcrumb, or sidebar item",
                 Some("Action performed when middle-clicking a folder with the mouse wheel button"),
                 div()

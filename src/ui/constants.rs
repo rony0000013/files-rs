@@ -253,14 +253,22 @@ impl ThemePalette {
         };
 
         let (mut preset_dark_bg, mut preset_accent, mut preset_accent_light) =
-            match appearance.theme_preset.as_str() {
-                "Cool Blue" => (0x132235u32, 0x3B9EFFu32, 0x70B8FFu32),
-                "Emerald" => (0x132A22u32, 0x10B981u32, 0x34D399u32),
-                "Amethyst" => (0x241734u32, 0xA855F7u32, 0xC084FCu32),
-                "Sunset Gold" => (0x2B2114u32, 0xF59E0Bu32, 0xFBBF24u32),
-                "Crimson" => (0x2D161Bu32, 0xEF4444u32, 0xF87171u32),
-                "Slate" => (0x1E242Bu32, 0x64748Bu32, 0x94A3B8u32),
-                _ => (0x191919u32, 0x0078D4u32, 0x60CDFFu32),
+            if let Some(pack) =
+                files_core::theme_pack::find_builtin_theme_pack(&appearance.theme_preset)
+            {
+                let bg = Self::parse_hex_rgb(&pack.bg_main_hex).unwrap_or(0x191919);
+                let accent = Self::parse_hex_rgb(&pack.accent_hex).unwrap_or(0x0078D4);
+                (bg, accent, accent)
+            } else {
+                match appearance.theme_preset.as_str() {
+                    "Cool Blue" => (0x132235u32, 0x3B9EFFu32, 0x70B8FFu32),
+                    "Emerald" => (0x132A22u32, 0x10B981u32, 0x34D399u32),
+                    "Amethyst" => (0x241734u32, 0xA855F7u32, 0xC084FCu32),
+                    "Sunset Gold" => (0x2B2114u32, 0xF59E0Bu32, 0xFBBF24u32),
+                    "Crimson" => (0x2D161Bu32, 0xEF4444u32, 0xF87171u32),
+                    "Slate" => (0x1E242Bu32, 0x64748Bu32, 0x94A3B8u32),
+                    _ => (0x191919u32, 0x0078D4u32, 0x60CDFFu32),
+                }
             };
 
         if let Some(hex) = appearance.custom_accent_hex.as_deref().and_then(Self::parse_hex_rgb) {

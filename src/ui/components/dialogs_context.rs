@@ -118,6 +118,7 @@ impl crate::ui::components::dialogs::DialogsView {
             ctx_show_edit_tags,
             move_shell_extensions_to_submenu,
             show_flatten_options,
+            custom_hooks,
         ) = {
             let cfg = settings.read(_cx).config();
             let p = &cfg.preferences;
@@ -135,6 +136,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 p.ctx_show_edit_tags,
                 p.move_shell_extensions_to_submenu,
                 cfg.experimental.show_flatten_options,
+                p.custom_hooks.clone(),
             )
         };
         let inline_classic = expanded || !move_shell_extensions_to_submenu;
@@ -419,6 +421,76 @@ impl crate::ui::components::dialogs::DialogsView {
                                         this.close_dialog(cx);
                                     });
                                 }
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+            }
+
+            // Custom shell hooks matching the selected item (P3.5)
+            if !is_multi
+                && let Some(ref p) = selected_path
+            {
+                let matching_hooks: Vec<files_core::hooks::CustomHook> = custom_hooks
+                    .iter()
+                    .filter(|h| {
+                        h.kind == files_core::hooks::HookKind::ContextAction
+                            && h.matches_path(p.as_path())
+                    })
+                    .cloned()
+                    .collect();
+                for hook in matching_hooks {
+                    let label = hook.name.clone();
+                    let target_path = p.as_path().to_path_buf();
+                    let v_hook = v_close.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E943}",
+                            &label,
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                let h = hook.clone();
+                                let tp = target_path.clone();
+                                v_hook.update(cx, |this, cx| {
+                                    this.close_dialog(cx);
+                                    let name_ok = h.name.clone();
+                                    let name_err = h.name.clone();
+                                    let bg = cx
+                                        .background_executor()
+                                        .spawn(async move { h.execute_for_path(&tp) });
+                                    cx.spawn(move |weak: WeakEntity<crate::app::AppWindow>, cx: &mut AsyncApp| {
+                                        let mut async_cx = cx.clone();
+                                        async move {
+                                            let res = bg.await;
+                                            let _ = weak.update(&mut async_cx, |this, cx| {
+                                                match res {
+                                                    Ok(out) => {
+                                                        let msg = if out.is_empty() {
+                                                            format!("Hook '{name_ok}' completed")
+                                                        } else {
+                                                            format!("{name_ok}: {out}")
+                                                        };
+                                                        this.push_toast(
+                                                            msg,
+                                                            crate::ui::components::status_center::ToastSeverity::Success,
+                                                            cx,
+                                                        );
+                                                    }
+                                                    Err(err) => {
+                                                        this.push_toast(
+                                                            format!("{name_err} failed: {err}"),
+                                                            crate::ui::components::status_center::ToastSeverity::Error,
+                                                            cx,
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                });
                             },
                         )
                         .into_any_element(),
