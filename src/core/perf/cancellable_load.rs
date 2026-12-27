@@ -32,6 +32,11 @@ impl CancellationToken {
         self.current.load(Ordering::Acquire) != self.generation
     }
 
+    /// Access the shared generation counter for passing into non-blocking workers.
+    pub fn shared_counter(&self) -> &AtomicU64 {
+        &self.current
+    }
+
     /// Get the generation for this token.
     pub fn generation(&self) -> u64 {
         self.generation

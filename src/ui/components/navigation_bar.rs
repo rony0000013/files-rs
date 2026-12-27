@@ -1761,6 +1761,7 @@ impl NavigationBarView {
             false,
             None,
             "always",
+            true,
         )
     }
 
@@ -1776,6 +1777,7 @@ impl NavigationBarView {
         keytips_visible: bool,
         highlighted_btn: Option<&str>,
         status_center_visibility: &str,
+        show_shelf_button: bool,
     ) -> impl IntoElement {
         let v_sidebar_toggle = view.clone();
         let v_back = view.clone();
@@ -1784,6 +1786,7 @@ impl NavigationBarView {
         let v_forward_rc = view.clone();
         let v_up = view.clone();
         let v_refresh = view.clone();
+        let v_shelf = view.clone();
         let v_bell = view.clone();
 
         let address_bar_pill = {
@@ -2567,6 +2570,27 @@ impl NavigationBarView {
                     )),
             )
             .child(address_bar_pill)
+            .children(if show_shelf_button {
+                Some(Self::render_nav_btn_with_tooltip(
+                    "nav-shelf-toggle",
+                    "\u{E8F1}",
+                    "Toggle Shelf Pane",
+                    None,
+                    true,
+                    highlighted_btn == Some("nav-shelf-toggle"),
+                    None,
+                    keytips_visible,
+                    view.clone(),
+                    move |_, _, cx| {
+                        v_shelf.update(cx, |this, cx| {
+                            this.toggle_shelf_pane(cx);
+                        });
+                    },
+                    None,
+                ))
+            } else {
+                None
+            })
             .children({
                 let show_bell = match status_center_visibility {
                     "never" => false,

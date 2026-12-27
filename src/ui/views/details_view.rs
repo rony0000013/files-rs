@@ -565,6 +565,24 @@ impl MainView {
             }
         }
 
+        // Trailing empty meta-column (File Pilot v0.8 parity): gives effortless
+        // right-click space on the right of Details rows to open the background menu.
+        let v_bg_trail = view_row.clone();
+        row_children.push(
+            div()
+                .flex_1()
+                .min_w(px(24.0))
+                .h_full()
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    v_bg_trail.update(cx, |this, cx| {
+                        this.clear_selection(cx);
+                        this.show_context_menu(None, ev.position, window, cx);
+                    });
+                })
+                .into_any_element(),
+        );
+
         row.children(row_children).into_any_element()
     }
 

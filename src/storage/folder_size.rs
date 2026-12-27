@@ -187,6 +187,18 @@ pub fn refresh_changed_branch_background(changed_path: PathBuf) {
 /// Blocking dust-style parallel recursive walk with bottom-up subtree caching and in-flight
 /// deduplication. Call from a background thread, never from `render()`.
 pub fn compute_and_store(dir: &Path) -> u64 {
+    compute_and_store_cancellable(dir, None).unwrap_or(0)
+}
+
+/// Cancellable variant of [`compute_and_store`] that aborts early without caching partial
+/// totals when `cancel` fires.
+pub fn compute_and_store_cancellable(
+    dir: &Path,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Option<u64> {
+    if cancel.is_some_and(|c| c()) {
+        return None;
+    }
     ensure_persistent_cache_loaded();
 
     let key = normalize_key(dir);
@@ -199,8 +211,11 @@ pub fn compute_and_store(dir: &Path) -> u64 {
             && current_sig != 0
             && entry.sig == current_sig
         {
-            return entry.size;
+            return Some(entry.size);
         }
+    }
+    if cancel.is_some_and(|c| c()) {
+        return None;
     }
     // Deduplicate concurrent walks of the exact same directory.
     struct InFlightGuard(PathBuf);
@@ -214,7 +229,7 @@ pub fn compute_and_store(dir: &Path) -> u64 {
         if !acquired {
             std::thread::sleep(std::time::Duration::from_millis(25));
             if let Some(sz) = peek_cached_size(dir) {
-                return sz;
+                return Some(sz);
             }
             None
         } else {
@@ -225,6 +240,9 @@ pub fn compute_and_store(dir: &Path) -> u64 {
     let sequential = crate::platform::drives::is_rotational_drive(dir);
     let collected = Mutex::new(Vec::<(PathBuf, CacheEntry)>::with_capacity(256));
     let total = walk_parallel_bottom_up(dir, 0, false, sequential, &collected, None);
+    if cancel.is_some_and(|c| c()) {
+        return None;
+    }
 
     // Batch-insert all discovered subfolder sizes + root size in a single write lock.
     {
@@ -256,7 +274,7 @@ pub fn compute_and_store(dir: &Path) -> u64 {
     }
 
     maybe_persist_cache_throttled();
-    total
+    Some(total)
 }
 
 /// Bounded worker pool for folder-size walks.

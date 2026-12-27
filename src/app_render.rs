@@ -324,8 +324,28 @@ impl Render for AppWindow {
             None
         };
 
+        let effective_folder_bg = if state.main_view.folder_background.image_path.is_some() {
+            state.main_view.folder_background.clone()
+        } else {
+            let appearance = &state.settings.read(cx).config().appearance;
+            let global_bg = appearance
+                .background_image_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.exists())
+                .map(crate::core::path_util::FilesPath::new);
+            let mut bg = state.main_view.folder_background.clone();
+            if global_bg.is_some() {
+                bg.image_path = global_bg;
+                bg.opacity = appearance.background_image_opacity.clamp(0.05, 1.0);
+            }
+            bg
+        };
+
         let main_content = AppBackground::build(
-            &state.main_view.folder_background,
+            &effective_folder_bg,
             mica_enabled,
             mica_alt,
             mica_geo.clone(),
@@ -509,6 +529,12 @@ impl Render for AppWindow {
                                                     .appearance
                                                     .status_center_visibility
                                                     .as_str(),
+                                                state
+                                                    .settings
+                                                    .read(cx)
+                                                    .config()
+                                                    .appearance
+                                                    .show_shelf_button,
                                             ))
                                     })
                                     .child({

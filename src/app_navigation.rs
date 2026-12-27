@@ -1334,9 +1334,15 @@ impl AppWindow {
                                 if token_sz.is_cancelled() {
                                     break;
                                 }
-                                let sz = crate::storage::folder_size::compute_and_store(
-                                    fp.as_path(),
-                                );
+                                let is_cancelled = || token_sz.is_cancelled();
+                                let Some(sz) =
+                                    crate::storage::folder_size::compute_and_store_cancellable(
+                                        fp.as_path(),
+                                        Some(&is_cancelled),
+                                    )
+                                else {
+                                    break;
+                                };
                                 out.push((idx, fp, sz));
                             }
                             let _ = tx.send(out);

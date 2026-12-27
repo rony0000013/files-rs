@@ -137,13 +137,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 cfg.experimental.show_flatten_options,
             )
         };
-        let _ = (
-            ctx_show_open_in_new_tab,
-            ctx_show_open_in_new_window,
-            ctx_show_open_in_new_pane,
-            ctx_show_copy_path,
-            move_shell_extensions_to_submenu,
-        );
+        let inline_classic = expanded || !move_shell_extensions_to_submenu;
         // Files shows different menus for file / folder / multi-select.
         let is_multi = selected_count > 1;
         // Clone view for closures
@@ -304,10 +298,11 @@ impl crate::ui::components::dialogs::DialogsView {
             if !is_multi {
                 items.push(Self::context_menu_row("\u{E197}", "Open", MenuTrailing::None, {
                     let path = selected_path.clone();
+                    let v = v_open.clone();
                     move |_, _, cx| {
                         if let Some(ref p) = path {
                             let path = p.clone();
-                            v_open.update(cx, |this, cx| {
+                            v.update(cx, |this, cx| {
                                 this.navigate(path, cx);
                                 this.close_dialog(cx);
                             });
@@ -353,17 +348,98 @@ impl crate::ui::components::dialogs::DialogsView {
             }).into_any_element());
             items_acc_h += 32.0;
 
-            // Copy item path (Ctrl+Shift+C)
-            items.push(Self::context_menu_row("\u{F413}", "Copy item path", MenuTrailing::Hint("Ctrl+Shift+C"), {
-                let v = v_copypath.clone();
-                move |_, _, cx| {
-                    v.update(cx, |this, cx| {
-                        this.copy_item_path(cx);
-                        this.close_dialog(cx);
-                    });
+            // Open in new tab / window / pane (folder, single)
+            if !is_multi && is_dir {
+                if ctx_show_open_in_new_tab {
+                    let v = v_open.clone();
+                    let path = selected_path.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E710}",
+                            "Open in new tab",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                if let Some(ref p) = path {
+                                    let p = p.clone();
+                                    v.update(cx, |this, cx| {
+                                        this.open_in_new_tab(p, cx);
+                                        this.close_dialog(cx);
+                                    });
+                                }
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
                 }
-            }).into_any_element());
-            items_acc_h += 32.0;
+                if ctx_show_open_in_new_window {
+                    let v = v_open.clone();
+                    let path = selected_path.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E8A7}",
+                            "Open in new window",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                if let Some(ref p) = path {
+                                    let p = p.clone();
+                                    v.update(cx, |this, cx| {
+                                        this.open_in_new_window(p, cx);
+                                        this.close_dialog(cx);
+                                    });
+                                }
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+                if ctx_show_open_in_new_pane {
+                    let v = v_open.clone();
+                    let path = selected_path.clone();
+                    items.push(
+                        Self::context_menu_row(
+                            "\u{E90E}",
+                            "Open in new pane",
+                            MenuTrailing::None,
+                            move |_, _, cx| {
+                                if let Some(ref p) = path {
+                                    let p = p.clone();
+                                    v.update(cx, |this, cx| {
+                                        if this.state.main_view.pane_type
+                                            != crate::ui::views::main_view::PaneType::Dual
+                                        {
+                                            this.toggle_dual_pane(cx);
+                                        }
+                                        this.navigate_pane(
+                                            p,
+                                            crate::core::navigation_manager::PaneFocus::Secondary,
+                                            cx,
+                                        );
+                                        this.close_dialog(cx);
+                                    });
+                                }
+                            },
+                        )
+                        .into_any_element(),
+                    );
+                    items_acc_h += 32.0;
+                }
+            }
+
+            // Copy item path (Ctrl+Shift+C)
+            if ctx_show_copy_path {
+                items.push(Self::context_menu_row("\u{F413}", "Copy item path", MenuTrailing::Hint("Ctrl+Shift+C"), {
+                    let v = v_copypath.clone();
+                    move |_, _, cx| {
+                        v.update(cx, |this, cx| {
+                            this.copy_item_path(cx);
+                            this.close_dialog(cx);
+                        });
+                    }
+                }).into_any_element());
+                items_acc_h += 32.0;
+            }
 
             // Create folder with selection
             if ctx_show_create_folder_with_selection {
@@ -954,7 +1030,7 @@ impl crate::ui::components::dialogs::DialogsView {
             {
                 let row_y = items_acc_h;
                 let showmore_off = row_y;
-                if !expanded {
+                if !inline_classic {
                     submenu_offsets.insert(SubmenuKind::ShowMore, row_y);
                     let v_click = v_sub.clone();
                     items.push(Self::submenu_row(
@@ -1348,7 +1424,7 @@ impl crate::ui::components::dialogs::DialogsView {
             {
                 let row_y = items_acc_h;
                 let showmore_off = row_y;
-                if !expanded {
+                if !inline_classic {
                     submenu_offsets.insert(SubmenuKind::ShowMore, row_y);
                     let v_click = v_sub.clone();
                     items.push(Self::submenu_row(
