@@ -174,6 +174,13 @@ pub fn format_system_time(time: Option<SystemTime>) -> String {
         }
     }
     let total_secs = dur.as_secs();
+    thread_local! {
+        static DATE_STR_CACHE: std::cell::RefCell<rustc_hash::FxHashMap<(u64, u8), String>> =
+            std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+    }
+    if let Some(hit) = DATE_STR_CACHE.with(|c| c.borrow().get(&(total_secs, mode)).cloned()) {
+        return hit;
+    }
     let days = (total_secs / 86_400) as i64 + 719_468;
     let rem_secs = total_secs % 86_400;
     let hours = rem_secs / 3600;
@@ -190,11 +197,19 @@ pub fn format_system_time(time: Option<SystemTime>) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
 
-    match mode {
+    let formatted = match mode {
         1 => format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, m, d, hours, minutes, seconds),
         2 => format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", year, m, d, hours, minutes, seconds),
         _ => format!("{:04}-{:02}-{:02} {:02}:{:02}", year, m, d, hours, minutes),
-    }
+    };
+    DATE_STR_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= 1_024 {
+            map.clear();
+        }
+        map.insert((total_secs, mode), formatted.clone());
+    });
+    formatted
 }
 
 pub use files_core::natural_sort::natural_cmp;

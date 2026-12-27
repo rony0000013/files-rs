@@ -727,25 +727,6 @@ impl MainView {
             .into_any_element()
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn render_info_content(item: &FileItem) -> impl IntoElement {
-        let type_label = if matches!(item.file_type, FileType::Directory) {
-            "File folder"
-        } else {
-            "File"
-        };
-        let size_str = format_size(item.size);
-
-        div()
-            .flex_col()
-            .gap(px(8.0))
-            .w_full()
-            .child(info_row("Name", &item.name))
-            .child(info_row("Type", type_label))
-            .child(info_row("Size", &size_str))
-            .child(info_row("Path", &item.path.to_string_lossy()))
-    }
-
     /// Rich `Files-community` Details Tab (100% non-blocking: reads from `state.details_cache`).
     /// File-type metadata card for the Details tab, driven by the current
     /// preview content. Properties live here — the Preview tab shows content.

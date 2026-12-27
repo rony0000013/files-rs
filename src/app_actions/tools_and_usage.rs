@@ -1729,15 +1729,51 @@ impl AppWindow {
     pub fn toggle_terminal_drawer(&mut self, cx: &mut Context<Self>) {
         self.state.terminal_drawer_open = !self.state.terminal_drawer_open;
         self.state.terminal_drawer_focused = self.state.terminal_drawer_open;
-        if self.state.terminal_drawer_open && self.state.pty_session.is_none() {
-            let cwd = self.state.active_view().primary_path.as_path().to_path_buf();
-            match crate::core::pty_terminal::PtyTerminalSession::spawn(&cwd) {
-                Ok(sess) => {
-                    self.state.pty_session = Some(sess);
+        if self.state.terminal_drawer_open {
+            if self.state.pty_session.is_none() {
+                let cwd = self.state.active_view().primary_path.as_path().to_path_buf();
+                match crate::core::pty_terminal::PtyTerminalSession::spawn(&cwd) {
+                    Ok(sess) => {
+                        self.state.pty_session = Some(sess);
+                    }
+                    Err(e) => {
+                        tracing::warn!("PTY spawn unavailable, falling back to command runner: {e}");
+                    }
                 }
-                Err(e) => {
-                    tracing::warn!("PTY spawn unavailable, falling back to command runner: {e}");
-                }
+            }
+            // Event-driven 60 ms watcher replaces unconditional 165 Hz idle spin.
+            if self.state.pty_session.is_some() {
+                let weak = cx.weak_entity();
+                let mut async_cx = cx.to_async();
+                let bg_exec = cx.background_executor().clone();
+                cx.foreground_executor()
+                    .spawn(async move {
+                        let mut last_ver = u64::MAX;
+                        loop {
+                            bg_exec.timer(std::time::Duration::from_millis(60)).await;
+                            let keep_going = weak
+                                .update(&mut async_cx, |this, cx| {
+                                    if !this.state.terminal_drawer_open {
+                                        return false;
+                                    }
+                                    if let Some(ref pty) = this.state.pty_session {
+                                        let v = pty.version();
+                                        if v != last_ver {
+                                            last_ver = v;
+                                            cx.notify();
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                })
+                                .unwrap_or(false);
+                            if !keep_going {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
             }
         }
         cx.notify();

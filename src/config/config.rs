@@ -1333,15 +1333,47 @@ impl AppConfig {
 
     /// Save current settings to disk atomically.
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let path = Self::config_path();
+        let json = serde_json::to_string_pretty(self)?;
+
+        #[cfg(not(test))]
+        {
+            static WRITER_TX: std::sync::OnceLock<
+                std::sync::mpsc::Sender<(PathBuf, String)>,
+            > = std::sync::OnceLock::new();
+            let tx = WRITER_TX.get_or_init(|| {
+                let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+                let _ = std::thread::Builder::new()
+                    .name("files-rs-config-writer".to_string())
+                    .spawn(move || {
+                        while let Ok(mut latest) = rx.recv() {
+                            // Coalesce rapid back-to-back writes so only the newest snapshot hits disk.
+                            while let Ok(newer) = rx.try_recv() {
+                                latest = newer;
+                            }
+                            if let Err(e) = Self::write_atomic(&latest.0, &latest.1) {
+                                tracing::warn!("Background settings save failed: {e}");
+                            }
+                        }
+                    });
+                tx
+            });
+            if tx.send((path.clone(), json.clone())).is_ok() {
+                return Ok(());
+            }
+        }
+
+        Self::write_atomic(&path, &json)
+    }
+
+    fn write_atomic(path: &PathBuf, json: &str) -> Result<(), Box<dyn std::error::Error>> {
         use std::io::Write;
         static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = Self::config_path();
 
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
 
-        let json = serde_json::to_string_pretty(self)?;
         let seq = SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_name = format!("settings.{}.{}.tmp", std::process::id(), seq);
         let tmp_path = path.with_file_name(tmp_name);
@@ -1359,7 +1391,7 @@ impl AppConfig {
 
         let mut last_err = None;
         for attempt in 0..3 {
-            match fs::rename(&tmp_path, &path) {
+            match fs::rename(&tmp_path, path) {
                 Ok(()) => {
                     tracing::info!("Settings saved to {:?}", path);
                     return Ok(());

@@ -1172,7 +1172,6 @@ impl Render for AppWindow {
             || state.main_view.peek_bouncy_scroll.animating
             || state.main_view.peek_bouncy_scroll.post_settle_cooldown > 0
             || state.main_view.video_playing
-            || (state.terminal_drawer_open && state.pty_session.is_some())
             || state.main_view.side_pane_resize_start_x.is_some()
             || self.state.highlighted_button.is_some()
         {
