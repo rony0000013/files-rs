@@ -90,6 +90,9 @@ cargo test --release --lib ui::components::bouncy_scroll::tests
 | **Filename Sort (`helpers.rs`)** | `a.name.to_lowercase().cmp(&b.name.to_lowercase())` (2 heap allocations per compare, ASCII order) | Zero-allocation `natural_cmp` (`file2.txt < file10.txt`) | **Zero heap allocations during sort** |
 | **Settings Persistence (`config.rs`)** | Synchronous `sync_all()` NTFS flush on UI thread across 60+ call sites | Dedicated coalesced background writer thread (`08d127a`) | **Eliminated 30–180 ms UI stalls on toggle/resize** |
 | **`F4` Terminal Idle Pacing (`app_render.rs`)** | Unconditional `request_animation_frame()` while drawer open (165 Hz spin) | Event-driven 60 ms PTY version watcher (`08d127a`) | **0 Hz idle redraws when terminal is quiet** |
+| **Archive Path Check (`archive_service.rs`)** | 2 heap `String` allocations per ancestor (`to_ascii_lowercase()`) | Zero-alloc `ArchiveFormat::detect_name` + `.` early exit | **`37.8x` faster (`95.54 ms` → `2.529 ms` / 100k paths)** |
+| **Item Tags Lookup (`main_view.rs`)** | Per-miss `format!("{}/{}")` heap allocation + redundant lookup | Thread-local scratch `String` buffer + duplicate-key skip | **`3.3x` faster (`11.60 ms` → `3.52 ms` / 50k lookups)** |
+| **Sidebar Config Saves (`sidebar_state.rs`)** | Synchronous `AppConfig::load()` disk read/parse on every resize/toggle | In-memory `AppConfig::load_cached()` synced on `load()` & `save()` | **Eliminated synchronous `settings.json` reads on UI thread** |
 
 ---
 
@@ -105,13 +108,15 @@ cargo test --release --lib ui::components::bouncy_scroll::tests
 | **`visible_items_rc()` cache hit (50k)** | **`1.27 ms`** (10k calls) | **`127 ns/call`** |
 | **Group By (10k items)** | **`0.32 ms`** Name · **`0.36 ms`** Size · **`0.66 ms`** Date · **`1.03 ms`** Type | Windowed virtualized groups |
 | **`natural_cmp` (50k compares)** | **`1.17 ms`** | Zero heap allocations |
-| **`format_system_time` (50k)** | **`13.90 ms`** | Pre-cache baseline (further cut by `08d127a`) |
-| **`format_size` (50k)** | **`5.23 ms`** | — |
-| **`display_name` zero-alloc (50k)** | **`0.50 ms`** | — |
-| **`ThumbnailCache` 10k ops (LRU 4,096)** | **`18.83 ms`** | Bounded memory |
-| **`BouncyScrollState::tick_spring` (10k frames)** | **`0.035 ms`** | **`3.5 ns/frame`** @ 144 Hz |
-| **Archive path check (100k paths)** | **`95.54 ms`** | `955.4 ns/op` lexical |
-| **`GitService::get_directory_statuses`** | **`17.01 ms`** | Single-pass `repo.statuses` |
+| **`format_system_time` (50k)** | **`13.46 ms`** | Bounded thread-local `FxHashMap` cache |
+| **`format_size` (50k)** | **`9.93 ms`** | — |
+| **`item_tags` empty-cache (50k)** | **`0.90 ms`** | Fast empty-cache skip |
+| **`item_tags` populated-cache (50k)** | **`3.52 ms`** | Zero-alloc scratch buffer (**`3.3x`** faster than `11.60 ms`) |
+| **`display_name` zero-alloc (50k)** | **`0.44 ms`** | — |
+| **`ThumbnailCache` 10k ops (LRU 4,096)** | **`17.60 ms`** | Bounded memory |
+| **`BouncyScrollState::tick_spring` (10k frames)** | **`0.042 ms`** | **`4.2 ns/frame`** @ 144 Hz |
+| **Archive path check (100k paths)** | **`2.529 ms`** | **`25.3 ns/op`** zero-alloc lexical (**`37.8x`** faster than `95.54 ms`) |
+| **`GitService::get_directory_statuses`** | **`19.52 ms`** | Single-pass `repo.statuses` |
 
 ---
 

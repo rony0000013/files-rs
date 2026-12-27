@@ -18,6 +18,12 @@ use zip::write::FileOptions;
 use zip::ZipWriter;
 
 /// Supported archive and compressed stream formats.
+#[inline]
+fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.as_bytes()[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
     Zip,
@@ -72,46 +78,116 @@ impl ArchiveFormat {
         }
     }
 
-    pub fn detect(path: &Path) -> Option<Self> {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|s| s.to_ascii_lowercase())?;
+    /// Zero-allocation archive format detection from a single path segment / file name.
+    pub fn detect_name(name: &str) -> Option<Self> {
+        let dot = name.rfind('.')?;
+        if dot == 0 {
+            return None;
+        }
+        let ext = &name[dot + 1..];
+        let stem = &name[..dot];
 
-        // Compound TAR extensions first
-        if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-            return Some(Self::TarGz);
-        }
-        if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz") {
-            return Some(Self::TarBz2);
-        }
-        if name.ends_with(".tar.xz") || name.ends_with(".txz") {
-            return Some(Self::TarXz);
-        }
-        if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
-            return Some(Self::TarZst);
-        }
-        if name.ends_with(".tar.lzma") || name.ends_with(".tlz") {
-            return Some(Self::TarLzma);
-        }
-
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())?;
-
-        match ext.as_str() {
-            "zip" | "zipx" | "jar" | "war" | "apk" | "aab" | "ipa" | "whl" | "nupkg"
-            | "vsix" | "xpi" | "crx" | "cbz" | "epub" | "msix" | "appx" => Some(Self::Zip),
-            "7z" => Some(Self::SevenZ),
-            "tar" => Some(Self::Tar),
-            "gz" | "gzip" => Some(Self::Gzip),
-            "bz2" => Some(Self::Bzip2),
-            "xz" => Some(Self::Xz),
-            "zst" | "zstd" => Some(Self::Zstd),
-            "iso" => Some(Self::Iso),
+        match ext.len() {
+            2 => {
+                if ext.eq_ignore_ascii_case("gz") {
+                    if ends_with_ignore_ascii_case(stem, ".tar") {
+                        Some(Self::TarGz)
+                    } else {
+                        Some(Self::Gzip)
+                    }
+                } else if ext.eq_ignore_ascii_case("xz") {
+                    if ends_with_ignore_ascii_case(stem, ".tar") {
+                        Some(Self::TarXz)
+                    } else {
+                        Some(Self::Xz)
+                    }
+                } else if ext.eq_ignore_ascii_case("7z") {
+                    Some(Self::SevenZ)
+                } else {
+                    None
+                }
+            }
+            3 => {
+                if ext.eq_ignore_ascii_case("zip")
+                    || ext.eq_ignore_ascii_case("jar")
+                    || ext.eq_ignore_ascii_case("war")
+                    || ext.eq_ignore_ascii_case("apk")
+                    || ext.eq_ignore_ascii_case("aab")
+                    || ext.eq_ignore_ascii_case("ipa")
+                    || ext.eq_ignore_ascii_case("whl")
+                    || ext.eq_ignore_ascii_case("xpi")
+                    || ext.eq_ignore_ascii_case("crx")
+                    || ext.eq_ignore_ascii_case("cbz")
+                {
+                    Some(Self::Zip)
+                } else if ext.eq_ignore_ascii_case("tgz") {
+                    Some(Self::TarGz)
+                } else if ext.eq_ignore_ascii_case("bz2") {
+                    if ends_with_ignore_ascii_case(stem, ".tar") {
+                        Some(Self::TarBz2)
+                    } else {
+                        Some(Self::Bzip2)
+                    }
+                } else if ext.eq_ignore_ascii_case("tbz") {
+                    Some(Self::TarBz2)
+                } else if ext.eq_ignore_ascii_case("txz") {
+                    Some(Self::TarXz)
+                } else if ext.eq_ignore_ascii_case("zst") {
+                    if ends_with_ignore_ascii_case(stem, ".tar") {
+                        Some(Self::TarZst)
+                    } else {
+                        Some(Self::Zstd)
+                    }
+                } else if ext.eq_ignore_ascii_case("tlz") {
+                    Some(Self::TarLzma)
+                } else if ext.eq_ignore_ascii_case("tar") {
+                    Some(Self::Tar)
+                } else if ext.eq_ignore_ascii_case("iso") {
+                    Some(Self::Iso)
+                } else {
+                    None
+                }
+            }
+            4 => {
+                if ext.eq_ignore_ascii_case("zipx")
+                    || ext.eq_ignore_ascii_case("vsix")
+                    || ext.eq_ignore_ascii_case("epub")
+                    || ext.eq_ignore_ascii_case("msix")
+                    || ext.eq_ignore_ascii_case("appx")
+                {
+                    Some(Self::Zip)
+                } else if ext.eq_ignore_ascii_case("tbz2") {
+                    Some(Self::TarBz2)
+                } else if ext.eq_ignore_ascii_case("tzst") {
+                    Some(Self::TarZst)
+                } else if ext.eq_ignore_ascii_case("lzma") {
+                    if ends_with_ignore_ascii_case(stem, ".tar") {
+                        Some(Self::TarLzma)
+                    } else {
+                        None
+                    }
+                } else if ext.eq_ignore_ascii_case("gzip") {
+                    Some(Self::Gzip)
+                } else if ext.eq_ignore_ascii_case("zstd") {
+                    Some(Self::Zstd)
+                } else {
+                    None
+                }
+            }
+            5 => {
+                if ext.eq_ignore_ascii_case("nupkg") {
+                    Some(Self::Zip)
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
+    }
+
+    pub fn detect(path: &Path) -> Option<Self> {
+        let name = path.file_name().and_then(|n| n.to_str())?;
+        Self::detect_name(name)
     }
 
     /// Suggested base folder name when extracting into a subfolder (strips `.tar.gz`, etc.).
@@ -803,35 +879,41 @@ impl ArchiveService {
         if !Self::is_browsable_archive(path) {
             return false;
         }
-        let Some(ext) = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-        else {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             return true;
         };
-        !matches!(
-            ext.as_str(),
-            "jar"
-                | "war"
-                | "apk"
-                | "aab"
-                | "ipa"
-                | "whl"
-                | "nupkg"
-                | "vsix"
-                | "xpi"
-                | "crx"
-                | "cbz"
-                | "epub"
-                | "msix"
-                | "appx"
-        )
+        !(ext.eq_ignore_ascii_case("jar")
+            || ext.eq_ignore_ascii_case("war")
+            || ext.eq_ignore_ascii_case("apk")
+            || ext.eq_ignore_ascii_case("aab")
+            || ext.eq_ignore_ascii_case("ipa")
+            || ext.eq_ignore_ascii_case("whl")
+            || ext.eq_ignore_ascii_case("nupkg")
+            || ext.eq_ignore_ascii_case("vsix")
+            || ext.eq_ignore_ascii_case("xpi")
+            || ext.eq_ignore_ascii_case("crx")
+            || ext.eq_ignore_ascii_case("cbz")
+            || ext.eq_ignore_ascii_case("epub")
+            || ext.eq_ignore_ascii_case("msix")
+            || ext.eq_ignore_ascii_case("appx"))
     }
 
-    /// Purely lexical check (zero syscalls) that returns `true` only if `path`
-    /// or any of its ancestors has a browsable archive extension.
+    /// Purely lexical check (zero syscalls, zero heap allocations on UTF-8 paths)
+    /// that returns `true` only if `path` or any of its ancestors has a browsable
+    /// archive extension.
     pub fn has_archive_ancestor(path: &Path) -> bool {
+        if let Some(s) = path.to_str() {
+            if !s.as_bytes().contains(&b'.') {
+                return false;
+            }
+            for segment in s.split(['/', '\\']) {
+                if segment.as_bytes().contains(&b'.') && ArchiveFormat::detect_name(segment).is_some()
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
         for ancestor in path.ancestors() {
             if ancestor.as_os_str().is_empty() {
                 break;

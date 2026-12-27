@@ -7,6 +7,13 @@ use std::path::PathBuf;
 
 const CURRENT_CONFIG_VERSION: u32 = 2;
 
+static CACHED_CONFIG: std::sync::OnceLock<parking_lot::Mutex<Option<AppConfig>>> =
+    std::sync::OnceLock::new();
+
+fn cached_config_slot() -> &'static parking_lot::Mutex<Option<AppConfig>> {
+    CACHED_CONFIG.get_or_init(|| parking_lot::Mutex::new(None))
+}
+
 fn default_version() -> u32 {
     CURRENT_CONFIG_VERSION
 }
@@ -1250,6 +1257,14 @@ impl AppConfig {
             .is_some_and(|prefs| prefs.view_locked)
     }
 
+    /// Return an in-memory cached snapshot of `AppConfig`, loading from disk only once.
+    pub fn load_cached() -> Self {
+        if let Some(cfg) = cached_config_slot().lock().clone() {
+            return cfg;
+        }
+        Self::load()
+    }
+
     /// Load settings from disk, or return default if not found.
     pub fn load() -> Self {
         let path = Self::config_path();
@@ -1277,6 +1292,7 @@ impl AppConfig {
                                     reg.rebuild_cache();
                                 }
                                 tracing::info!("Loaded settings from {:?}", path);
+                                *cached_config_slot().lock() = Some(config.clone());
                                 return config;
                             }
                             Err(e) => {
@@ -1303,7 +1319,9 @@ impl AppConfig {
         }
 
         tracing::info!("Using default settings.");
-        Self::default()
+        let config = Self::default();
+        *cached_config_slot().lock() = Some(config.clone());
+        config
     }
 
     fn backup_corrupt_config(path: &std::path::Path) {
@@ -1333,6 +1351,7 @@ impl AppConfig {
 
     /// Save current settings to disk atomically.
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
+        *cached_config_slot().lock() = Some(self.clone());
         let path = Self::config_path();
         let json = serde_json::to_string_pretty(self)?;
 

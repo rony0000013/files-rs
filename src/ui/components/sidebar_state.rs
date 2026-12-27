@@ -319,7 +319,7 @@ pub struct SidebarState {
 
 impl SidebarState {
     pub fn new() -> Self {
-        let config = AppConfig::load();
+        let config = AppConfig::load_cached();
         let mut state = Self::default();
         state.reload_full(&config);
         state
@@ -672,7 +672,7 @@ impl SidebarState {
                 })
                 .collect();
         }
-        let cfg = AppConfig::load();
+        let cfg = AppConfig::load_cached();
         self.apply_section_item_orders(&cfg.sidebar.section_item_order);
     }
 
@@ -809,7 +809,7 @@ impl SidebarState {
     }
 
     pub fn save_width(&self) {
-        let mut config = AppConfig::load();
+        let mut config = AppConfig::load_cached();
         if !self.collapsed {
             config.sidebar.sidebar_width = Some(self.width);
         } else if self.previous_width >= UiConstants::SIDEBAR_WIDTH_MIN_RAW as f32 {
@@ -820,7 +820,7 @@ impl SidebarState {
     }
 
     pub fn save_section_order(&self) {
-        let mut config = AppConfig::load();
+        let mut config = AppConfig::load_cached();
         config.sidebar.section_order = Some(
             self.section_display_order
                 .iter()
@@ -839,7 +839,7 @@ impl SidebarState {
 
     /// Save the collapsed state of a section to config persistence.
     pub fn save_section_collapsed(&self) {
-        let mut config = AppConfig::load();
+        let mut config = AppConfig::load_cached();
         let mut map = std::collections::HashMap::new();
         for section in &self.sections {
             map.insert(format!("{:?}", section.id), section.collapsed);
@@ -1089,7 +1089,7 @@ impl SidebarState {
 
     /// Save hidden sections to config.
     fn save_hidden_sections(&self) {
-        let mut config = AppConfig::load();
+        let mut config = AppConfig::load_cached();
         config.sidebar.hidden_sections = Some(
             self.hidden_sections
                 .iter()
@@ -1647,7 +1647,7 @@ fn build_all_sections_with_config(config: &AppConfig) -> Vec<SidebarSectionData>
 }
 
 pub fn build_all_sections() -> Vec<SidebarSectionData> {
-    build_all_sections_with_config(&AppConfig::load())
+    build_all_sections_with_config(&AppConfig::load_cached())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

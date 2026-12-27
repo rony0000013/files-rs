@@ -163,17 +163,30 @@ impl MainViewState {
             {
                 return Some(tags.as_slice());
             }
-            let joined = format!(
-                "{}/{}",
-                self.primary_path
-                    .to_string_lossy()
-                    .trim_end_matches(['/', '\\']),
-                item.name
-            );
-            if let Some(tags) = self.tags_cache.get(&joined)
-                && !tags.is_empty()
-            {
-                return Some(tags.as_slice());
+            thread_local! {
+                static TAG_KEY_BUF: std::cell::RefCell<String> =
+                    std::cell::RefCell::new(String::with_capacity(256));
+            }
+            let found = TAG_KEY_BUF.with(|buf| {
+                let mut buf = buf.borrow_mut();
+                buf.clear();
+                buf.push_str(
+                    self.primary_path
+                        .to_string_lossy()
+                        .trim_end_matches(['/', '\\']),
+                );
+                buf.push('/');
+                buf.push_str(&item.name);
+                if buf.as_str() == path_str.as_ref() {
+                    return None;
+                }
+                self.tags_cache
+                    .get(buf.as_str())
+                    .filter(|tags| !tags.is_empty())
+                    .map(|tags| tags.as_slice())
+            });
+            if found.is_some() {
+                return found;
             }
         }
         if !item.tags.is_empty() {
