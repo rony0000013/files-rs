@@ -119,10 +119,15 @@ impl AppWindow {
         (visible_only, prioritized)
     }
 
-    /// Load Windows Shell icons & thumbnails in parallel across the persistent STA worker pool.
-    /// Modeled after Files-community's two-phase + pooled STA extraction pipeline:
-    /// 1. Fast disk/shell-cache lookup with `(size, mtime)` invalidation so newer files refresh.
-    /// 2. Parallel STA extraction for uncached videos/images/files, streaming results back fast.
+    /// Load Windows Shell icons & thumbnails in parallel across the two-tier priority STA worker pool.
+    ///
+    /// Fast path architecture:
+    /// 1. Phase A (sync, zero-syscall): resolve already-cached disk thumbnails and extension icons
+    ///    from in-memory indexes (`disk_thumb_exists_fast` / `get_ext_icon_cached`) immediately.
+    /// 2. Phase B (priority STA pool + async PNG writer): deduplicate missing extension icons,
+    ///    decode images via thread-local in-process WIC (`extract_image_wic`) with EXIF fast path,
+    ///    seed `RenderImage` directly into `BoundedImageCache` (skipping disk re-read/PNG decode),
+    ///    and persist PNGs off-thread via `enqueue_async_png_write`.
     pub fn load_icons(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
         {
@@ -150,13 +155,16 @@ impl AppWindow {
 
             let main_items = &self.state.main_view.items;
             let primary_len = main_items.len();
-            let (_, mut priority_items) =
+            let (visible_main, mut high_prio_items) =
                 Self::viewport_item_indices(&self.state.main_view, pane_w, 40);
+            let mut visible_set: rustc_hash::FxHashSet<usize> =
+                visible_main.into_iter().collect();
 
             if is_dual {
-                let (_, sec_prio) =
+                let (sec_vis, sec_prio) =
                     Self::viewport_item_indices(&self.state.secondary_view, pane_w, 32);
-                priority_items.extend(sec_prio.into_iter().map(|i| primary_len + i));
+                visible_set.extend(sec_vis.into_iter().map(|i| primary_len + i));
+                high_prio_items.extend(sec_prio.into_iter().map(|i| primary_len + i));
             }
 
             let sec_items = &self.state.secondary_view.items;
@@ -174,56 +182,61 @@ impl AppWindow {
             let icon_cache = self.state.icon_cache.clone();
             let icon_dir_index = self.state.icon_dir_index.clone();
             let in_flight = self.state.in_flight_thumbnails.clone();
+            let image_cache = self.state.image_cache.clone();
             let cancel = self.state.nav_cancel_guard.token();
+            let viewport_gen = self.state.viewport_thumb_gen.clone();
             let weak_entity = cx.weak_entity();
             let mut async_cx = cx.to_async();
 
-            // Trickle-fill: append up to 48 uncached items ahead of the cursor so
-            // off-screen items warm in the background while scrolling stays smooth.
-            let total = if is_dual {
-                primary_len + sec_items.len()
-            } else {
-                primary_len
-            };
-            if total > 0
-                && let Ok(cache) = icon_cache.lock() {
-                    let queued: std::collections::HashSet<usize> =
-                        priority_items.iter().copied().collect();
-                    let start = TRICKLE_CURSOR.load(Ordering::Relaxed) % total;
-                    let mut added = 0usize;
-                    let mut scanned = 0usize;
-                    while added < 48 && scanned < 4_096.min(total) {
-                        let idx = (start + scanned) % total;
-                        scanned += 1;
-                        if queued.contains(&idx) {
-                            continue;
-                        }
-                        if let Some(item) = item_at(idx)
-                            && !cache.contains(&item.path) {
-                                priority_items.push(idx);
-                                added += 1;
-                            }
-                    }
-                    TRICKLE_CURSOR.store(start + scanned, Ordering::Relaxed);
-                }
+            let pool = StaThumbnailPool::global();
 
-            // Filter out items already cached or currently in-flight on the STA pool.
-            let mut work_items: Vec<(FilesPath, bool, u64, u64)> = Vec::new();
+            // Helper closure for computing ext key & whether per-extension icon cache applies.
+            let classify_item = |path: &FilesPath, is_dir: bool| -> (String, String, bool) {
+                let ext = path
+                    .as_path()
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let use_ext_cache =
+                    !is_dir && (!show_thumbnails || !is_thumbnail_eligible_ext(&ext));
+                let ext_key = if ext.is_empty() {
+                    "_noext".to_string()
+                } else {
+                    ext.clone()
+                };
+                (ext, ext_key, use_ext_cache)
+            };
+
+            // Phase A: Synchronous, zero-syscall resolution from in-memory indexes.
+            let mut instant_hits: Vec<(FilesPath, std::path::PathBuf)> = Vec::new();
+            let mut uncached_high_visible = false;
+
+            // (path, is_dir, known_size, known_mtime, ext, ext_key, use_ext_cache, high_priority)
+            type WorkEntry = (FilesPath, bool, u64, u64, String, String, bool, bool);
+            let mut work_items: Vec<WorkEntry> = Vec::new();
+            let mut dedup_ext_waiters: rustc_hash::FxHashMap<String, Vec<FilesPath>> =
+                rustc_hash::FxHashMap::default();
+
+            let mut queued_indices: rustc_hash::FxHashSet<usize> =
+                rustc_hash::FxHashSet::default();
+
             {
                 let cache_guard = icon_cache.lock().ok();
                 let mut flight_guard = in_flight.lock().ok();
-                for idx in priority_items {
+
+                for idx in high_prio_items {
+                    if !queued_indices.insert(idx) {
+                        continue;
+                    }
                     let Some(item) = item_at(idx) else {
                         continue;
                     };
                     if let Some(ref cg) = cache_guard
-                        && cg.contains(&item.path) {
-                            continue;
-                        }
-                    if let Some(ref mut fg) = flight_guard
-                        && !fg.insert(item.path.clone()) {
-                            continue;
-                        }
+                        && cg.contains(&item.path)
+                    {
+                        continue;
+                    }
                     let is_dir = matches!(
                         item.file_type,
                         crate::storage::storage::FileType::Directory
@@ -233,16 +246,207 @@ impl AppWindow {
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    work_items.push((item.path.clone(), is_dir, item.size, mtime_secs));
+                    let (ext, ext_key, use_ext_cache) = classify_item(&item.path, is_dir);
+
+                    // Zero-syscall instant lookup for extension icons.
+                    if use_ext_cache {
+                        if let Some(ext_png) = crate::app_state::get_ext_icon_cached(&ext_key) {
+                            instant_hits.push((item.path.clone(), ext_png));
+                            continue;
+                        }
+                        let ext_filename = format!("_ext_{}.png", ext_key);
+                        if enable_disk_cache
+                            && crate::app_state::disk_thumb_exists_fast(&ext_filename)
+                        {
+                            let ext_png = icon_dir.join(ext_filename);
+                            crate::app_state::put_ext_icon_cached(ext_key.clone(), ext_png.clone());
+                            instant_hits.push((item.path.clone(), ext_png));
+                            continue;
+                        }
+                    } else if enable_disk_cache && mtime_secs != 0 {
+                        let disk_name = format!(
+                            "{}.png",
+                            crate::app_state::thumbnail_disk_cache_key(
+                                &item.path, item.size, mtime_secs
+                            )
+                        );
+                        if crate::app_state::disk_thumb_exists_fast(&disk_name) {
+                            instant_hits.push((item.path.clone(), icon_dir.join(disk_name)));
+                            continue;
+                        }
+                    }
+
+                    if let Some(ref mut fg) = flight_guard
+                        && !fg.insert(item.path.clone())
+                    {
+                        continue;
+                    }
+                    if visible_set.contains(&idx) {
+                        uncached_high_visible = true;
+                    }
+                    if use_ext_cache {
+                        dedup_ext_waiters
+                            .entry(ext_key)
+                            .or_default()
+                            .push(item.path.clone());
+                    } else {
+                        work_items.push((
+                            item.path.clone(),
+                            is_dir,
+                            item.size,
+                            mtime_secs,
+                            ext,
+                            ext_key,
+                            false,
+                            true,
+                        ));
+                    }
                     if work_items.len() >= 96 {
                         break;
                     }
                 }
+
+                // Off-screen trickle-fill: only enqueue low-priority jobs when there are
+                // no uncached visible items and no high-priority backlog on the pool.
+                let total = if is_dual {
+                    primary_len + sec_items.len()
+                } else {
+                    primary_len
+                };
+                if !uncached_high_visible
+                    && !pool.has_high_priority_pending()
+                    && total > 0
+                    && work_items.len() < 32
+                {
+                    let start = TRICKLE_CURSOR.load(Ordering::Relaxed) % total;
+                    let mut added = 0usize;
+                    let mut scanned = 0usize;
+                    while added < 32 && scanned < 4_096.min(total) {
+                        let idx = (start + scanned) % total;
+                        scanned += 1;
+                        if queued_indices.contains(&idx) {
+                            continue;
+                        }
+                        let Some(item) = item_at(idx) else {
+                            continue;
+                        };
+                        if let Some(ref cg) = cache_guard
+                            && cg.contains(&item.path)
+                        {
+                            continue;
+                        }
+                        let is_dir = matches!(
+                            item.file_type,
+                            crate::storage::storage::FileType::Directory
+                        );
+                        let mtime_secs = item
+                            .modified
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let (ext, ext_key, use_ext_cache) = classify_item(&item.path, is_dir);
+
+                        if use_ext_cache {
+                            if let Some(ext_png) = crate::app_state::get_ext_icon_cached(&ext_key) {
+                                instant_hits.push((item.path.clone(), ext_png));
+                                continue;
+                            }
+                            let ext_filename = format!("_ext_{}.png", ext_key);
+                            if enable_disk_cache
+                                && crate::app_state::disk_thumb_exists_fast(&ext_filename)
+                            {
+                                let ext_png = icon_dir.join(ext_filename);
+                                crate::app_state::put_ext_icon_cached(
+                                    ext_key.clone(),
+                                    ext_png.clone(),
+                                );
+                                instant_hits.push((item.path.clone(), ext_png));
+                                continue;
+                            }
+                        } else if enable_disk_cache && mtime_secs != 0 {
+                            let disk_name = format!(
+                                "{}.png",
+                                crate::app_state::thumbnail_disk_cache_key(
+                                    &item.path, item.size, mtime_secs
+                                )
+                            );
+                            if crate::app_state::disk_thumb_exists_fast(&disk_name) {
+                                instant_hits.push((item.path.clone(), icon_dir.join(disk_name)));
+                                continue;
+                            }
+                        }
+
+                        if let Some(ref mut fg) = flight_guard
+                            && !fg.insert(item.path.clone())
+                        {
+                            continue;
+                        }
+                        if use_ext_cache {
+                            dedup_ext_waiters
+                                .entry(ext_key)
+                                .or_default()
+                                .push(item.path.clone());
+                        } else {
+                            work_items.push((
+                                item.path.clone(),
+                                is_dir,
+                                item.size,
+                                mtime_secs,
+                                ext,
+                                ext_key,
+                                false,
+                                false,
+                            ));
+                        }
+                        added += 1;
+                    }
+                    TRICKLE_CURSOR.store(start + scanned, Ordering::Relaxed);
+                }
             }
 
-            if work_items.is_empty() {
+            // Apply all instant hits immediately without touching the STA pool.
+            if !instant_hits.is_empty() {
+                if let Ok(mut cg) = icon_cache.lock() {
+                    let mut idx_guard = icon_dir_index.lock();
+                    let main_dir = self.state.main_view.primary_path.as_path();
+                    let sec_dir = self.state.secondary_view.primary_path.as_path();
+                    for (path, png_path) in instant_hits {
+                        crate::app_state::put_icon_cache_entry(
+                            &mut cg,
+                            &mut idx_guard,
+                            path.clone(),
+                            png_path.clone(),
+                        );
+                        let parent = path.as_path().parent();
+                        if parent == Some(main_dir) {
+                            self.state
+                                .main_view
+                                .icon_paths
+                                .insert(path.clone(), png_path.clone());
+                        }
+                        if is_dual && parent == Some(sec_dir) {
+                            self.state
+                                .secondary_view
+                                .icon_paths
+                                .insert(path.clone(), png_path.clone());
+                            self.state.main_view.icon_paths.insert(path, png_path);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+
+            if work_items.is_empty() && dedup_ext_waiters.is_empty() {
                 return;
             }
+
+            // Bump viewport generation only when new uncached visible items are queued
+            // so stale high-priority jobs from earlier scroll positions bail early.
+            let my_gen = if uncached_high_visible {
+                viewport_gen.fetch_add(1, AtomicOrdering::Relaxed) + 1
+            } else {
+                viewport_gen.load(AtomicOrdering::Relaxed)
+            };
 
             // Periodically prune disk cache in background if over user limit (max once per 30s).
             if enable_disk_cache {
@@ -267,150 +471,254 @@ impl AppWindow {
                 }
             }
 
-            // Dispatch all work items to the persistent STA COM worker pool and stream
-            // results back incrementally (no 12-item wave head-of-line blocking).
+            // Phase B: Dispatch deduplicated extension icons & priority thumbnail jobs.
+            type ThumbMsg = (
+                FilesPath,
+                Option<std::path::PathBuf>,
+                Option<std::sync::Arc<gpui::RenderImage>>,
+            );
+
             cx.foreground_executor()
                 .spawn(async move {
-                    let total_items = work_items.len();
-                    if total_items == 0 {
-                        return;
-                    }
-                    let (tx, mut rx) =
-                        tokio::sync::mpsc::unbounded_channel::<(FilesPath, Option<std::path::PathBuf>)>();
-                    let pool = StaThumbnailPool::global();
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ThumbMsg>();
 
-                    for (path, is_dir, known_size, known_mtime) in work_items {
+                    // 1. Deduplicated extension icon jobs (one STA call per missing extension).
+                    for (ext_key, waiting_paths) in dedup_ext_waiters {
                         let tx = tx.clone();
                         let svc = thumbnail_service.clone();
                         let dir = icon_dir.clone();
                         let c_tok = cancel.clone();
-                        pool.spawn(move || {
+                        pool.spawn_priority(true, move || {
                             if c_tok.is_cancelled() {
-                                let _ = tx.send((path, None));
+                                for p in waiting_paths {
+                                    let _ = tx.send((p, None, None));
+                                }
+                                return;
+                            }
+                            let ext_for_shell = if ext_key == "_noext" {
+                                ""
+                            } else {
+                                ext_key.as_str()
+                            };
+                            let ext_png = dir.join(format!("_ext_{}.png", ext_key));
+                            let mut render_img: Option<std::sync::Arc<gpui::RenderImage>> = None;
+                            let resolved = if let Some(cached) =
+                                crate::app_state::get_ext_icon_cached(&ext_key)
+                            {
+                                Some(cached)
+                            } else if let Some(res) = svc.extract_shell_icon_by_extension(
+                                ext_for_shell,
+                                false,
+                                ThumbnailSize::Large,
+                            ) {
+                                let built = if enable_disk_cache {
+                                    let r = ThumbnailService::bgra_to_render_image(
+                                        res.data.clone(),
+                                        res.width,
+                                        res.height,
+                                    );
+                                    if r.is_some() {
+                                        ThumbnailService::enqueue_async_png_write(
+                                            std::sync::Arc::new(res.data),
+                                            res.width,
+                                            res.height,
+                                            ext_png.clone(),
+                                        );
+                                    }
+                                    r
+                                } else {
+                                    ThumbnailService::bgra_to_render_image(
+                                        res.data, res.width, res.height,
+                                    )
+                                };
+                                if built.is_some() {
+                                    render_img = built;
+                                    crate::app_state::put_ext_icon_cached(
+                                        ext_key.clone(),
+                                        ext_png.clone(),
+                                    );
+                                    Some(ext_png)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+
+                            for p in waiting_paths {
+                                let _ = tx.send((p, resolved.clone(), render_img.clone()));
+                            }
+                        });
+                    }
+
+                    // 2. Per-item thumbnail / folder / image jobs.
+                    for (path, is_dir, known_size, known_mtime, ext, _ext_key, _use_ext, high_prio) in
+                        work_items
+                    {
+                        let tx = tx.clone();
+                        let svc = thumbnail_service.clone();
+                        let dir = icon_dir.clone();
+                        let c_tok = cancel.clone();
+                        let vp_gen = viewport_gen.clone();
+                        pool.spawn_priority(high_prio, move || {
+                            if c_tok.is_cancelled()
+                                || (high_prio && vp_gen.load(AtomicOrdering::Relaxed) != my_gen)
+                            {
+                                let _ = tx.send((path, None, None));
                                 return;
                             }
 
-                            let mut resolved_png: Option<std::path::PathBuf> = None;
-                            let meta_opt = std::fs::metadata(path.as_path()).ok();
-
-                            if let Some(meta) = meta_opt {
-                                let fsize = meta.len();
-                                let mtime_secs = meta
+                            // Avoid redundant std::fs::metadata syscall when FileItem already has mtime.
+                            let (fsize, mtime_secs, exists_on_disk) = if known_mtime != 0 || is_dir {
+                                (known_size, known_mtime, true)
+                            } else if let Ok(meta) = std::fs::metadata(path.as_path()) {
+                                let mt = meta
                                     .modified()
                                     .ok()
                                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                                     .map(|d| d.as_secs())
-                                    .unwrap_or(known_mtime);
-                                let cache_path = dir.join(format!(
-                                    "{}.png",
-                                    crate::app_state::thumbnail_disk_cache_key(
-                                        &path, fsize, mtime_secs
-                                    )
-                                ));
-                                let ext = path
-                                    .as_path()
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .unwrap_or("")
-                                    .to_ascii_lowercase();
-                                let use_ext_cache =
-                                    !is_dir && (!show_thumbnails || !is_thumbnail_eligible_ext(&ext));
-
-                                if enable_disk_cache && cache_path.exists() {
-                                    resolved_png = Some(cache_path);
-                                } else if use_ext_cache {
-                                    let ext_key = if ext.is_empty() {
-                                        "_noext".to_string()
-                                    } else {
-                                        ext.clone()
-                                    };
-                                    let ext_png = dir.join(format!("_ext_{}.png", ext_key));
-                                    if enable_disk_cache && ext_png.exists() {
-                                        resolved_png = Some(ext_png);
-                                    } else if let Some(res) = svc
-                                        .extract_shell_icon_by_extension(
-                                            &ext,
-                                            false,
-                                            ThumbnailSize::Large,
-                                        )
-                                        && ThumbnailService::save_bgra_as_fast_png(
-                                            &res.data, res.width, res.height, &ext_png,
-                                        )
-                                    {
-                                        resolved_png = Some(ext_png);
-                                    }
-                                } else {
-                                    // Fast probe of Windows thumbcache first, then full extraction.
-                                    let thumb_res =
-                                        ThumbnailService::extract_cached_shell_thumbnail(
-                                            &path,
-                                            ThumbnailSize::Large,
-                                        )
-                                        .map(Ok)
-                                        .unwrap_or_else(|| {
-                                            svc.extract_thumbnail(&path, ThumbnailSize::Large)
-                                        });
-                                    if let Ok(thumb) = thumb_res
-                                        && ThumbnailService::save_bgra_as_fast_png(
-                                            &thumb.data,
-                                            thumb.width,
-                                            thumb.height,
-                                            &cache_path,
-                                        )
-                                    {
-                                        resolved_png = Some(cache_path);
-                                    }
-                                }
+                                    .unwrap_or(0);
+                                (meta.len(), mt, true)
                             } else {
-                                // Virtual item (e.g. inside an archive): resolve crisp per-extension icon!
-                                let _ = known_size;
-                                let ext = if is_dir {
+                                (known_size, 0, false)
+                            };
+
+                            if !exists_on_disk {
+                                // Virtual item (e.g. inside an archive): resolve per-extension icon.
+                                let ext_key = if is_dir {
                                     "__folder".to_string()
-                                } else {
-                                    path.as_path()
-                                        .extension()
-                                        .and_then(|e| e.to_str())
-                                        .unwrap_or("")
-                                        .to_ascii_lowercase()
-                                };
-                                let ext_key = if ext.is_empty() {
+                                } else if ext.is_empty() {
                                     "_noext".to_string()
                                 } else {
                                     ext.clone()
                                 };
                                 let ext_png = dir.join(format!("_ext_{}.png", ext_key));
-                                if ext_png.exists() {
-                                    resolved_png = Some(ext_png);
-                                } else if let Some(res) = svc.extract_shell_icon_by_extension(
-                                    &ext,
+                                if let Some(cached) = crate::app_state::get_ext_icon_cached(&ext_key)
+                                {
+                                    let _ = tx.send((path, Some(cached), None));
+                                    return;
+                                }
+                                let ext_arg = if is_dir || ext_key == "_noext" {
+                                    ""
+                                } else {
+                                    ext.as_str()
+                                };
+                                if let Some(res) = svc.extract_shell_icon_by_extension(
+                                    ext_arg,
                                     is_dir,
                                     ThumbnailSize::Large,
-                                ) && ThumbnailService::save_bgra_as_fast_png(
-                                    &res.data, res.width, res.height, &ext_png,
                                 ) {
-                                    resolved_png = Some(ext_png);
+                                    let r = if enable_disk_cache {
+                                        let built = ThumbnailService::bgra_to_render_image(
+                                            res.data.clone(),
+                                            res.width,
+                                            res.height,
+                                        );
+                                        if built.is_some() {
+                                            ThumbnailService::enqueue_async_png_write(
+                                                std::sync::Arc::new(res.data),
+                                                res.width,
+                                                res.height,
+                                                ext_png.clone(),
+                                            );
+                                        }
+                                        built
+                                    } else {
+                                        ThumbnailService::bgra_to_render_image(
+                                            res.data, res.width, res.height,
+                                        )
+                                    };
+                                    if r.is_some() {
+                                        crate::app_state::put_ext_icon_cached(
+                                            ext_key,
+                                            ext_png.clone(),
+                                        );
+                                        let _ = tx.send((path, Some(ext_png), r));
+                                        return;
+                                    }
+                                }
+                                let _ = tx.send((path, None, None));
+                                return;
+                            }
+
+                            let disk_name = format!(
+                                "{}.png",
+                                crate::app_state::thumbnail_disk_cache_key(
+                                    &path, fsize, mtime_secs
+                                )
+                            );
+                            let cache_path = dir.join(&disk_name);
+
+                            if enable_disk_cache && crate::app_state::disk_thumb_exists_fast(&disk_name)
+                            {
+                                let _ = tx.send((path, Some(cache_path), None));
+                                return;
+                            }
+
+                            // Single-pass extraction: fast in-process WIC for images, direct shell extraction otherwise.
+                            let thumb_res =
+                                if !is_dir && ThumbnailService::is_wic_fast_image_ext(&ext) {
+                                    ThumbnailService::extract_image_wic(&path, ThumbnailSize::Large)
+                                        .map(Ok)
+                                        .unwrap_or_else(|| {
+                                            svc.extract_thumbnail(&path, ThumbnailSize::Large)
+                                        })
+                                } else {
+                                    svc.extract_thumbnail(&path, ThumbnailSize::Large)
+                                };
+
+                            if let Ok(thumb) = thumb_res {
+                                let render_img = if enable_disk_cache {
+                                    let r = ThumbnailService::bgra_to_render_image(
+                                        thumb.data.clone(),
+                                        thumb.width,
+                                        thumb.height,
+                                    );
+                                    if r.is_some() {
+                                        ThumbnailService::enqueue_async_png_write(
+                                            std::sync::Arc::new(thumb.data),
+                                            thumb.width,
+                                            thumb.height,
+                                            cache_path.clone(),
+                                        );
+                                    }
+                                    r
+                                } else {
+                                    ThumbnailService::bgra_to_render_image(
+                                        thumb.data,
+                                        thumb.width,
+                                        thumb.height,
+                                    )
+                                };
+                                if render_img.is_some() {
+                                    let _ = tx.send((path, Some(cache_path), render_img));
+                                    return;
                                 }
                             }
 
-                            let _ = tx.send((path, resolved_png));
+                            let _ = tx.send((path, None, None));
                         });
                     }
                     drop(tx);
 
-                    while let Some((first_path, first_png)) = rx.recv().await {
-                        let mut inserted_pairs: Vec<(FilesPath, std::path::PathBuf)> = Vec::new();
-                        let mut batch = vec![(first_path, first_png)];
+                    while let Some(first) = rx.recv().await {
+                        let mut batch = vec![first];
                         while batch.len() < 16 {
                             match rx.try_recv() {
                                 Ok(item) => batch.push(item),
                                 Err(_) => break,
                             }
                         }
+                        let mut inserted_items: Vec<(
+                            FilesPath,
+                            std::path::PathBuf,
+                            Option<std::sync::Arc<gpui::RenderImage>>,
+                        )> = Vec::new();
                         {
                             let mut fg = in_flight.lock().ok();
                             let mut cg = icon_cache.lock().ok();
                             let mut idx_guard = icon_dir_index.lock();
-                            for (path, maybe_png) in batch {
+                            for (path, maybe_png, render_img) in batch {
                                 if let Some(ref mut fg) = fg {
                                     fg.remove(&path);
                                 }
@@ -423,23 +731,37 @@ impl AppWindow {
                                         path.clone(),
                                         png_path.clone(),
                                     );
-                                    inserted_pairs.push((path, png_path));
+                                    inserted_items.push((path, png_path, render_img));
                                 }
                             }
                         }
-                        if !inserted_pairs.is_empty() {
+                        if !inserted_items.is_empty() {
+                            let img_cache_opt = image_cache.clone();
                             let _ = weak_entity.update(&mut async_cx, |this, cx| {
                                 let main_dir = this.state.main_view.primary_path.as_path();
                                 let is_dual = this.state.main_view.pane_type
                                     == crate::ui::views::main_view::PaneType::Dual;
                                 let sec_dir = this.state.secondary_view.primary_path.as_path();
-                                for (path, png_path) in inserted_pairs {
+                                for (path, png_path, render_img) in inserted_items {
+                                    if let Some(ri) = render_img
+                                        && let Some(ref ic) = img_cache_opt
+                                    {
+                                        ic.update(cx, |c, cx| {
+                                            c.insert_ready(&png_path, ri, cx);
+                                        });
+                                    }
                                     let parent = path.as_path().parent();
                                     if parent == Some(main_dir) {
-                                        this.state.main_view.icon_paths.insert(path.clone(), png_path.clone());
+                                        this.state
+                                            .main_view
+                                            .icon_paths
+                                            .insert(path.clone(), png_path.clone());
                                     }
                                     if is_dual && parent == Some(sec_dir) {
-                                        this.state.secondary_view.icon_paths.insert(path.clone(), png_path.clone());
+                                        this.state
+                                            .secondary_view
+                                            .icon_paths
+                                            .insert(path.clone(), png_path.clone());
                                         this.state.main_view.icon_paths.insert(path, png_path);
                                     }
                                 }

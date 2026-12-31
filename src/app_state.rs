@@ -46,6 +46,66 @@ pub fn cached_icon_disk_stats() -> (usize, u64) {
     (count, total_bytes)
 }
 
+/// Lazily populated in-memory index of `.png` filenames present in `icons_cache_dir()`,
+/// avoiding per-item `Path::exists()` NTFS syscalls during directory loads and scrolling.
+fn disk_thumb_index() -> &'static parking_lot::RwLock<rustc_hash::FxHashSet<String>> {
+    static INDEX: std::sync::OnceLock<parking_lot::RwLock<rustc_hash::FxHashSet<String>>> =
+        std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut set = rustc_hash::FxHashSet::default();
+        let dir = icons_cache_dir();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name();
+                if let Some(s) = name.to_str()
+                    && s.ends_with(".png")
+                {
+                    set.insert(s.to_string());
+                }
+            }
+        }
+        parking_lot::RwLock::new(set)
+    })
+}
+
+/// Fast O(1) in-memory check whether `filename` (e.g. `"abc_12_34.png"`) exists in the disk cache.
+pub fn disk_thumb_exists_fast(filename: &str) -> bool {
+    disk_thumb_index().read().contains(filename)
+}
+
+/// Register a newly written PNG path in the in-memory disk cache index.
+pub fn register_disk_thumb_cached(path: &std::path::Path) {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        disk_thumb_index().write().insert(name.to_string());
+    }
+}
+
+/// Clear the in-memory disk cache index (call when the user clears thumbnail cache).
+pub fn clear_disk_thumb_index() {
+    disk_thumb_index().write().clear();
+}
+
+/// In-memory cache mapping extension keys (`"rs"`, `"txt"`, `"_noext"`, `"__folder"`)
+/// to their resolved `_ext_<key>.png` paths so non-thumbnail items resolve with zero I/O.
+fn ext_icon_cache() -> &'static parking_lot::RwLock<rustc_hash::FxHashMap<String, std::path::PathBuf>> {
+    static CACHE: std::sync::OnceLock<
+        parking_lot::RwLock<rustc_hash::FxHashMap<String, std::path::PathBuf>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| parking_lot::RwLock::new(rustc_hash::FxHashMap::default()))
+}
+
+pub fn get_ext_icon_cached(ext_key: &str) -> Option<std::path::PathBuf> {
+    ext_icon_cache().read().get(ext_key).cloned()
+}
+
+pub fn put_ext_icon_cached(ext_key: String, png_path: std::path::PathBuf) {
+    ext_icon_cache().write().insert(ext_key, png_path);
+}
+
+pub fn clear_ext_icon_cache() {
+    ext_icon_cache().write().clear();
+}
+
 /// Prune oldest cached PNG files on disk when exceeding `max_files`.
 pub fn prune_disk_thumbnail_cache(max_files: usize) {
     let dir = icons_cache_dir();
@@ -71,8 +131,13 @@ pub fn prune_disk_thumbnail_cache(max_files: usize) {
     }
     entries.sort_unstable_by_key(|(_, t)| *t);
     let remove_count = entries.len().saturating_sub(max_files);
+    let mut index = disk_thumb_index().write();
     for (p, _) in entries.into_iter().take(remove_count) {
-        let _ = std::fs::remove_file(p);
+        if std::fs::remove_file(&p).is_ok()
+            && let Some(name) = p.file_name().and_then(|n| n.to_str())
+        {
+            index.remove(name);
+        }
     }
 }
 
@@ -154,13 +219,15 @@ pub fn pop_icon_cache_entry(
     removed
 }
 
-/// Clear both `icon_cache` and `dir_index`.
+/// Clear both `icon_cache` and `dir_index` (plus in-memory extension/disk indexes).
 pub fn clear_icon_cache(
     cache: &mut lru::LruCache<FilesPath, std::path::PathBuf>,
     dir_index: &mut IconDirIndex,
 ) {
     cache.clear();
     dir_index.clear();
+    clear_ext_icon_cache();
+    clear_disk_thumb_index();
 }
 
 /// Collect cached icon paths belonging to `dir` using the parent-directory index in O(dir items).
@@ -325,6 +392,9 @@ pub struct AppState {
     pub icon_dir_index: Arc<parking_lot::Mutex<IconDirIndex>>,
     /// In-flight thumbnail extractions currently queued or running (prevents duplicate work).
     pub in_flight_thumbnails: Arc<Mutex<std::collections::HashSet<FilesPath>>>,
+    /// Monotonic generation bumped when the visible viewport changes, allowing stale
+    /// high-priority thumbnail jobs to bail immediately without wasting COM/WIC work.
+    pub viewport_thumb_gen: Arc<std::sync::atomic::AtomicU64>,
     /// Bounded GPU image cache entity for file-view thumbnails
     pub image_cache: Option<Entity<crate::ui::components::bounded_image_cache::BoundedImageCache>>,
     /// Cache of tab folder thumbnail paths, keyed by FilesPath
@@ -494,6 +564,7 @@ impl AppState {
             ))),
             icon_dir_index: Arc::new(parking_lot::Mutex::new(IconDirIndex::default())),
             in_flight_thumbnails: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            viewport_thumb_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             tab_thumbnail_cache: Arc::new(Mutex::new(HashMap::new())),
             open_tab_snapshots: rustc_hash::FxHashMap::default(),
             dir_snapshot_cache: lru::LruCache::new(

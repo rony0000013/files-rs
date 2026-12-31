@@ -1343,23 +1343,21 @@ impl MainViewState {
             format_size(item.size)
         };
 
-        let icon_el: AnyElement = if is_thumb {
-            let img_src = icon_paths
-                .get(&path)
-                .cloned()
-                .unwrap_or_else(|| path.as_path().to_path_buf());
-            img(img_src)
-                .w(px(spec.icon_size))
-                .h(px(spec.icon_size))
-                .object_fit(ObjectFit::Contain)
-                .rounded(px(4.0))
-                .into_any_element()
-        } else if let Some(icon_path) = icon_paths.get(&path) {
+        let icon_el: AnyElement = if let Some(icon_path) = icon_paths.get(&path) {
             img(icon_path.clone())
                 .w(px(spec.icon_size))
                 .h(px(spec.icon_size))
                 .object_fit(ObjectFit::Contain)
-                .rounded(px(3.0))
+                .rounded(px(if is_thumb { 4.0 } else { 3.0 }))
+                .into_any_element()
+        } else if is_thumb
+            && (!cfg!(windows) || (item.size > 0 && item.size <= 32_768))
+        {
+            img(path.as_path().to_path_buf())
+                .w(px(spec.icon_size))
+                .h(px(spec.icon_size))
+                .object_fit(ObjectFit::Contain)
+                .rounded(px(4.0))
                 .into_any_element()
         } else {
             div()

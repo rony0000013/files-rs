@@ -6,11 +6,18 @@ use std::sync::{Condvar, Mutex, OnceLock};
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
-/// Persistent pool of STA COM worker threads (inspired by Files-community's
-/// `STATask.RunPooled`), eliminating per-batch `CoInitializeEx` overhead and
-/// enabling parallel thumbnail decoding across CPU cores for new files/videos/images.
+type ThumbJob = Box<dyn FnOnce() + Send>;
+
+struct PriorityQueue {
+    high: VecDeque<ThumbJob>,
+    low: VecDeque<ThumbJob>,
+}
+
+/// Persistent two-tier priority pool of STA COM worker threads (inspired by
+/// Files-community's `STATask.RunPooled`), eliminating per-batch `CoInitializeEx`
+/// overhead and ensuring visible viewport items always preempt off-screen trickle-fill.
 pub struct StaThumbnailPool {
-    queue: std::sync::Arc<(Mutex<VecDeque<Box<dyn FnOnce() + Send>>>, Condvar)>,
+    queue: std::sync::Arc<(Mutex<PriorityQueue>, Condvar)>,
 }
 
 impl StaThumbnailPool {
@@ -20,9 +27,12 @@ impl StaThumbnailPool {
             let count = std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(8)
-                .clamp(6, 12);
+                .clamp(8, 16);
             let queue = std::sync::Arc::new((
-                Mutex::new(VecDeque::<Box<dyn FnOnce() + Send>>::new()),
+                Mutex::new(PriorityQueue {
+                    high: VecDeque::new(),
+                    low: VecDeque::new(),
+                }),
                 Condvar::new(),
             ));
             for i in 0..count {
@@ -57,13 +67,13 @@ impl StaThumbnailPool {
                                     Ok(g) => g,
                                     Err(p) => p.into_inner(),
                                 };
-                                while guard.is_empty() {
+                                while guard.high.is_empty() && guard.low.is_empty() {
                                     guard = match cvar.wait(guard) {
                                         Ok(g) => g,
                                         Err(p) => p.into_inner(),
                                     };
                                 }
-                                guard.pop_front()
+                                guard.high.pop_front().or_else(|| guard.low.pop_front())
                             };
                             if let Some(task) = job {
                                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
@@ -76,12 +86,100 @@ impl StaThumbnailPool {
     }
 
     pub fn spawn<F: FnOnce() + Send + 'static>(&self, job: F) {
+        self.spawn_priority(true, job);
+    }
+
+    pub fn spawn_priority<F: FnOnce() + Send + 'static>(&self, high_priority: bool, job: F) {
         let (lock, cvar) = &*self.queue;
         if let Ok(mut guard) = lock.lock() {
-            guard.push_back(Box::new(job));
+            if high_priority {
+                guard.high.push_back(Box::new(job));
+            } else {
+                guard.low.push_back(Box::new(job));
+            }
             cvar.notify_one();
         }
     }
+
+    pub fn has_high_priority_pending(&self) -> bool {
+        let (lock, _) = &*self.queue;
+        lock.lock()
+            .map(|guard| !guard.high.is_empty())
+            .unwrap_or(false)
+    }
+}
+
+/// Bounded background PNG writer that persists freshly generated thumbnails to disk
+/// off the STA COM worker threads. Uses `try_send` so disk backpressure never blocks UI.
+struct DiskThumbWriter {
+    tx: std::sync::mpsc::SyncSender<(std::sync::Arc<Vec<u8>>, u32, u32, std::path::PathBuf)>,
+}
+
+impl DiskThumbWriter {
+    fn global() -> &'static Self {
+        static WRITER: OnceLock<DiskThumbWriter> = OnceLock::new();
+        WRITER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(
+                std::sync::Arc<Vec<u8>>,
+                u32,
+                u32,
+                std::path::PathBuf,
+            )>(512);
+            let rx = std::sync::Arc::new(Mutex::new(rx));
+            for i in 0..2 {
+                let rx_clone = rx.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("files-thumb-writer-{}", i))
+                    .spawn(move || {
+                        loop {
+                            let item = {
+                                let guard = match rx_clone.lock() {
+                                    Ok(g) => g,
+                                    Err(p) => p.into_inner(),
+                                };
+                                guard.recv()
+                            };
+                            match item {
+                                Ok((bgra, w, h, out_path)) => {
+                                    if ThumbnailService::save_bgra_as_fast_png(
+                                        &bgra, w, h, &out_path,
+                                    ) {
+                                        crate::app_state::register_disk_thumb_cached(&out_path);
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    });
+            }
+            DiskThumbWriter { tx }
+        })
+    }
+}
+
+#[cfg(windows)]
+thread_local! {
+    static THREAD_WIC_FACTORY: std::cell::RefCell<Option<windows::Win32::Graphics::Imaging::IWICImagingFactory>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+fn with_thread_wic_factory<R>(
+    f: impl FnOnce(&windows::Win32::Graphics::Imaging::IWICImagingFactory) -> Option<R>,
+) -> Option<R> {
+    use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+    THREAD_WIC_FACTORY.with(|cell| {
+        if cell.borrow().is_none() {
+            let created: Option<IWICImagingFactory> =
+                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
+            *cell.borrow_mut() = created;
+        }
+        let borrow = cell.borrow();
+        let factory = borrow.as_ref()?;
+        f(factory)
+    })
 }
 
 /// Thumbnail size options
@@ -321,13 +419,10 @@ impl ThumbnailService {
                 },
             )
         {
-            // ISIF succeeded — but if it returned a small result (much smaller
-            // than target), the image quality will be degraded. Check the actual
-            // returned dimensions: if either axis is < 80% of target, the icon
-            // was upscaled and looks blurry. Fall through to SHIL_JUMBO instead.
-            if res_thumb.width >= (cx as f32 * 0.8) as u32
-                && res_thumb.height >= (cy as f32 * 0.8) as u32
-            {
+            // Accept aspect-preserving thumbnails (e.g. 16:9 256×144 or 4:3 256×192)
+            // if EITHER axis is >= 75% of target. Previously using `&&` rejected
+            // wide/tall photo & video thumbnails and forced a slow SHIL_JUMBO fallback.
+            if res_thumb.width >= (cx * 3) / 4 || res_thumb.height >= (cy * 3) / 4 {
                 return Ok(res_thumb);
             }
             // ISIF returned a small icon — fall through to SHIL_JUMBO which
@@ -498,16 +593,16 @@ impl ThumbnailService {
         let (pixel_data, bmp_w, bmp_h) =
             pixels_opt.ok_or_else(|| anyhow!("Failed to read HBITMAP pixels"))?;
 
-        // Core quality fix: if we got 256×256 from ISIF, downscale to (cx × cy)
-        // with Lanczos3. If it's already exactly (cx × cy), return directly.
-        // We NEVER upscale — if the native is smaller than requested, the
-        // resize_and_pad path will handle it (with Lanczos3).
-        if bmp_w == cx && bmp_h == cy {
-            // Exact match — return as-is (Windows WIC already did high-quality scaling)
+        // Return directly when exact match or already an aspect-preserving fit within
+        // (cx × cy) where at least one axis is >= 75% of target — GPUI renders with
+        // ObjectFit::Contain, so transparent square padding is wasted CPU/RAM/VRAM.
+        if (bmp_w == cx && bmp_h == cy)
+            || (bmp_w <= cx && bmp_h <= cy && (bmp_w >= (cx * 3) / 4 || bmp_h >= (cy * 3) / 4))
+        {
             return Ok(ThumbnailResult {
                 data: pixel_data,
-                width: cx,
-                height: cy,
+                width: bmp_w,
+                height: bmp_h,
                 format: ImageFormat::Bmp,
             });
         }
@@ -811,7 +906,7 @@ impl ThumbnailService {
                                                 &src_img,
                                                 width,
                                                 height,
-                                                FilterType::Lanczos3,
+                                                FilterType::Triangle,
                                             );
                                             // Swap back to BGRA for the rest of the pipeline
                                             for chunk in resized_img.as_chunks_mut::<4>().0 {
@@ -908,25 +1003,20 @@ impl ThumbnailService {
             chunk.swap(0, 2);
         }
 
-        // Scale up content to fill the full canvas using high-quality Lanczos3 interpolation
+        // Scale up content to fill the full canvas using CatmullRom (much faster than
+        // Lanczos3 + full 2D Gaussian blur unsharp mask, while keeping icons crisp).
         if let Some(src_img) = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
             content_w as u32,
             content_h as u32,
             content,
         ) {
-            let scaled = image::imageops::resize(&src_img, width, height, FilterType::Lanczos3);
+            let scaled = image::imageops::resize(&src_img, width, height, FilterType::CatmullRom);
 
             // Convert back from RGBA to BGRA
             let mut result = scaled.into_raw();
             for chunk in result.as_chunks_mut::<4>().0 {
                 chunk.swap(0, 2);
             }
-
-            // Apply unsharp mask sharpening to restore edge crispness after upscaling.
-            // This is the final step that makes upscaled icons look near-native:
-            // Lanczos3 creates slightly softened edges (the math of interpolation),
-            // and unsharp mask reverses that by boosting high-frequency detail.
-            Self::unsharp_mask_bgra(&mut result, width, height, 1.5, 0.4);
 
             // Replace entire pixel buffer with the scaled-up content
             pixels.copy_from_slice(&result);
@@ -940,6 +1030,7 @@ impl ThumbnailService {
     /// `sigma` — Gaussian blur radius (smaller = sharper but more halos)
     /// `amount` — sharpness boost (0.0 = none, 0.5 = strong)
     #[cfg(windows)]
+    #[allow(dead_code)]
     fn unsharp_mask_bgra(pixels: &mut [u8], w: u32, h: u32, sigma: f64, amount: f64) {
         if sigma < 0.5 || amount <= 0.0 {
             return;
@@ -1318,6 +1409,192 @@ impl ThumbnailService {
         })
     }
 
+    /// Fast in-process image extension check for the thread-local WIC decoder path.
+    #[inline]
+    pub fn is_wic_fast_image_ext(ext: &str) -> bool {
+        matches!(
+            ext,
+            "jpg"
+                | "jpeg"
+                | "png"
+                | "webp"
+                | "bmp"
+                | "gif"
+                | "tif"
+                | "tiff"
+                | "heic"
+                | "heif"
+                | "avif"
+                | "wdp"
+                | "jxr"
+        )
+    }
+
+    /// Fast in-process WIC thumbnail decoder using a thread-local `IWICImagingFactory`.
+    /// Checks embedded EXIF thumbnails first (instant for camera JPEGs/HEICs), otherwise
+    /// decodes & scales the primary frame directly to aspect-preserving BGRA with no
+    /// square transparent padding and no Shell COM marshaling overhead.
+    #[cfg(windows)]
+    pub fn extract_image_wic(path: &FilesPath, size: ThumbnailSize) -> Option<ThumbnailResult> {
+        use windows::core::{HSTRING, Interface};
+        use windows::Win32::Foundation::GENERIC_READ;
+        use windows::Win32::Graphics::Imaging::{
+            GUID_WICPixelFormat32bppBGRA, IWICBitmapSource, WICBitmapDitherTypeNone,
+            WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+            WICDecodeMetadataCacheOnDemand,
+        };
+
+        let (cx, cy) = size.dimensions();
+        with_thread_wic_factory(|factory| unsafe {
+            let decoder = factory
+                .CreateDecoderFromFilename(
+                    &HSTRING::from(path.as_path().as_os_str()),
+                    None,
+                    GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand,
+                )
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+
+            // 1. Try embedded EXIF/container thumbnail when large enough.
+            let mut chosen_source: Option<(IWICBitmapSource, u32, u32)> = None;
+            if let Ok(thumb) = frame.GetThumbnail() {
+                let mut tw = 0u32;
+                let mut th = 0u32;
+                if thumb.GetSize(&mut tw, &mut th).is_ok()
+                    && tw > 0
+                    && th > 0
+                    && !Self::is_cached_thumbnail_too_small(tw, th, cx, cy)
+                {
+                    chosen_source = Some((thumb, tw, th));
+                }
+            }
+
+            // 2. Fall back to primary frame.
+            let (source, src_w, src_h) = match chosen_source {
+                Some(v) => v,
+                None => {
+                    let mut sw = 0u32;
+                    let mut sh = 0u32;
+                    if frame.GetSize(&mut sw, &mut sh).is_err() || sw == 0 || sh == 0 {
+                        return None;
+                    }
+                    let base: IWICBitmapSource = frame.cast().ok()?;
+                    (base, sw, sh)
+                }
+            };
+
+            // Compute aspect-preserving target dimensions (never upscale).
+            let (dst_w, dst_h) = if src_w <= cx && src_h <= cy {
+                (src_w, src_h)
+            } else {
+                let scale = (cx as f64 / src_w as f64).min(cy as f64 / src_h as f64);
+                (
+                    ((src_w as f64 * scale).round() as u32).clamp(1, cx),
+                    ((src_h as f64 * scale).round() as u32).clamp(1, cy),
+                )
+            };
+
+            let scaled_source: IWICBitmapSource = if dst_w != src_w || dst_h != src_h {
+                let scaler = factory.CreateBitmapScaler().ok()?;
+                scaler
+                    .Initialize(&source, dst_w, dst_h, WICBitmapInterpolationModeFant)
+                    .ok()?;
+                scaler.cast().ok()?
+            } else {
+                source
+            };
+
+            let converter = factory.CreateFormatConverter().ok()?;
+            converter
+                .Initialize(
+                    &scaled_source,
+                    &GUID_WICPixelFormat32bppBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .ok()?;
+
+            let stride = dst_w.checked_mul(4)?;
+            let buf_len = (stride as usize).checked_mul(dst_h as usize)?;
+            let mut bgra = vec![0u8; buf_len];
+            converter.CopyPixels(std::ptr::null(), stride, &mut bgra).ok()?;
+
+            Some(ThumbnailResult {
+                data: bgra,
+                width: dst_w,
+                height: dst_h,
+                format: ImageFormat::Bmp,
+            })
+        })
+    }
+
+    /// Zero-allocation blank-frame detector for BGRA buffers.
+    /// Rejects frames that are fully transparent or a single solid color (sampling every 64th pixel).
+    #[inline]
+    fn is_valid_bgra_frame(bgra: &[u8]) -> bool {
+        let mut seen = [0u32; 5];
+        let mut seen_len = 0usize;
+        let mut any_opaque = false;
+        for px in bgra.as_chunks::<4>().0.iter().step_by(64) {
+            if px[3] != 0 {
+                any_opaque = true;
+            }
+            let packed = u32::from_ne_bytes(*px);
+            let mut found = false;
+            for &s in &seen[..seen_len] {
+                if s == packed {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                if seen_len < seen.len() {
+                    seen[seen_len] = packed;
+                    seen_len += 1;
+                }
+                if seen_len > 4 {
+                    return true;
+                }
+            }
+        }
+        seen_len > 1 && any_opaque
+    }
+
+    /// Convert raw BGRA pixels directly into a `gpui::RenderImage` with no R/B channel
+    /// swap and no PNG encode/decode round-trip (GPUI `RenderImage` uses BGRA internally).
+    pub fn bgra_to_render_image(
+        mut bgra: Vec<u8>,
+        w: u32,
+        h: u32,
+    ) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        if w == 0 || h == 0 || bgra.len() < expected {
+            return None;
+        }
+        bgra.truncate(expected);
+        if !Self::is_valid_bgra_frame(&bgra) {
+            return None;
+        }
+        let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, bgra)?;
+        let frame = image::Frame::new(buf);
+        Some(std::sync::Arc::new(gpui::RenderImage::new(
+            smallvec::smallvec![frame],
+        )))
+    }
+
+    /// Enqueue a background PNG write without blocking the calling STA worker thread.
+    pub fn enqueue_async_png_write(
+        bgra: std::sync::Arc<Vec<u8>>,
+        w: u32,
+        h: u32,
+        out_path: std::path::PathBuf,
+    ) {
+        let _ = DiskThumbWriter::global().tx.try_send((bgra, w, h, out_path));
+    }
+
     /// Save BGRA pixel buffer to a fast-compressed PNG file after rejecting blank/empty frames.
     pub fn save_bgra_as_fast_png(
         bgra: &[u8],
@@ -1331,25 +1608,13 @@ impl ThumbnailService {
         if w == 0 || h == 0 || (bgra.len() as u64) < (w as u64 * h as u64 * 4) {
             return false;
         }
-        let mut rgba = bgra[..(w as usize * h as usize * 4)].to_vec();
+        let slice = &bgra[..(w as usize * h as usize * 4)];
+        if !Self::is_valid_bgra_frame(slice) {
+            return false;
+        }
+        let mut rgba = slice.to_vec();
         for ch in rgba.as_chunks_mut::<4>().0 {
             ch.swap(0, 2);
-        }
-
-        // Reject blank extractions (single solid color or fully transparent)
-        let mut distinct = std::collections::HashSet::new();
-        let mut any_opaque = false;
-        for px in rgba.as_chunks::<4>().0.iter().step_by(64) {
-            if px[3] != 0 {
-                any_opaque = true;
-            }
-            distinct.insert((px[0], px[1], px[2], px[3]));
-            if distinct.len() > 4 {
-                break;
-            }
-        }
-        if distinct.len() <= 1 || !any_opaque {
-            return false;
         }
 
         static PNG_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1359,13 +1624,15 @@ impl ThumbnailService {
             return false;
         };
         let writer = std::io::BufWriter::with_capacity(32 * 1024, file);
-        let encoder = PngEncoder::new_with_quality(writer, CompressionType::Fast, PngFilter::Sub);
+        let encoder =
+            PngEncoder::new_with_quality(writer, CompressionType::Fast, PngFilter::NoFilter);
         if encoder
             .write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)
             .is_ok()
-            && std::fs::rename(&tmp_path, out_path).is_ok() {
-                return true;
-            }
+            && std::fs::rename(&tmp_path, out_path).is_ok()
+        {
+            return true;
+        }
         let _ = std::fs::remove_file(&tmp_path);
         false
     }

@@ -789,7 +789,7 @@ impl MainViewState {
         } else if is_thumbnail
             && matches!(item.file_type, FileType::File)
             && item.size > 0
-            && item.size <= 1_500_000
+            && item.size <= if cfg!(windows) { 32_768 } else { 1_500_000 }
             && matches!(
                 extension.as_str(),
                 "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"

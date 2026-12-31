@@ -263,7 +263,7 @@ impl Render for AppWindow {
             let elapsed = last_check
                 .map(|t| now - t)
                 .unwrap_or(std::time::Duration::MAX);
-            if elapsed > std::time::Duration::from_millis(80) {
+            if elapsed > std::time::Duration::from_millis(32) {
                 self.state.main_view.icon_refresh_last_check.set(Some(now));
                 let mut trigger = cx.to_async();
                 let weak = cx.weak_entity();

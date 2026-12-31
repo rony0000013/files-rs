@@ -21,8 +21,13 @@ pub fn gpu_cache_capacity_for_limit(limit: u32) -> usize {
     (limit as usize / 8).clamp(512, 2_048)
 }
 
+enum CacheSlot {
+    Gpui(ImageCacheItem),
+    Ready(Arc<RenderImage>),
+}
+
 pub struct BoundedImageCache {
-    map: lru::LruCache<u64, ImageCacheItem>,
+    map: lru::LruCache<u64, CacheSlot>,
     max_entries: usize,
 }
 
@@ -39,15 +44,41 @@ impl BoundedImageCache {
         self.max_entries = clamped;
         while self.map.len() > clamped {
             match self.map.pop_lru() {
-                Some((_, item)) => {
+                Some((_, CacheSlot::Gpui(item))) => {
                     if let Some(Ok(image)) = item.get() {
                         cx.drop_image(image, window.as_deref_mut());
                     }
+                }
+                Some((_, CacheSlot::Ready(image))) => {
+                    cx.drop_image(image, window.as_deref_mut());
                 }
                 None => break,
             }
         }
         self.map.resize(NonZeroUsize::new(clamped).unwrap());
+    }
+
+    /// Seed a pre-decoded `RenderImage` directly into the GPU cache keyed by its
+    /// disk cache `Resource::Path`, eliminating disk re-read and PNG decode on the
+    /// critical path when a thumbnail finishes generating.
+    pub fn insert_ready(&mut self, path: &std::path::Path, image: Arc<RenderImage>, cx: &mut App) {
+        let resource = Resource::Path(std::sync::Arc::from(path));
+        let key = gpui::hash(&resource);
+
+        while self.map.len() >= self.max_entries {
+            match self.map.pop_lru() {
+                Some((_, CacheSlot::Gpui(item))) => {
+                    if let Some(Ok(evicted)) = item.get() {
+                        cx.drop_image(evicted, None);
+                    }
+                }
+                Some((_, CacheSlot::Ready(evicted))) => {
+                    cx.drop_image(evicted, None);
+                }
+                None => break,
+            }
+        }
+        self.map.put(key, CacheSlot::Ready(image));
     }
 
     pub fn max_entries(&self) -> usize {
@@ -72,25 +103,31 @@ impl ImageCache for BoundedImageCache {
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         let key = gpui::hash(resource);
 
-        if let Some(item) = self.map.get_mut(&key) {
-            return item.use_image(window);
+        if let Some(slot) = self.map.get_mut(&key) {
+            return match slot {
+                CacheSlot::Gpui(item) => item.use_image(window),
+                CacheSlot::Ready(image) => Some(Ok(image.clone())),
+            };
         }
 
         // Evict least-recently-used entries (with GPU texture release) until
         // there is room.
         while self.map.len() >= self.max_entries {
             match self.map.pop_lru() {
-                Some((_, item)) => {
+                Some((_, CacheSlot::Gpui(item))) => {
                     if let Some(Ok(image)) = item.get() {
                         cx.drop_image(image, Some(window));
                     }
+                }
+                Some((_, CacheSlot::Ready(image))) => {
+                    cx.drop_image(image, Some(window));
                 }
                 None => break,
             }
         }
         let item = ImageCacheItem::new(resource, cx);
         let res = item.use_image(window);
-        self.map.put(key, item);
+        self.map.put(key, CacheSlot::Gpui(item));
         res
     }
 }
@@ -109,5 +146,13 @@ mod tests {
         assert_eq!(MAX_GPU_IMAGE_ENTRIES, 512);
         assert_eq!(gpu_cache_capacity_for_limit(8_192), 1_024);
         assert_eq!(gpu_cache_capacity_for_limit(32_768), 2_048);
+    }
+
+    #[test]
+    fn test_resource_path_hash_matches_pathbuf() {
+        let p = std::path::PathBuf::from("C:\\tmp\\thumb_test.png");
+        let r_from_path = Resource::Path(std::sync::Arc::from(p.as_path()));
+        let r_from_buf = Resource::Path(std::sync::Arc::from(p));
+        assert_eq!(gpui::hash(&r_from_path), gpui::hash(&r_from_buf));
     }
 }
