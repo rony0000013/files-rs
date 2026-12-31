@@ -41,6 +41,7 @@ struct Inner {
     path: Option<PathBuf>,
     #[cfg(windows)]
     parent: Option<windows::Win32::Foundation::HWND>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     last_rect: Option<(i32, i32, i32, i32)>,
     visible: bool,
 }
@@ -50,6 +51,7 @@ pub struct OfficePreviewHost {
     inner: Arc<Mutex<Inner>>,
     pub side: Arc<Mutex<Option<HostBounds>>>,
     pub peek: Arc<Mutex<Option<HostBounds>>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     com_init: Arc<std::sync::OnceLock<bool>>,
 }
 

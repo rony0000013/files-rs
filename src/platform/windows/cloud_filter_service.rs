@@ -336,6 +336,7 @@ impl CloudFilterService {
     }
 
     /// Detect cloud provider name from path
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn detect_provider_name(path: &str) -> String {
         let path_lower = path.to_lowercase();
         if path_lower.contains("onedrive") {

@@ -576,18 +576,18 @@ impl RecycleBinService {
         if let Ok(entries) = std::fs::read_dir(&info_dir) {
             for entry in entries.flatten() {
                 let info_path = entry.path();
-                if let Ok(content) = std::fs::read_to_string(&info_path) {
-                    if content.lines().any(|l| l.strip_prefix("Path=").map(|p| p.trim()) == Some(target_str.as_str())) {
-                        let stem = info_path.file_stem().unwrap_or_default();
-                        let payload = files_dir.join(stem);
-                        if payload.exists() {
-                            if let Some(parent) = target_orig_path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            std::fs::rename(&payload, target_orig_path)?;
-                            let _ = std::fs::remove_file(&info_path);
-                            return Ok(Some(target_str));
+                if let Ok(content) = std::fs::read_to_string(&info_path)
+                    && content.lines().any(|l| l.strip_prefix("Path=").map(|p| p.trim()) == Some(target_str.as_str()))
+                {
+                    let stem = info_path.file_stem().unwrap_or_default();
+                    let payload = files_dir.join(stem);
+                    if payload.exists() {
+                        if let Some(parent) = target_orig_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
                         }
+                        std::fs::rename(&payload, target_orig_path)?;
+                        let _ = std::fs::remove_file(&info_path);
+                        return Ok(Some(target_str));
                     }
                 }
             }
@@ -606,18 +606,18 @@ impl RecycleBinService {
         if let Ok(entries) = std::fs::read_dir(&info_dir) {
             for entry in entries.flatten() {
                 let info_path = entry.path();
-                if let Ok(content) = std::fs::read_to_string(&info_path) {
-                    if content.lines().any(|l| l.strip_prefix("Path=").map(|p| p.trim()) == Some(target_str.as_str())) {
-                        let stem = info_path.file_stem().unwrap_or_default();
-                        let payload = files_dir.join(stem);
-                        if payload.is_dir() {
-                            let _ = std::fs::remove_dir_all(&payload);
-                        } else {
-                            let _ = std::fs::remove_file(&payload);
-                        }
-                        let _ = std::fs::remove_file(&info_path);
-                        return Ok(true);
+                if let Ok(content) = std::fs::read_to_string(&info_path)
+                    && content.lines().any(|l| l.strip_prefix("Path=").map(|p| p.trim()) == Some(target_str.as_str()))
+                {
+                    let stem = info_path.file_stem().unwrap_or_default();
+                    let payload = files_dir.join(stem);
+                    if payload.is_dir() {
+                        let _ = std::fs::remove_dir_all(&payload);
+                    } else {
+                        let _ = std::fs::remove_file(&payload);
                     }
+                    let _ = std::fs::remove_file(&info_path);
+                    return Ok(true);
                 }
             }
         }

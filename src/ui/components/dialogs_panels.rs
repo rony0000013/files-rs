@@ -134,7 +134,6 @@ impl Render for PeekWindow {
             .on_mouse_down(MouseButton::Left, move |ev, window, _cx| {
                 if ev.click_count == 2 {
                     window.zoom_window();
-                    return;
                 }
                 #[cfg(target_os = "windows")]
                 {

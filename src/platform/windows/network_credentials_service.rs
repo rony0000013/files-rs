@@ -11,6 +11,7 @@ use windows::Win32::Security::Credentials::{
 };
 
 /// Network credentials target name prefix for UNC paths
+#[cfg_attr(not(windows), allow(dead_code))]
 const TARGET_PREFIX: &str = "MicrosoftWindows\\FilesRs\\";
 
 /// Service for managing Windows network credentials

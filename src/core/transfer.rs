@@ -660,16 +660,15 @@ fn is_same_directory(a: &Path, b: &Path) -> bool {
 }
 
 fn is_cross_device_error(e: &std::io::Error) -> bool {
-    if e.kind() == std::io::ErrorKind::CrossesDevices {
-        return true;
-    }
+    let is_cross = e.kind() == std::io::ErrorKind::CrossesDevices;
     #[cfg(windows)]
     {
-        if e.raw_os_error() == Some(17) {
-            return true;
-        }
+        is_cross || e.raw_os_error() == Some(17)
     }
-    false
+    #[cfg(not(windows))]
+    {
+        is_cross
+    }
 }
 
 fn wait_if_paused_sync(pflag: &AtomicBool, cflag: &AtomicBool) -> bool {
@@ -976,6 +975,7 @@ async fn copy_tree_adaptive(
 }
 
 /// Returns `true` if `errors` contains a Windows/OS access-denied failure that UAC elevation may resolve.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn has_access_denied_error(errors: &[String]) -> bool {
     errors.iter().any(|e| {
         let lower = e.to_ascii_lowercase();

@@ -1554,6 +1554,7 @@ fn drive_icon(dt: DriveType) -> &'static str {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 fn drive_icon(_dt: ()) -> &'static str {
     "chrome://vector_icons/fluent/drive.svg"
 }
@@ -1569,6 +1570,7 @@ fn cloud_icon(provider: CloudProvider) -> &'static str {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 fn cloud_icon(_provider: ()) -> &'static str {
     "chrome://vector_icons/fluent/cloud.svg"
 }
@@ -1737,12 +1739,11 @@ impl DriveWatcher {
             // On Linux/macOS, read /mnt/ directory entries
             if let Ok(entries) = std::fs::read_dir("/mnt/") {
                 for entry in entries.flatten() {
-                    if let Ok(file_type) = entry.file_type() {
-                        if file_type.is_dir() || file_type.is_symlink() {
-                            if let Ok(name) = entry.file_name().into_string() {
-                                drives.insert(format!("/mnt/{}", name));
-                            }
-                        }
+                    if let Ok(file_type) = entry.file_type()
+                        && (file_type.is_dir() || file_type.is_symlink())
+                        && let Ok(name) = entry.file_name().into_string()
+                    {
+                        drives.insert(format!("/mnt/{}", name));
                     }
                 }
             }

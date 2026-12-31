@@ -114,16 +114,19 @@ impl StartupService {
     }
 
     /// Get the path to this application's executable.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn app_exe_path() -> Result<PathBuf, String> {
         std::env::current_exe().map_err(|e| format!("Failed to get current executable path: {}", e))
     }
 
     /// Get the shortcut name for this application.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn shortcut_name() -> String {
         "Files-Rust.lnk".to_string()
     }
 
     /// Get the registry key name for this application.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn registry_key_name() -> String {
         "Files-Rust".to_string()
     }

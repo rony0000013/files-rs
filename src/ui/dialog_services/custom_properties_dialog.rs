@@ -1436,12 +1436,12 @@ pub fn apply_item_attributes(
     }
     #[cfg(not(windows))]
     {
-        if let Some(ro) = readonly {
-            if let Ok(meta) = std::fs::metadata(path) {
-                let mut perms = meta.permissions();
-                perms.set_readonly(ro);
-                let _ = std::fs::set_permissions(path, perms);
-            }
+        if let Some(ro) = readonly
+            && let Ok(meta) = std::fs::metadata(path)
+        {
+            let mut perms = meta.permissions();
+            perms.set_readonly(ro);
+            let _ = std::fs::set_permissions(path, perms);
         }
         let _ = (hidden, archive, indexed, compressed, encrypted);
     }

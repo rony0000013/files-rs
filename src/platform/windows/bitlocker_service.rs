@@ -150,6 +150,7 @@ impl BitLockerService {
     }
 
     #[cfg(not(windows))]
+    #[allow(dead_code)]
     fn get_volume_label(_drive_letter: char) -> String {
         String::new()
     }
@@ -183,6 +184,7 @@ impl BitLockerService {
     }
 
     #[cfg(not(windows))]
+    #[allow(dead_code)]
     fn get_drive_space(_drive_str: &str) -> (u64, u64) {
         (0, 0)
     }
@@ -232,6 +234,7 @@ impl BitLockerService {
     }
 
     #[cfg(not(windows))]
+    #[allow(dead_code)]
     fn get_available_drives() -> Vec<char> {
         Vec::new()
     }

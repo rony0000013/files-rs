@@ -61,6 +61,7 @@ pub fn main_hwnd_set() -> bool {
     MAIN_HWND.get().is_some()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn resolve_hwnd(hwnd: isize) -> Option<isize> {
     if hwnd != 0 {
         Some(hwnd)
@@ -323,6 +324,7 @@ struct Wallpaper {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(windows), allow(dead_code))]
 enum WallpaperStyle {
     Fill,
     Stretch,
@@ -335,7 +337,7 @@ enum WallpaperStyle {
 fn current_wallpaper() -> Option<Wallpaper> {
     #[cfg(not(windows))]
     {
-        return None;
+        None
     }
     #[cfg(windows)]
     {
@@ -560,7 +562,6 @@ fn prune(dir: &PathBuf) {
 pub fn watch_source() {
     #[cfg(not(windows))]
     {
-        return;
     }
     #[cfg(windows)]
     {

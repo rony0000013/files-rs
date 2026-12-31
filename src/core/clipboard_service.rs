@@ -134,7 +134,7 @@ impl ClipboardService {
                 stdin.write_all(text.as_bytes())?;
             }
             child.wait()?;
-            return Ok(());
+            Ok(())
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {

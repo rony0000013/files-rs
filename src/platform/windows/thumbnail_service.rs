@@ -330,7 +330,7 @@ impl ThumbnailService {
             let resized = img.resize_exact(cx, cy, image::imageops::FilterType::Lanczos3);
             let rgba = resized.to_rgba8();
             let mut bgra = rgba.into_raw();
-            for px in bgra.chunks_exact_mut(4) {
+            for px in bgra.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
             return Ok(ThumbnailResult {
@@ -342,7 +342,7 @@ impl ThumbnailService {
         }
         let color = self.get_color_for_extension(path);
         let mut data = vec![0u8; (cx * cy * 4) as usize];
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px[0] = color.b;
             px[1] = color.g;
             px[2] = color.r;
@@ -1336,6 +1336,7 @@ impl ThumbnailService {
     /// Reject low-resolution shell-cached icons (e.g. 32x32 or 48x48) so they are not
     /// upscaled into blurry 256x256 folder/file thumbnails.
     #[inline]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn is_cached_thumbnail_too_small(w: u32, h: u32, target_w: u32, target_h: u32) -> bool {
         w < (target_w * 3) / 4 && h < (target_h * 3) / 4
     }
@@ -2304,7 +2305,7 @@ mod tests {
 }
 
 // Helper function to create minimal BMP for testing
-#[cfg(test)]
+#[cfg(all(test, windows))]
 fn create_minimal_bmp(width: u32, height: u32) -> Vec<u8> {
     let row_size = (width * 3).div_ceil(4) * 4;
     let pixel_data_size = row_size * height;

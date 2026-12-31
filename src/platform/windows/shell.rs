@@ -16,6 +16,7 @@ pub enum ShellCommand {
 pub struct ContextMenuHost {
     com_thread: Arc<ComThread>,
     custom_verbs: Mutex<Vec<CustomVerb>>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     recent_paths: Mutex<Vec<FilesPath>>,
 }
 

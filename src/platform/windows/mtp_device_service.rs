@@ -163,6 +163,7 @@ impl MtpDeviceService {
     }
 
     #[cfg(not(windows))]
+    #[allow(dead_code)]
     fn get_device_info_from_registry(_parent_key: &(), _device_id: &str) -> Result<MtpDeviceInfo> {
         Err(anyhow!("Registry access not available on non-Windows"))
     }
@@ -217,11 +218,14 @@ impl MtpDeviceService {
     }
 
     #[cfg(not(windows))]
+    #[cfg(not(windows))]
+    #[allow(dead_code)]
     fn check_usb_for_mtp(_parent_key: &(), _vid: &str, _pid: &str) -> Option<MtpDeviceInfo> {
         None
     }
 
     /// Detect device type from name string
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn detect_device_type_from_name(name: &str) -> MtpDeviceType {
         let name_upper = name.to_uppercase();
         if name_upper.contains("CAMERA")

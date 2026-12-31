@@ -39,6 +39,7 @@ pub struct SystemTrayManager {
     /// Configuration
     pub config: SystemTrayConfig,
     /// Path to the PowerShell script if tray is active
+    #[cfg_attr(not(windows), allow(dead_code))]
     script_path: Option<std::path::PathBuf>,
     /// PID of the spawned PowerShell process (for targeted kill)
     #[cfg(target_os = "windows")]

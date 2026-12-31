@@ -262,6 +262,7 @@ impl LauncherService {
     }
 
     /// Get the current executable path for protocol registration.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn get_exe_path() -> Result<String, String> {
         std::env::current_exe()
             .map(|p| p.to_string_lossy().to_string())

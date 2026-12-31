@@ -3605,6 +3605,7 @@ impl crate::ui::components::dialogs::DialogsView {
     /// "Show more options" flyout: the real classic shell items with their
     /// real extension icons, expanded inline on hover (Files parity).
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn classic_submenu(
         classic: Option<Vec<ClassicMenuEntry>>,
         loading: bool,
@@ -3733,6 +3734,7 @@ impl crate::ui::components::dialogs::DialogsView {
     }
 
     /// Non-interactive note row (loading / empty states).
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn classic_note_row(label: &str, next_id: &mut usize) -> gpui::Stateful<Div> {
         let id = *next_id;
         *next_id += 1;
@@ -3755,6 +3757,7 @@ impl crate::ui::components::dialogs::DialogsView {
     /// Fallback MDL2 glyph for classic verbs that ship no bitmap (Files shows
     /// an icon for every standard verb; the shell only provides bitmaps for
     /// some). Matched case-insensitively on the mnemonic-stripped label.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn classic_fallback_glyph(label: &str) -> Option<&'static str> {
         let l = label.to_lowercase();
         let has = |s: &str| l.contains(s);
@@ -3834,6 +3837,7 @@ impl crate::ui::components::dialogs::DialogsView {
     /// Build classic rows recursively. `prefix` is the index path of these
     /// rows; `open` is the currently expanded path.
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn classic_rows(
         entries: &[ClassicMenuEntry],
         open: &[usize],

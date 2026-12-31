@@ -6,6 +6,7 @@ use std::fs;
 pub struct AdsService;
 
 impl AdsService {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn validate_stream_name(stream_name: &str) -> Result<&str> {
         let trimmed = stream_name.strip_prefix(':').unwrap_or(stream_name);
         if trimmed.is_empty()
@@ -24,7 +25,7 @@ impl AdsService {
         #[cfg(not(windows))]
         {
             let _ = (path, stream_name);
-            return Err(anyhow!("NTFS Alternate Data Streams are only supported on Windows"));
+            Err(anyhow!("NTFS Alternate Data Streams are only supported on Windows"))
         }
         #[cfg(windows)]
         {
@@ -40,7 +41,7 @@ impl AdsService {
         #[cfg(not(windows))]
         {
             let _ = (path, stream_name, data);
-            return Err(anyhow!("NTFS Alternate Data Streams are only supported on Windows"));
+            Err(anyhow!("NTFS Alternate Data Streams are only supported on Windows"))
         }
         #[cfg(windows)]
         {
