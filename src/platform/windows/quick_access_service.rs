@@ -1,7 +1,10 @@
 use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
+#[cfg(windows)]
 use std::collections::HashSet;
+#[cfg(windows)]
 use std::fs;
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 

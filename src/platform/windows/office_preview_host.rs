@@ -77,9 +77,12 @@ impl OfficePreviewHost {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(Inner {
+                #[cfg(windows)]
                 child: None,
+                #[cfg(windows)]
                 handler: None,
                 path: None,
+                #[cfg(windows)]
                 parent: None,
                 last_rect: None,
                 visible: false,

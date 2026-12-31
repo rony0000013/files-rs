@@ -1483,10 +1483,11 @@ impl AppWindow {
     pub fn run_with_powershell_action(
         &mut self,
         path: std::path::PathBuf,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         #[cfg(windows)]
         {
+            let _ = cx;
             let _ = std::process::Command::new("powershell.exe")
                 .args(["-NoExit", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(&path)

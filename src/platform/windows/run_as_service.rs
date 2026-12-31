@@ -2,8 +2,11 @@
 //! Provides functionality to launch applications under a different user account
 //! Uses Windows API: CreateProcessAsUser, LogonUser
 
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use std::path::Path;
+#[cfg(windows)]
 use std::process::Command;
 
 /// User impersonation mode

@@ -169,6 +169,7 @@ impl FileLockService {
 
     /// Try to force close handles to a locked file
     /// Returns true if successful
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn force_unlock(&self, path: &FilesPath) -> Result<(), String> {
         #[cfg(windows)]
         {
@@ -193,6 +194,7 @@ impl FileLockService {
     }
 
     /// Shutdown a process that is locking a file
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn shutdown_process(&self, pid: u32) -> Result<(), String> {
         #[cfg(windows)]
         {

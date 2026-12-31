@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use std::path::Path;
+#[cfg(windows)]
 use std::process::Command;
 
 /// Supported IDE types

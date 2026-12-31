@@ -1,5 +1,6 @@
 use crate::core::path_util::FilesPath;
 use anyhow::Result;
+#[cfg(windows)]
 use std::sync::Mutex;
 
 /// Windows Jump List Service

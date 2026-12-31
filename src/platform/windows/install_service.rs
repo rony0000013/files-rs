@@ -2,7 +2,9 @@
 //! Provides functionality to install .msix, .appx, and .inf files
 //! Uses Windows API: ShellExec, Add-AppxPackage (PowerShell)
 
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use std::path::Path;
 
 /// Package type for installation

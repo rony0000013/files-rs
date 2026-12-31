@@ -48,6 +48,7 @@ pub struct TerminalService;
 impl TerminalService {
     /// Launches the given terminal emulator at `path`.
     /// Handles virtual paths (falling back to user home directory) and platform fallbacks.
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn open_terminal(terminal: &TerminalType, path: &Path) -> Result<(), String> {
         let working_dir = if path.is_dir() {
             path.to_path_buf()
@@ -607,9 +608,8 @@ mod tests {
         // On Linux, should return at least one terminal
         assert!(!terminals.is_empty());
         // The first terminal should be the system default
-        let first = &terminals[0];
+        let _first = &terminals[0];
         // On a well-configured Linux system, we may have gnome-terminal or x-terminal-emulator
         // At minimum we always return Cmd as a fallback
-        assert!(true);
     }
 }

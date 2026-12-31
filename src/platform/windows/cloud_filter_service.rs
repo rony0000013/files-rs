@@ -5,7 +5,9 @@
 use crate::core::path_util::FilesPath;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::sync::RwLock;
 
 /// Cloud file sync status

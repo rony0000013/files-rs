@@ -2,6 +2,7 @@ use crate::core::path_util::FilesPath;
 use anyhow::Result;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::process::Command;
 #[cfg(windows)]
 use windows::core::PCWSTR;

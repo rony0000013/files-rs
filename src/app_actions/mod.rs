@@ -1113,6 +1113,7 @@ mod rename_conflict_tests {
         assert!(!AppWindow::detect_rename_conflict(&a, "Alpha.txt", &g, "Gamma.txt"));
 
         // Case-only rename on the same file (Alpha.txt -> alpha.txt) on Windows is allowed
+        #[cfg_attr(not(windows), allow(unused_variables))]
         let a_lower = dir.join("alpha.txt");
         #[cfg(windows)]
         assert!(!AppWindow::detect_rename_conflict(

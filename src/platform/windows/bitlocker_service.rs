@@ -3,7 +3,9 @@
 
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::sync::{Arc, RwLock};
 
 /// BitLocker protection status
@@ -304,6 +306,7 @@ impl BitLockerService {
 
     /// Check if a drive is BitLocker-protected and locked
     #[cfg(windows)]
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn is_drive_locked(drive_letter: char) -> Result<bool> {
         let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
         let bitlocker_path = format!(
@@ -320,6 +323,7 @@ impl BitLockerService {
     }
 
     #[cfg(not(windows))]
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn is_drive_locked(drive_letter: char) -> Result<bool> {
         Ok(false)
     }
@@ -383,6 +387,7 @@ impl BitLockerService {
     }
 
     /// Get cached drive info
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn get_cached_drive(&self, drive_letter: char) -> Option<BitLockerDriveInfo> {
         #[cfg(windows)]
         {

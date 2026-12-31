@@ -106,6 +106,7 @@ impl PtyTerminalSession {
         if !dir.is_dir() {
             return Ok(());
         }
+        #[cfg_attr(not(windows), allow(unused_variables))]
         let escaped = dir.to_string_lossy().replace('\'', "''");
         #[cfg(windows)]
         let cmd = format!("Set-Location -LiteralPath '{escaped}'");

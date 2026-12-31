@@ -8,7 +8,9 @@
 //!
 //! On non-Windows platforms, all operations return an error explaining the limitation.
 
+#[cfg(windows)]
 use crate::core::path_util::FilesPath;
+#[cfg(windows)]
 use crate::core::shortcut_service::{ShortcutOptions, ShortcutService, WindowStyle};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

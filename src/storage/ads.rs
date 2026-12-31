@@ -1,5 +1,6 @@
 use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
+#[cfg(windows)]
 use std::fs;
 
 pub struct AdsService;

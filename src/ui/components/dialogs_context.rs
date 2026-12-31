@@ -85,7 +85,9 @@ impl crate::ui::components::dialogs::DialogsView {
         selected_paths: Vec<std::path::PathBuf>,
         current_dir: std::path::PathBuf,
         classic: Option<Vec<crate::platform::classic_menu::ClassicMenuEntry>>,
+        #[cfg_attr(not(windows), allow(unused_variables))]
         classic_loading: bool,
+        #[cfg_attr(not(windows), allow(unused_variables))]
         classic_open: Vec<usize>,
         flip: bool,
         expanded: bool,
@@ -139,6 +141,7 @@ impl crate::ui::components::dialogs::DialogsView {
                 p.custom_hooks.clone(),
             )
         };
+        #[cfg_attr(not(windows), allow(unused_variables))]
         let inline_classic = expanded || !move_shell_extensions_to_submenu;
         // Files shows different menus for file / folder / multi-select.
         let is_multi = selected_count > 1;
@@ -154,6 +157,7 @@ impl crate::ui::components::dialogs::DialogsView {
         let v_props = view.clone();
         let v_copypath = view.clone();
 
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut active_child_panel: Option<gpui::Stateful<Div>> = None;
         let click_y: f32 = position.y.into();
         let menu_left: f32 = position.x.into();
@@ -162,6 +166,7 @@ impl crate::ui::components::dialogs::DialogsView {
         let top_limit = 40.0f32;
         let bottom_limit = (win_h - 36.0).max(top_limit + 120.0);
         // Temporary menu_top used while building classic rows below; refined once total height is known.
+        #[cfg_attr(not(windows), allow(unused_assignments))]
         let mut menu_top: f32 = click_y.clamp(top_limit, (bottom_limit - 160.0).max(top_limit));
 
         let sel_paths: Vec<std::path::PathBuf> = if has_selection {
@@ -251,6 +256,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
                 > = Box::new(move |_, _, cx| {
                     v.update(cx, |this, cx| {
+                        #[cfg_attr(not(windows), allow(unused_variables))]
                         if let Some(ref p) = path {
                             #[cfg(windows)]
                             {
@@ -302,6 +308,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     let path = selected_path.clone();
                     let v = v_open.clone();
                     move |_, _, cx| {
+                        #[cfg_attr(not(windows), allow(unused_variables))]
                         if let Some(ref p) = path {
                             let path = p.clone();
                             v.update(cx, |this, cx| {
@@ -326,6 +333,7 @@ impl crate::ui::components::dialogs::DialogsView {
                     SubmenuKind::OpenWith,
                     v_sub.clone(),
                     move |_, _, cx| {
+                        #[cfg_attr(not(windows), allow(unused_variables))]
                         if let Some(ref p) = path {
                             let path_str = p.to_string_lossy().to_string();
                             let _ = std::process::Command::new("rundll32")
@@ -361,7 +369,8 @@ impl crate::ui::components::dialogs::DialogsView {
                             "Open in new tab",
                             MenuTrailing::None,
                             move |_, _, cx| {
-                                if let Some(ref p) = path {
+                                #[cfg_attr(not(windows), allow(unused_variables))]
+                        if let Some(ref p) = path {
                                     let p = p.clone();
                                     v.update(cx, |this, cx| {
                                         this.open_in_new_tab(p, cx);
@@ -383,7 +392,8 @@ impl crate::ui::components::dialogs::DialogsView {
                             "Open in new window",
                             MenuTrailing::None,
                             move |_, _, cx| {
-                                if let Some(ref p) = path {
+                                #[cfg_attr(not(windows), allow(unused_variables))]
+                        if let Some(ref p) = path {
                                     let p = p.clone();
                                     v.update(cx, |this, cx| {
                                         this.open_in_new_window(p, cx);
@@ -405,7 +415,8 @@ impl crate::ui::components::dialogs::DialogsView {
                             "Open in new pane",
                             MenuTrailing::None,
                             move |_, _, cx| {
-                                if let Some(ref p) = path {
+                                #[cfg_attr(not(windows), allow(unused_variables))]
+                        if let Some(ref p) = path {
                                     let p = p.clone();
                                     v.update(cx, |this, cx| {
                                         if this.state.main_view.pane_type
@@ -606,7 +617,8 @@ impl crate::ui::components::dialogs::DialogsView {
                         let path = selected_path.clone();
                         move |_, _, cx| {
                             v.update(cx, |this, cx| {
-                                if let Some(ref p) = path {
+                                #[cfg_attr(not(windows), allow(unused_variables))]
+                        if let Some(ref p) = path {
                                     let target_path = p.as_path().to_path_buf();
                                     let current_dir = this.state.main_view.primary_path.as_path().to_path_buf();
                                     let file_name = p.file_name()
@@ -3840,6 +3852,7 @@ impl crate::ui::components::dialogs::DialogsView {
         mica_geo: Option<&crate::wallpaper_mica::MicaGeo>,
     ) -> (Vec<gpui::Stateful<Div>>, Option<gpui::Stateful<Div>>) {
         let mut rows = Vec::new();
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut active_child_panel: Option<gpui::Stateful<Div>> = None;
         let mut acc_h = 0.0f32;
         for (i, entry) in entries.iter().enumerate() {

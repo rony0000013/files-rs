@@ -2818,7 +2818,7 @@ pub fn render_pdf_page_range(
     Ok(out)
 }
 
-#[cfg(all(windows, not(feature = "pdfium")))]
+#[cfg(not(all(windows, feature = "pdfium")))]
 pub fn render_pdf_page_range(
     path: &FilesPath,
     out_dir: &std::path::Path,
@@ -2840,7 +2840,6 @@ pub fn render_pdf_page_range(
 /// Pure-Rust PDF page rasterizer used when `pdfium.dll` is not installed.
 /// Renders the same cached PNG names as the Pdfium path, so the preview UI and
 /// its streaming batches need no changes. No native library or external tool.
-#[cfg(windows)]
 fn render_pdf_page_range_pure(
     path: &FilesPath,
     out_dir: &std::path::Path,
@@ -2896,7 +2895,6 @@ fn render_pdf_page_range_pure(
     Ok(out)
 }
 
-#[cfg(windows)]
 pub fn render_pdf_pages(
     path: &FilesPath,
     out_dir: &std::path::Path,

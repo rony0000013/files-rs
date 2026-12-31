@@ -1856,6 +1856,7 @@ pub fn save_customization_info(path: &Path, info: &CustomizationInfo) {
 }
 
 pub fn read_compatibility_info(path: &Path) -> CompatibilityInfo {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut info = CompatibilityInfo::default();
     #[cfg(windows)]
     {

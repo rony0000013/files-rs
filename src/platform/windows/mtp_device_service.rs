@@ -4,7 +4,9 @@
 use crate::core::path_util::FilesPath;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::sync::{Arc, RwLock};
 
 #[cfg(windows)]
@@ -342,6 +344,7 @@ impl MtpDeviceService {
     }
 
     /// Get device by serial number
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn get_device_by_serial(&self, serial: &str) -> Option<MtpDeviceInfo> {
         #[cfg(windows)]
         {

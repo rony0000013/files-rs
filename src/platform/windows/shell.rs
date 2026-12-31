@@ -1,6 +1,8 @@
 use crate::core::path_util::FilesPath;
 use crate::platform::windows::windows_interop::ComThread;
-use anyhow::{anyhow, Result};
+#[cfg(windows)]
+use anyhow::anyhow;
+use anyhow::Result;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]

@@ -1045,9 +1045,9 @@ impl AppWindow {
             // Create shortcuts (.lnk on Windows, symlink on Unix) in dest_dir
             for src in &filtered_sources {
                 if let Some(name) = src.file_name() {
-                    let _link_dest = dest_dir.join(name);
                     #[cfg(unix)]
                     {
+                        let link_dest = dest_dir.join(name);
                         let _ = std::os::unix::fs::symlink(src, &link_dest);
                     }
                     #[cfg(windows)]

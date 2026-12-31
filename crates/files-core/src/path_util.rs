@@ -210,8 +210,10 @@ mod tests {
 
         let fs_path = FilesPath::new(file_path);
         let canonical = fs_path.canonicalize()?;
+        let expected = dunce::canonicalize(fs_path.as_path())?;
 
-        assert_eq!(canonical.as_path(), fs_path.as_path());
+        assert_eq!(canonical.as_path(), expected.as_path());
+        assert!(canonical.as_path().ends_with("test_file.txt"));
         Ok(())
     }
 }

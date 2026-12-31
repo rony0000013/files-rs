@@ -63,13 +63,13 @@ impl StartMenuPinService {
     #[cfg(not(windows))]
     pub async fn pin_to_start(_path: &FilesPath) -> Result<()> {
         tracing::warn!("Pin to Start Menu is only implemented for Windows");
-        Err(anyhow!("Pin to Start Menu is only available on Windows"))
+        Err(anyhow::anyhow!("Pin to Start Menu is only available on Windows"))
     }
 
     #[cfg(not(windows))]
     pub async fn unpin_from_start(_path: &FilesPath) -> Result<()> {
         tracing::warn!("Unpin from Start Menu is only implemented for Windows");
-        Err(anyhow!(
+        Err(anyhow::anyhow!(
             "Unpin from Start Menu is only available on Windows"
         ))
     }

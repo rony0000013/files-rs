@@ -369,6 +369,7 @@ pub fn parse_s3_ls_lines(output: &str, base: &RemoteUri) -> Vec<RemoteEntry> {
 }
 
 fn hidden_command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {

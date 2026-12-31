@@ -2,7 +2,9 @@
 //! Provides functionality to set desktop wallpaper, lockscreen, and slideshow
 //! Uses Windows API: SystemParametersInfoW, SetWallpaper
 
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use std::path::Path;
 
 /// Wallpaper style options

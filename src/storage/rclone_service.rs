@@ -20,6 +20,7 @@ pub struct RcloneRemote {
 }
 
 fn rclone_cmd() -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new("rclone");
     #[cfg(windows)]
     {

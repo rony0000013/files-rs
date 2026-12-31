@@ -3,7 +3,9 @@
 //! On Windows, parses `$Recycle.Bin\<SID>\$I*` metadata headers directly (sub-millisecond) with
 //! Shell API (`SHQueryRecycleBinW`, `SHEmptyRecycleBinW`, COM `Shell.Application`) fallback.
 
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use std::path::{Path, PathBuf};
 
 /// Represents information about the Recycle Bin

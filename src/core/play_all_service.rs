@@ -3,7 +3,9 @@
 //! Uses Windows API: ShellExecuteW for launching media player with playlist
 
 use crate::core::path_util::FilesPath;
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 use std::path::Path;
 
 /// Media playback mode

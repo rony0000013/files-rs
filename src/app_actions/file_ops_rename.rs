@@ -139,6 +139,7 @@ impl AppWindow {
         }
     }
 
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn share_selected(&mut self, cx: &mut Context<Self>) {
         let hwnd = self.state.window_hwnd;
         let selected_paths: Vec<FilesPath> = self
@@ -539,6 +540,7 @@ impl AppWindow {
         format!("{}_copy", desired_name)
     }
 
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub(super) fn detect_rename_conflict(
         old_path: &std::path::Path,
         old_name: &str,

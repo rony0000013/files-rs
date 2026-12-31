@@ -941,8 +941,8 @@ impl MfPlayer {
     fn pump_inner(
         path: &std::path::Path,
         shared: &Arc<Shared>,
-        cmd_rx: mpsc::Receiver<Cmd>,
-        _mute_rx: mpsc::Receiver<bool>,
+        cmd_rx: &mpsc::Receiver<Cmd>,
+        _mute_rx: &mpsc::Receiver<bool>,
     ) -> Result<(), String> {
         use std::io::Read;
         use std::process::{Command, Stdio};
@@ -1077,12 +1077,14 @@ impl MfPlayer {
                 shared
                     .progress_ms
                     .store((pts * 1000.0) as u64, Ordering::Relaxed);
-                *shared.frame.lock() = Some(Arc::new(VideoFrame {
-                    rgba: buf.clone(),
-                    width: target_w,
-                    height: target_h,
-                    pts_secs: pts,
-                }));
+                if let Ok(mut slot) = shared.frame.lock() {
+                    *slot = Some(Arc::new(VideoFrame {
+                        rgba: buf.clone(),
+                        width: target_w,
+                        height: target_h,
+                        pts_secs: pts,
+                    }));
+                }
                 std::thread::sleep(frame_interval);
             } else {
                 let _ = c.wait();

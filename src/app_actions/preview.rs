@@ -176,6 +176,7 @@ impl AppWindow {
                 };
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let bg = cx.background_executor().spawn(async move {
                     preview_service::extract_csv_preview(&path_clone, delimiter)
@@ -222,6 +223,7 @@ impl AppWindow {
                 self.state.main_view.preview_content = PreviewContent::Svg(SvgPreviewInfo::default());
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let bg = cx.background_executor().spawn(async move {
                     preview_service::extract_svg_preview(&path_clone)
@@ -305,6 +307,7 @@ impl AppWindow {
                 self.state.main_view.preview_content = PreviewContent::Markdown;
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let bg = cx
                     .background_executor()
@@ -343,6 +346,7 @@ impl AppWindow {
                 self.state.main_view.preview_content = PreviewContent::Markdown;
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let bg = cx
                     .background_executor()
@@ -381,6 +385,7 @@ impl AppWindow {
                 self.state.main_view.preview_content = PreviewContent::Markdown;
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let ext_clone = ext.clone();
                 let bg = cx.background_executor().spawn(async move {
@@ -426,6 +431,7 @@ impl AppWindow {
                 };
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let bg = cx.background_executor().spawn(async move {
                     preview_service::extract_xlsx_table_preview(&path_clone)
@@ -471,6 +477,7 @@ impl AppWindow {
                 };
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let bg = cx.background_executor().spawn(async move {
                     let cache_dir = crate::app_state::icons_cache_dir();
@@ -516,6 +523,7 @@ impl AppWindow {
                 self.state.main_view.preview_content = PreviewContent::Markdown;
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let ext_clone = ext.clone();
                 let bg = cx.background_executor().spawn(async move {
@@ -559,6 +567,7 @@ impl AppWindow {
                 );
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let ext_clone = ext.clone();
                 let bg = cx.background_executor().spawn(async move {
@@ -595,6 +604,7 @@ impl AppWindow {
                 };
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let bg = cx.background_executor().spawn(async move {
                     match preview_service::extract_sqlite_preview(&path_clone) {
@@ -661,9 +671,11 @@ impl AppWindow {
 
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let path_bg = path.clone();
                 let bg = cx.background_executor().spawn(async move {
+                    #[cfg_attr(not(windows), allow(unused_mut))]
                     let mut info = preview_service::extract_pdf_metadata(&path_bg)?;
                     #[cfg(windows)]
                     {
@@ -804,6 +816,7 @@ impl AppWindow {
 
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let ext_clone = ext.clone();
                 let thumb_svc = self.state.thumbnail_service.clone();
@@ -851,6 +864,7 @@ impl AppWindow {
                     PreviewContent::Audio(crate::ui::views::main_view::MediaPreviewInfo::default());
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let ext_clone = ext.clone();
                 let bg = cx.background_executor().spawn(async move {
@@ -927,6 +941,7 @@ impl AppWindow {
 
                 let mut async_cx = cx.to_async();
                 let this_weak = cx.weak_entity();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let path_clone = path.clone();
                 let ext_clone = ext.clone();
                 let thumb_svc = self.state.thumbnail_service.clone();
@@ -1615,7 +1630,8 @@ impl AppWindow {
                             Some("Loading shell preview...".to_string());
                         let mut async_cx = cx.to_async();
                         let this_weak = cx.weak_entity();
-                        let path_clone = path.clone();
+                        #[cfg_attr(not(windows), allow(unused_variables))]
+                let path_clone = path.clone();
                         cx.foreground_executor()
                             .spawn(async move {
                                 let service = crate::platform::windows::shell_preview_service::ShellPreviewService::new();

@@ -8,7 +8,9 @@
 //! platforms get a graceful no-op (their native provider can fill the same
 //! "Show more options" row later — the menu rows are already data-driven).
 
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// Show the native classic shell menu for `paths` (empty = folder
 /// background of `dir`) at screen position (`x`, `y`). Runs on a dedicated

@@ -5,6 +5,7 @@
 //! on the Windows taskbar button.
 
 use anyhow::Result;
+#[cfg(windows)]
 use std::sync::Mutex;
 
 /// Taskbar progress state

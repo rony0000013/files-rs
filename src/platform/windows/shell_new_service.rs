@@ -242,7 +242,7 @@ impl ShellNewService {
         _parent_dir: &FilesPath,
         template: &ShellNewTemplate,
     ) -> Result<FilesPath> {
-        Err(anyhow!(
+        Err(anyhow::anyhow!(
             "ShellNew is only available on Windows: {}",
             template.extension
         ))

@@ -727,6 +727,7 @@ impl AppWindow {
                 // WIN32_FIND_DATAW directly with zero extra syscalls)
                 // =================================================================
                 let token_p1 = cancel_token.clone();
+                #[cfg_attr(not(windows), allow(unused_variables))]
                 let is_cloud_root_p1 =
                     crate::platform::cloud_filter_service::CloudFilterService::is_cloud_provider_path(
                         &path_clone,
@@ -763,6 +764,7 @@ impl AppWindow {
                         let mut needs_phase2: Vec<(usize, FilesPath)> = Vec::new();
                         let mut read_err = None;
                         let mut is_access_denied = false;
+                        #[cfg_attr(not(windows), allow(unused_mut))]
                         let mut used_fast_list = false;
                         #[cfg(windows)]
                         {
@@ -861,6 +863,7 @@ impl AppWindow {
                                             })
                                             .unwrap_or(FileType::File);
 
+                                        #[cfg_attr(not(windows), allow(unused_mut))]
                                         let mut is_hidden = name.starts_with('.');
                                         #[cfg(windows)]
                                         let (size, modified, created, is_system, cloud_status) = {
@@ -1151,6 +1154,7 @@ impl AppWindow {
                         }
                         let chunk = chunk.to_vec();
                         let token_p2 = cancel_token.clone();
+                        #[cfg_attr(not(windows), allow(unused_variables))]
                         let is_cloud_root = crate::platform::cloud_filter_service::CloudFilterService::is_cloud_provider_path(&path_clone);
                         let enriched = async_cx
                             .background_executor()
@@ -1170,6 +1174,7 @@ impl AppWindow {
                                         };
                                         let modified = meta.modified().ok();
                                         let created = meta.created().ok();
+                                        #[cfg_attr(not(windows), allow(unused_mut))]
                                         let mut is_hidden = path
                                             .file_name()
                                             .map(|n| n.to_string_lossy().starts_with('.'))

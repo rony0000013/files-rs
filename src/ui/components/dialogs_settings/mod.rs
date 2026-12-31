@@ -740,6 +740,7 @@ impl crate::ui::components::dialogs::DialogsView {
 
     pub(crate) fn apply_chrome_live(
         key: &str,
+        #[cfg_attr(not(windows), allow(unused_variables))]
         window: &mut Window,
         view: &Entity<crate::app::AppWindow>,
         cx: &mut App,

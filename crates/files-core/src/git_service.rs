@@ -493,9 +493,14 @@ impl GitService {
     pub fn get_last_commit(path: &FilesPath) -> Option<GitCommitInfo> {
         let repo = Repository::discover(path.as_path()).ok()?;
 
-        // Get the relative path within the repo
+        // Get the relative path within the repo (canonicalize both sides so Windows 8.3
+        // short paths like RUNNER~1 match libgit2's resolved workdir path).
         let repo_workdir = repo.workdir()?;
-        let relative_path = path.as_path().strip_prefix(repo_workdir).ok()?;
+        let canonical_path =
+            dunce::canonicalize(path.as_path()).unwrap_or_else(|_| path.as_path().to_path_buf());
+        let canonical_workdir =
+            dunce::canonicalize(repo_workdir).unwrap_or_else(|_| repo_workdir.to_path_buf());
+        let relative_path = canonical_path.strip_prefix(&canonical_workdir).ok()?;
 
         // Walk the log filtered to the specific file
         let mut revwalk = repo.revwalk().ok()?;

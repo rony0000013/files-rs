@@ -252,8 +252,11 @@ impl NetworkLocationsService {
     /// On Windows, this uses WNetAddConnection2
     pub fn connect(
         &self,
+        #[cfg_attr(not(windows), allow(unused_variables))]
         location: &NetworkLocation,
+        #[cfg_attr(not(windows), allow(unused_variables))]
         username: Option<&str>,
+        #[cfg_attr(not(windows), allow(unused_variables))]
         password: Option<&str>,
     ) -> Result<FilesPath, String> {
         #[cfg(windows)]
@@ -298,6 +301,7 @@ impl NetworkLocationsService {
     }
 
     /// Disconnect from a network location
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub fn disconnect(&self, path: &str) -> Result<(), String> {
         #[cfg(windows)]
         {

@@ -1,5 +1,7 @@
 use crate::core::path_util::FilesPath;
-use anyhow::{anyhow, Result};
+#[cfg(windows)]
+use anyhow::anyhow;
+use anyhow::Result;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
@@ -273,6 +275,7 @@ impl ShellService {
         Self::open_properties_sync(path)
     }
 
+    #[cfg_attr(not(windows), allow(unused_variables))]
     pub async fn format_drive(drive_letter: &str) -> Result<()> {
         #[cfg(windows)]
         {
