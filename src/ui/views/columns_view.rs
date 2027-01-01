@@ -293,7 +293,14 @@ impl MainViewState {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(if let Some(icon_path) = icon_paths.get(&path) {
+                    .child(if let Some(ri) = main_state.icon_render_images.get(&path) {
+                        img(gpui::ImageSource::Render(ri.clone()))
+                            .w(px(i_size))
+                            .h(px(i_size))
+                            .object_fit(gpui::ObjectFit::Contain)
+                            .rounded(px(2.0))
+                            .into_any_element()
+                    } else if let Some(icon_path) = icon_paths.get(&path) {
                         img(icon_path.clone())
                             .w(px(i_size))
                             .h(px(i_size))

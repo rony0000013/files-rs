@@ -47,17 +47,28 @@ pub fn open_file_cross_platform(path: &Path) {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
 
-        let path_wide: Vec<u16> = OsStr::new(path)
+        let simplified = dunce::simplified(path);
+        let path_wide: Vec<u16> = OsStr::new(simplified)
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        let dir_wide: Option<Vec<u16>> =
+            crate::platform::shell::resolve_launch_working_dir(simplified).map(|d| {
+                d.as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect()
+            });
         unsafe {
             ShellExecuteW(
                 None,
                 windows::core::PCWSTR::null(),
                 windows::core::PCWSTR(path_wide.as_ptr()),
                 windows::core::PCWSTR::null(),
-                None,
+                dir_wide
+                    .as_ref()
+                    .map(|d| windows::core::PCWSTR(d.as_ptr()))
+                    .unwrap_or(windows::core::PCWSTR::null()),
                 SW_SHOW,
             );
         }

@@ -180,9 +180,9 @@ impl AppWindow {
 
             let thumbnail_service = self.state.thumbnail_service.clone();
             let icon_cache = self.state.icon_cache.clone();
+            let render_icon_cache = self.state.render_icon_cache.clone();
             let icon_dir_index = self.state.icon_dir_index.clone();
             let in_flight = self.state.in_flight_thumbnails.clone();
-            let image_cache = self.state.image_cache.clone();
             let cancel = self.state.nav_cancel_guard.token();
             let viewport_gen = self.state.viewport_thumb_gen.clone();
             let weak_entity = cx.weak_entity();
@@ -223,6 +223,7 @@ impl AppWindow {
 
             {
                 let cache_guard = icon_cache.lock().ok();
+                let rc_guard = render_icon_cache.lock().ok();
                 let mut flight_guard = in_flight.lock().ok();
 
                 for idx in high_prio_items {
@@ -232,8 +233,8 @@ impl AppWindow {
                     let Some(item) = item_at(idx) else {
                         continue;
                     };
-                    if let Some(ref cg) = cache_guard
-                        && cg.contains(&item.path)
+                    if cache_guard.as_ref().is_some_and(|cg| cg.contains(&item.path))
+                        || rc_guard.as_ref().is_some_and(|rc| rc.contains(&item.path))
                     {
                         continue;
                     }
@@ -330,8 +331,8 @@ impl AppWindow {
                         let Some(item) = item_at(idx) else {
                             continue;
                         };
-                        if let Some(ref cg) = cache_guard
-                            && cg.contains(&item.path)
+                        if cache_guard.as_ref().is_some_and(|cg| cg.contains(&item.path))
+                            || rc_guard.as_ref().is_some_and(|rc| rc.contains(&item.path))
                         {
                             continue;
                         }
@@ -518,11 +519,18 @@ impl AppWindow {
                                         res.height,
                                     );
                                     if r.is_some() {
+                                        let ext_key_cb = ext_key.clone();
                                         ThumbnailService::enqueue_async_png_write(
                                             std::sync::Arc::new(res.data),
                                             res.width,
                                             res.height,
                                             ext_png.clone(),
+                                            Some(Box::new(move |written_path| {
+                                                crate::app_state::put_ext_icon_cached(
+                                                    ext_key_cb,
+                                                    written_path.to_path_buf(),
+                                                );
+                                            })),
                                         );
                                     }
                                     r
@@ -531,16 +539,8 @@ impl AppWindow {
                                         res.data, res.width, res.height,
                                     )
                                 };
-                                if built.is_some() {
-                                    render_img = built;
-                                    crate::app_state::put_ext_icon_cached(
-                                        ext_key.clone(),
-                                        ext_png.clone(),
-                                    );
-                                    Some(ext_png)
-                                } else {
-                                    None
-                                }
+                                render_img = built;
+                                None
                             } else {
                                 None
                             };
@@ -560,6 +560,8 @@ impl AppWindow {
                         let dir = icon_dir.clone();
                         let c_tok = cancel.clone();
                         let vp_gen = viewport_gen.clone();
+                        let ic_bg = icon_cache.clone();
+                        let idx_bg = icon_dir_index.clone();
                         pool.spawn_priority(high_prio, move || {
                             if c_tok.is_cancelled()
                                 || (high_prio && vp_gen.load(AtomicOrdering::Relaxed) != my_gen)
@@ -615,11 +617,18 @@ impl AppWindow {
                                             res.height,
                                         );
                                         if built.is_some() {
+                                            let ext_key_cb = ext_key.clone();
                                             ThumbnailService::enqueue_async_png_write(
                                                 std::sync::Arc::new(res.data),
                                                 res.width,
                                                 res.height,
                                                 ext_png.clone(),
+                                                Some(Box::new(move |written_path| {
+                                                    crate::app_state::put_ext_icon_cached(
+                                                        ext_key_cb,
+                                                        written_path.to_path_buf(),
+                                                    );
+                                                })),
                                             );
                                         }
                                         built
@@ -629,11 +638,7 @@ impl AppWindow {
                                         )
                                     };
                                     if r.is_some() {
-                                        crate::app_state::put_ext_icon_cached(
-                                            ext_key,
-                                            ext_png.clone(),
-                                        );
-                                        let _ = tx.send((path, Some(ext_png), r));
+                                        let _ = tx.send((path, None, r));
                                         return;
                                     }
                                 }
@@ -667,33 +672,62 @@ impl AppWindow {
                                     svc.extract_thumbnail(&path, ThumbnailSize::Large)
                                 };
 
-                            if let Ok(thumb) = thumb_res {
-                                let render_img = if enable_disk_cache {
-                                    let r = ThumbnailService::bgra_to_render_image(
-                                        thumb.data.clone(),
-                                        thumb.width,
-                                        thumb.height,
-                                    );
-                                    if r.is_some() {
-                                        ThumbnailService::enqueue_async_png_write(
-                                            std::sync::Arc::new(thumb.data),
+                            let mut final_thumb = thumb_res.ok().and_then(|thumb| {
+                                let render_img = ThumbnailService::bgra_to_render_image(
+                                    thumb.data.clone(),
+                                    thumb.width,
+                                    thumb.height,
+                                );
+                                render_img.map(|ri| (thumb, ri))
+                            });
+
+                            // Folder safety fallback: if Shell extraction failed or produced a
+                            // blank bitmap, always fall back to the default jumbo folder icon
+                            // so folders never render empty.
+                            if final_thumb.is_none() && is_dir {
+                                final_thumb = svc
+                                    .extract_shell_icon_by_extension(
+                                        "",
+                                        true,
+                                        ThumbnailSize::Large,
+                                    )
+                                    .and_then(|thumb| {
+                                        let ri = ThumbnailService::bgra_to_render_image(
+                                            thumb.data.clone(),
                                             thumb.width,
                                             thumb.height,
-                                            cache_path.clone(),
-                                        );
-                                    }
-                                    r
-                                } else {
-                                    ThumbnailService::bgra_to_render_image(
-                                        thumb.data,
+                                        )?;
+                                        Some((thumb, ri))
+                                    });
+                            }
+
+                            if let Some((thumb, render_img)) = final_thumb {
+                                // Only enqueue disk write; do NOT send cache_path to icon_paths
+                                // before the PNG exists on disk (prevents ENOENT blank tiles).
+                                if enable_disk_cache {
+                                    let p_cb = path.clone();
+                                    let ic_cb = ic_bg.clone();
+                                    let idx_cb = idx_bg.clone();
+                                    ThumbnailService::enqueue_async_png_write(
+                                        std::sync::Arc::new(thumb.data),
                                         thumb.width,
                                         thumb.height,
-                                    )
-                                };
-                                if render_img.is_some() {
-                                    let _ = tx.send((path, Some(cache_path), render_img));
-                                    return;
+                                        cache_path,
+                                        Some(Box::new(move |written_path| {
+                                            if let Ok(mut cg) = ic_cb.lock() {
+                                                let mut idx_g = idx_cb.lock();
+                                                crate::app_state::put_icon_cache_entry(
+                                                    &mut cg,
+                                                    &mut idx_g,
+                                                    p_cb,
+                                                    written_path.to_path_buf(),
+                                                );
+                                            }
+                                        })),
+                                    );
                                 }
+                                let _ = tx.send((path, None, Some(render_img)));
+                                return;
                             }
 
                             let _ = tx.send((path, None, None));
@@ -711,18 +745,19 @@ impl AppWindow {
                         }
                         let mut inserted_items: Vec<(
                             FilesPath,
-                            std::path::PathBuf,
+                            Option<std::path::PathBuf>,
                             Option<std::sync::Arc<gpui::RenderImage>>,
                         )> = Vec::new();
                         {
                             let mut fg = in_flight.lock().ok();
                             let mut cg = icon_cache.lock().ok();
+                            let mut rc = render_icon_cache.lock().ok();
                             let mut idx_guard = icon_dir_index.lock();
                             for (path, maybe_png, render_img) in batch {
                                 if let Some(ref mut fg) = fg {
                                     fg.remove(&path);
                                 }
-                                if let Some(png_path) = maybe_png
+                                if let Some(ref png_path) = maybe_png
                                     && let Some(ref mut cg) = cg
                                 {
                                     crate::app_state::put_icon_cache_entry(
@@ -731,38 +766,62 @@ impl AppWindow {
                                         path.clone(),
                                         png_path.clone(),
                                     );
-                                    inserted_items.push((path, png_path, render_img));
+                                }
+                                if let Some(ref ri) = render_img
+                                    && let Some(ref mut rc) = rc
+                                {
+                                    rc.put(path.clone(), ri.clone());
+                                }
+                                if maybe_png.is_some() || render_img.is_some() {
+                                    inserted_items.push((path, maybe_png, render_img));
                                 }
                             }
                         }
                         if !inserted_items.is_empty() {
-                            let img_cache_opt = image_cache.clone();
                             let _ = weak_entity.update(&mut async_cx, |this, cx| {
                                 let main_dir = this.state.main_view.primary_path.as_path();
                                 let is_dual = this.state.main_view.pane_type
                                     == crate::ui::views::main_view::PaneType::Dual;
                                 let sec_dir = this.state.secondary_view.primary_path.as_path();
-                                for (path, png_path, render_img) in inserted_items {
-                                    if let Some(ri) = render_img
-                                        && let Some(ref ic) = img_cache_opt
-                                    {
-                                        ic.update(cx, |c, cx| {
-                                            c.insert_ready(&png_path, ri, cx);
-                                        });
-                                    }
+                                for (path, maybe_png, render_img) in inserted_items {
                                     let parent = path.as_path().parent();
-                                    if parent == Some(main_dir) {
-                                        this.state
-                                            .main_view
-                                            .icon_paths
-                                            .insert(path.clone(), png_path.clone());
+                                    let in_main = parent == Some(main_dir);
+                                    let in_sec = is_dual && parent == Some(sec_dir);
+                                    if let Some(png_path) = maybe_png {
+                                        if in_main {
+                                            this.state
+                                                .main_view
+                                                .icon_paths
+                                                .insert(path.clone(), png_path.clone());
+                                        }
+                                        if in_sec {
+                                            this.state
+                                                .secondary_view
+                                                .icon_paths
+                                                .insert(path.clone(), png_path.clone());
+                                            this.state
+                                                .main_view
+                                                .icon_paths
+                                                .insert(path.clone(), png_path);
+                                        }
                                     }
-                                    if is_dual && parent == Some(sec_dir) {
-                                        this.state
-                                            .secondary_view
-                                            .icon_paths
-                                            .insert(path.clone(), png_path.clone());
-                                        this.state.main_view.icon_paths.insert(path, png_path);
+                                    if let Some(ri) = render_img {
+                                        if in_main {
+                                            this.state
+                                                .main_view
+                                                .icon_render_images
+                                                .insert(path.clone(), ri.clone());
+                                        }
+                                        if in_sec {
+                                            this.state
+                                                .secondary_view
+                                                .icon_render_images
+                                                .insert(path.clone(), ri.clone());
+                                            this.state
+                                                .main_view
+                                                .icon_render_images
+                                                .insert(path, ri);
+                                        }
                                     }
                                 }
                                 cx.notify();
@@ -789,23 +848,21 @@ impl AppWindow {
         let (visible_indices, _) =
             Self::viewport_item_indices(&self.state.main_view, pane_w, 0);
         let items = &self.state.main_view.items;
-        let icon_paths = &self.state.main_view.icon_paths;
 
         let mut needs_reload = visible_indices.iter().any(|&i| {
             items
                 .get(i)
-                .is_some_and(|it| !icon_paths.contains_key(&it.path))
+                .is_some_and(|it| !self.state.main_view.has_icon(&it.path))
         });
 
         if !needs_reload && is_dual {
             let (sec_visible, _) =
                 Self::viewport_item_indices(&self.state.secondary_view, pane_w, 0);
             let sec_items = &self.state.secondary_view.items;
-            let sec_icons = &self.state.secondary_view.icon_paths;
             needs_reload = sec_visible.iter().any(|&i| {
                 sec_items
                     .get(i)
-                    .is_some_and(|it| !sec_icons.contains_key(&it.path))
+                    .is_some_and(|it| !self.state.secondary_view.has_icon(&it.path))
             });
         }
 
@@ -821,15 +878,17 @@ impl AppWindow {
                 .thumbnail_cache_size_limit
                 .max(512) as usize;
             if total > 0 && total <= cache_cap
-                && let Ok(cache) = self.state.icon_cache.lock() {
-                    let start = TRICKLE_CURSOR.load(Ordering::Relaxed) % total;
-                    needs_reload = (0..4_096.min(total)).any(|o| {
-                        let idx = (start + o) % total;
-                        items
-                            .get(idx)
-                            .is_some_and(|it| !cache.contains(&it.path))
-                    });
-                }
+                && let Ok(cache) = self.state.icon_cache.lock()
+                && let Ok(rc) = self.state.render_icon_cache.lock()
+            {
+                let start = TRICKLE_CURSOR.load(Ordering::Relaxed) % total;
+                needs_reload = (0..4_096.min(total)).any(|o| {
+                    let idx = (start + o) % total;
+                    items
+                        .get(idx)
+                        .is_some_and(|it| !cache.contains(&it.path) && !rc.contains(&it.path))
+                });
+            }
         }
 
         if needs_reload {
@@ -1518,22 +1577,24 @@ impl AppWindow {
                                 .encode_wide()
                                 .chain(std::iter::once(0))
                                 .collect();
-                            let wide_dir: Vec<u16> = target_path
-                                .parent()
-                                .map(|p| {
-                                    p.as_os_str()
-                                        .encode_wide()
-                                        .chain(std::iter::once(0))
-                                        .collect()
-                                })
-                                .unwrap_or_else(|| vec![0]);
+                            let dir_wide: Option<Vec<u16>> =
+                                crate::platform::shell::resolve_launch_working_dir(&target_path)
+                                    .map(|p| {
+                                        p.as_os_str()
+                                            .encode_wide()
+                                            .chain(std::iter::once(0))
+                                            .collect()
+                                    });
                             let res = unsafe {
                                 ShellExecuteW(
                                     None,
                                     w!("runas"),
                                     PCWSTR(wide_file.as_ptr()),
                                     PCWSTR::null(),
-                                    PCWSTR(wide_dir.as_ptr()),
+                                    dir_wide
+                                        .as_ref()
+                                        .map(|d| PCWSTR(d.as_ptr()))
+                                        .unwrap_or(PCWSTR::null()),
                                     SW_SHOW,
                                 )
                             };

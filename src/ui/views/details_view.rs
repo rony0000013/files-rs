@@ -404,7 +404,14 @@ impl MainView {
                     .items_center()
                     .justify_center()
                     .child(if !lod_fast {
-                        if let Some(icon_path) = icon_paths.get(&item.path) {
+                        if let Some(ri) = main_state.icon_render_images.get(&item.path) {
+                            img(gpui::ImageSource::Render(ri.clone()))
+                                .w(px(icon_size))
+                                .h(px(icon_size))
+                                .object_fit(gpui::ObjectFit::Contain)
+                                .rounded(px(2.0))
+                                .into_any_element()
+                        } else if let Some(icon_path) = icon_paths.get(&item.path) {
                             img(icon_path.clone())
                                 .w(px(icon_size))
                                 .h(px(icon_size))

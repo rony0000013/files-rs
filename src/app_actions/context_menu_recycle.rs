@@ -724,11 +724,24 @@ impl AppWindow {
                         .collect::<Vec<_>>()
                         .join(" ");
                     let args_w: Vec<u16> = args.encode_utf16().chain([0]).collect();
+                    let dir_wide: Option<Vec<u16>> =
+                        crate::platform::shell::resolve_launch_working_dir(&target_owned).map(
+                            |p| {
+                                p.as_os_str()
+                                    .encode_wide()
+                                    .chain(std::iter::once(0))
+                                    .collect()
+                            },
+                        );
                     let mut sei = windows::Win32::UI::Shell::SHELLEXECUTEINFOW::default();
                     sei.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::SHELLEXECUTEINFOW>() as u32;
                     sei.lpVerb = windows::core::PCWSTR(verb_w.as_ptr());
                     sei.lpFile = windows::core::PCWSTR(file_w.as_ptr());
                     sei.lpParameters = windows::core::PCWSTR(args_w.as_ptr());
+                    sei.lpDirectory = dir_wide
+                        .as_ref()
+                        .map(|d| windows::core::PCWSTR(d.as_ptr()))
+                        .unwrap_or(windows::core::PCWSTR::null());
                     sei.nShow = windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL.0;
                     unsafe {
                         let _ = windows::Win32::UI::Shell::ShellExecuteExW(&mut sei);

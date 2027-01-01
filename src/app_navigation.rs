@@ -1426,26 +1426,46 @@ impl AppWindow {
             .detach();
     }
 
-    /// Synchronize `icon_paths` for both Primary and Secondary panes from the shared LRU cache
-    /// using the parent-directory index in O(dir items).
+    /// Synchronize `icon_paths` and `icon_render_images` for both Primary and Secondary panes
+    /// from the shared LRU caches in O(dir items).
     pub fn sync_pane_icon_paths(&mut self) {
+        let main_dir = self.state.main_view.primary_path.as_path();
+        let is_dual = self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual;
+        let sec_dir = self.state.secondary_view.primary_path.as_path();
         if let Ok(cache) = self.state.icon_cache.lock() {
             let dir_index = self.state.icon_dir_index.lock();
             let mut map = crate::app_state::icon_paths_for_dir_indexed(
                 &cache,
                 &dir_index,
-                self.state.main_view.primary_path.as_path(),
+                main_dir,
             );
-            if self.state.main_view.pane_type == crate::ui::views::main_view::PaneType::Dual {
+            if is_dual {
                 let sec_map = crate::app_state::icon_paths_for_dir_indexed(
                     &cache,
                     &dir_index,
-                    self.state.secondary_view.primary_path.as_path(),
+                    sec_dir,
                 );
                 self.state.secondary_view.icon_paths = sec_map.clone();
                 map.extend(sec_map);
             }
             self.state.main_view.icon_paths = map;
+        }
+        if let Ok(rc) = self.state.render_icon_cache.lock() {
+            let mut main_ri = std::collections::HashMap::new();
+            let mut sec_ri = std::collections::HashMap::new();
+            for (path, ri) in rc.iter() {
+                let parent = path.as_path().parent();
+                if parent == Some(main_dir) {
+                    main_ri.insert(path.clone(), ri.clone());
+                } else if is_dual && parent == Some(sec_dir) {
+                    sec_ri.insert(path.clone(), ri.clone());
+                    main_ri.insert(path.clone(), ri.clone());
+                }
+            }
+            self.state.main_view.icon_render_images = main_ri;
+            if is_dual {
+                self.state.secondary_view.icon_render_images = sec_ri;
+            }
         }
     }
 
@@ -1733,12 +1753,13 @@ impl AppWindow {
                     .encode_wide()
                     .chain(std::iter::once(0))
                     .collect();
-                let dir_wide: Option<Vec<u16>> = path_buf.parent().map(|p| {
-                    p.as_os_str()
-                        .encode_wide()
-                        .chain(std::iter::once(0))
-                        .collect()
-                });
+                let dir_wide: Option<Vec<u16>> =
+                    crate::platform::shell::resolve_launch_working_dir(&path_buf).map(|p| {
+                        p.as_os_str()
+                            .encode_wide()
+                            .chain(std::iter::once(0))
+                            .collect()
+                    });
                 let open_verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
 
                 let run_shell_exec = |verb: windows::core::PCWSTR| -> Result<(), u32> {
@@ -1799,6 +1820,7 @@ impl AppWindow {
                             "The file is currently in use or locked by another program (sharing violation)."
                                 .to_string()
                         }
+                        126 => "A required DLL or module could not be found (error 126).".to_string(),
                         740 => "Administrator privileges are required to run this file.".to_string(),
                         1155 | 31 => "No app is associated with this file type.".to_string(),
                         1260 => "Blocked by Windows Group Policy or SmartScreen.".to_string(),

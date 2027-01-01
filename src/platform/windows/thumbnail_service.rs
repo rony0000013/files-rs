@@ -109,22 +109,25 @@ impl StaThumbnailPool {
     }
 }
 
+type DiskThumbWriteJob = (
+    std::sync::Arc<Vec<u8>>,
+    u32,
+    u32,
+    std::path::PathBuf,
+    Option<Box<dyn FnOnce(&std::path::Path) + Send>>,
+);
+
 /// Bounded background PNG writer that persists freshly generated thumbnails to disk
 /// off the STA COM worker threads. Uses `try_send` so disk backpressure never blocks UI.
 struct DiskThumbWriter {
-    tx: std::sync::mpsc::SyncSender<(std::sync::Arc<Vec<u8>>, u32, u32, std::path::PathBuf)>,
+    tx: std::sync::mpsc::SyncSender<DiskThumbWriteJob>,
 }
 
 impl DiskThumbWriter {
     fn global() -> &'static Self {
         static WRITER: OnceLock<DiskThumbWriter> = OnceLock::new();
         WRITER.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::sync_channel::<(
-                std::sync::Arc<Vec<u8>>,
-                u32,
-                u32,
-                std::path::PathBuf,
-            )>(512);
+            let (tx, rx) = std::sync::mpsc::sync_channel::<DiskThumbWriteJob>(512);
             let rx = std::sync::Arc::new(Mutex::new(rx));
             for i in 0..2 {
                 let rx_clone = rx.clone();
@@ -140,11 +143,14 @@ impl DiskThumbWriter {
                                 guard.recv()
                             };
                             match item {
-                                Ok((bgra, w, h, out_path)) => {
+                                Ok((bgra, w, h, out_path, on_written)) => {
                                     if ThumbnailService::save_bgra_as_fast_png(
                                         &bgra, w, h, &out_path,
                                     ) {
                                         crate::app_state::register_disk_thumb_cached(&out_path);
+                                        if let Some(cb) = on_written {
+                                            cb(&out_path);
+                                        }
                                     }
                                 }
                                 Err(_) => break,
@@ -1532,10 +1538,10 @@ impl ThumbnailService {
         })
     }
 
-    /// Zero-allocation blank-frame detector for BGRA buffers.
-    /// Rejects frames that are fully transparent or a single solid color (sampling every 64th pixel).
+    /// Validate a BGRA buffer against blank/solid frames and normalize Windows Shell
+    /// BGRX bitmaps whose alpha channel is 0 across every pixel to opaque (`alpha = 255`).
     #[inline]
-    fn is_valid_bgra_frame(bgra: &[u8]) -> bool {
+    fn normalize_bgra_alpha_and_validate(bgra: &mut [u8]) -> bool {
         let mut seen = [0u32; 5];
         let mut seen_len = 0usize;
         let mut any_opaque = false;
@@ -1556,12 +1562,24 @@ impl ThumbnailService {
                     seen[seen_len] = packed;
                     seen_len += 1;
                 }
-                if seen_len > 4 {
+                if seen_len > 4 && any_opaque {
                     return true;
                 }
             }
         }
-        seen_len > 1 && any_opaque
+        if seen_len <= 1 {
+            return false;
+        }
+        if !any_opaque {
+            let full_any_opaque = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+            if !full_any_opaque {
+                // Windows Shell BGRX bitmap with unused alpha byte: force opaque so it renders.
+                for px in bgra.as_chunks_mut::<4>().0 {
+                    px[3] = 255;
+                }
+            }
+        }
+        true
     }
 
     /// Convert raw BGRA pixels directly into a `gpui::RenderImage` with no R/B channel
@@ -1576,7 +1594,7 @@ impl ThumbnailService {
             return None;
         }
         bgra.truncate(expected);
-        if !Self::is_valid_bgra_frame(&bgra) {
+        if !Self::normalize_bgra_alpha_and_validate(&mut bgra) {
             return None;
         }
         let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, bgra)?;
@@ -1587,13 +1605,17 @@ impl ThumbnailService {
     }
 
     /// Enqueue a background PNG write without blocking the calling STA worker thread.
+    /// `on_written` runs only after the PNG is atomically renamed into place on disk.
     pub fn enqueue_async_png_write(
         bgra: std::sync::Arc<Vec<u8>>,
         w: u32,
         h: u32,
         out_path: std::path::PathBuf,
+        on_written: Option<Box<dyn FnOnce(&std::path::Path) + Send>>,
     ) {
-        let _ = DiskThumbWriter::global().tx.try_send((bgra, w, h, out_path));
+        let _ = DiskThumbWriter::global()
+            .tx
+            .try_send((bgra, w, h, out_path, on_written));
     }
 
     /// Save BGRA pixel buffer to a fast-compressed PNG file after rejecting blank/empty frames.
@@ -1609,11 +1631,10 @@ impl ThumbnailService {
         if w == 0 || h == 0 || (bgra.len() as u64) < (w as u64 * h as u64 * 4) {
             return false;
         }
-        let slice = &bgra[..(w as usize * h as usize * 4)];
-        if !Self::is_valid_bgra_frame(slice) {
+        let mut rgba = bgra[..(w as usize * h as usize * 4)].to_vec();
+        if !Self::normalize_bgra_alpha_and_validate(&mut rgba) {
             return false;
         }
-        let mut rgba = slice.to_vec();
         for ch in rgba.as_chunks_mut::<4>().0 {
             ch.swap(0, 2);
         }
@@ -2354,5 +2375,23 @@ mod cached_thumb_size_tests {
         assert!(ThumbnailService::is_cached_thumbnail_too_small(48, 48, 256, 256));
         assert!(!ThumbnailService::is_cached_thumbnail_too_small(256, 256, 256, 256));
         assert!(!ThumbnailService::is_cached_thumbnail_too_small(200, 150, 256, 256));
+    }
+
+    #[test]
+    fn test_bgra_to_render_image_fixes_all_zero_alpha_bgrx_and_rejects_blank() {
+        // Genuinely blank all-zero frame must be rejected.
+        let blank = vec![0u8; 32 * 32 * 4];
+        assert!(ThumbnailService::bgra_to_render_image(blank, 32, 32).is_none());
+
+        // Distinct BGRX pixels with alpha == 0 everywhere (Windows Shell bitmap) must be
+        // normalized to opaque (alpha = 255) and accepted as a valid RenderImage.
+        let mut bgrx = vec![0u8; 32 * 32 * 4];
+        for (i, px) in bgrx.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (i % 256) as u8;
+            px[1] = ((i * 7) % 256) as u8;
+            px[2] = ((i * 13) % 256) as u8;
+            px[3] = 0;
+        }
+        assert!(ThumbnailService::bgra_to_render_image(bgrx, 32, 32).is_some());
     }
 }

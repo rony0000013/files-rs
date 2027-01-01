@@ -145,6 +145,10 @@ pub fn prune_disk_thumbnail_cache(max_files: usize) {
 /// Scales up/down dynamically with `config.experimental.thumbnail_cache_size_limit`.
 pub const MAX_ICON_CACHE_ENTRIES: usize = 8_192;
 
+/// Maximum in-memory `RenderImage` icons retained for instant race-free rendering
+/// before async PNG writes finish landing on disk.
+pub const MAX_RENDER_ICON_CACHE_ENTRIES: usize = 512;
+
 /// Maximum number of directories retained in the stale-while-revalidate snapshot LRU.
 pub const MAX_DIR_SNAPSHOT_CACHE_ENTRIES: usize = 64;
 
@@ -388,6 +392,8 @@ pub struct AppState {
     /// LRU-bounded (configured via `thumbnail_cache_size_limit`) so session-long
     /// browsing remembers many thumbnails without unbounded RAM growth.
     pub icon_cache: Arc<Mutex<lru::LruCache<FilesPath, std::path::PathBuf>>>,
+    /// Bounded LRU cache of decoded in-memory `RenderImage` icons for instant race-free paint.
+    pub render_icon_cache: Arc<Mutex<lru::LruCache<FilesPath, std::sync::Arc<gpui::RenderImage>>>>,
     /// Parent-directory index companion to `icon_cache` for O(dir items) lookup.
     pub icon_dir_index: Arc<parking_lot::Mutex<IconDirIndex>>,
     /// In-flight thumbnail extractions currently queued or running (prevents duplicate work).
@@ -561,6 +567,9 @@ impl AppState {
             video_player: None,
             icon_cache: Arc::new(Mutex::new(lru::LruCache::new(
                 NonZeroUsize::new(thumb_limit).unwrap(),
+            ))),
+            render_icon_cache: Arc::new(Mutex::new(lru::LruCache::new(
+                NonZeroUsize::new(MAX_RENDER_ICON_CACHE_ENTRIES).unwrap(),
             ))),
             icon_dir_index: Arc::new(parking_lot::Mutex::new(IconDirIndex::default())),
             in_flight_thumbnails: Arc::new(Mutex::new(std::collections::HashSet::new())),

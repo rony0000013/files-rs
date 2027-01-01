@@ -280,6 +280,7 @@ impl MainViewState {
                             let main_state = app_state.state.pane_view(pane_focus);
                             let visible_rc = main_state.visible_items_rc();
                             let icon_paths = &app_state.state.main_view.icon_paths;
+                            let icon_render_images = &app_state.state.main_view.icon_render_images;
                             let zoom = main_state.zoom_level;
                             let live_cols = Self::grid_columns_for_width(pane_w, zoom);
                             let params = Self::grid_layout_params_for_width(pane_w, zoom, live_cols);
@@ -328,6 +329,7 @@ impl MainViewState {
                                                     sel_mode.clone(),
                                                     view.clone(),
                                                     icon_paths,
+                                                    icon_render_images,
                                                     &params,
                                                     compact,
                                                     show_extensions,
@@ -453,6 +455,7 @@ impl MainViewState {
                                     sel_mode.clone(),
                                     view.clone(),
                                     &self.icon_paths,
+                                    &self.icon_render_images,
                                     &params,
                                     compact,
                                     show_extensions,
@@ -615,6 +618,10 @@ impl MainViewState {
             crate::core::path_util::FilesPath,
             std::path::PathBuf,
         >,
+        icon_render_images: &std::collections::HashMap<
+            crate::core::path_util::FilesPath,
+            std::sync::Arc<gpui::RenderImage>,
+        >,
         params: &GridLayoutParams,
         compact: bool,
         show_extensions: bool,
@@ -670,6 +677,8 @@ impl MainViewState {
         let is_thumbnail = !is_dir && is_thumbnail_image(&extension);
         let show_checkbox = selection_mode == SelectionMode::Checkbox;
         let is_hover_select = selection_mode == SelectionMode::HoverSelect;
+        let cached_render_img: Option<std::sync::Arc<gpui::RenderImage>> =
+            icon_render_images.get(&item_path).cloned();
         let cached_icon_path: Option<std::path::PathBuf> = icon_paths.get(&item_path).cloned();
 
         let mut item_div = div()
@@ -779,7 +788,14 @@ impl MainViewState {
 
         let path_clone = item_path.clone();
         let path_for_move = item_path.clone();
-        let visual_el: AnyElement = if let Some(cached) = &cached_icon_path {
+        let visual_el: AnyElement = if let Some(ri) = cached_render_img {
+            img(gpui::ImageSource::Render(ri))
+                .w(px(icon_size_val))
+                .h(px(icon_size_val))
+                .object_fit(gpui::ObjectFit::Contain)
+                .rounded(px(2.5))
+                .into_any_element()
+        } else if let Some(cached) = &cached_icon_path {
             img(cached.clone())
                 .w(px(icon_size_val))
                 .h(px(icon_size_val))

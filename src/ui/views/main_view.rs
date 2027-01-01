@@ -87,6 +87,7 @@ impl MainViewState {
             tags_cache: std::collections::HashMap::new(),
             home_tags_cache: Vec::new(),
             icon_paths: std::collections::HashMap::new(),
+            icon_render_images: std::collections::HashMap::new(),
             home_shell_icons: std::collections::HashMap::new(),
             view_lock_enabled: false,
             zoom_level,

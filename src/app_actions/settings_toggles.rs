@@ -1689,8 +1689,13 @@ impl AppWindow {
             let mut idx = self.state.icon_dir_index.lock();
             crate::app_state::clear_icon_cache(&mut cache, &mut idx);
         }
+        if let Ok(mut rc) = self.state.render_icon_cache.lock() {
+            rc.clear();
+        }
         self.state.main_view.icon_paths.clear();
+        self.state.main_view.icon_render_images.clear();
         self.state.secondary_view.icon_paths.clear();
+        self.state.secondary_view.icon_render_images.clear();
         let cache_dir = crate::app_state::icons_cache_dir();
         let _ = std::fs::remove_dir_all(&cache_dir);
         let _ = std::fs::create_dir_all(&cache_dir);

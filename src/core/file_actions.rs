@@ -19,13 +19,21 @@ impl FileActionService {
         }
         #[cfg(windows)]
         {
-            let wide_path: Vec<u16> = path
-                .as_path()
+            let _com = crate::platform::windows_interop::ComGuard::sta();
+            let simplified = dunce::simplified(path.as_path());
+            let wide_path: Vec<u16> = simplified
                 .as_os_str()
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
             let wide_op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+            let dir_wide: Option<Vec<u16>> =
+                crate::platform::shell::resolve_launch_working_dir(simplified).map(|d| {
+                    d.as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect()
+                });
 
             unsafe {
                 ShellExecuteW(
@@ -33,7 +41,10 @@ impl FileActionService {
                     PCWSTR(wide_op.as_ptr()),
                     PCWSTR(wide_path.as_ptr()),
                     None,
-                    None,
+                    dir_wide
+                        .as_ref()
+                        .map(|d| PCWSTR(d.as_ptr()))
+                        .unwrap_or(PCWSTR::null()),
                     windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
                 );
             }

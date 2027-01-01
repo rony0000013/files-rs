@@ -320,7 +320,14 @@ impl MainViewState {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(if let Some(icon_path) = icon_paths.get(&path) {
+                    .child(if let Some(ri) = main_state.icon_render_images.get(&path) {
+                        img(gpui::ImageSource::Render(ri.clone()))
+                            .w(px(icon_size))
+                            .h(px(icon_size))
+                            .object_fit(gpui::ObjectFit::Contain)
+                            .rounded(px(2.0))
+                            .into_any_element()
+                    } else if let Some(icon_path) = icon_paths.get(&path) {
                         img(icon_path.clone())
                             .w(px(icon_size))
                             .h(px(icon_size))
@@ -1343,7 +1350,14 @@ impl MainViewState {
             format_size(item.size)
         };
 
-        let icon_el: AnyElement = if let Some(icon_path) = icon_paths.get(&path) {
+        let icon_el: AnyElement = if let Some(ri) = main_state.icon_render_images.get(&path) {
+            img(gpui::ImageSource::Render(ri.clone()))
+                .w(px(spec.icon_size))
+                .h(px(spec.icon_size))
+                .object_fit(ObjectFit::Contain)
+                .rounded(px(if is_thumb { 4.0 } else { 3.0 }))
+                .into_any_element()
+        } else if let Some(icon_path) = icon_paths.get(&path) {
             img(icon_path.clone())
                 .w(px(spec.icon_size))
                 .h(px(spec.icon_size))

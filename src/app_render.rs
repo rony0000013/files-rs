@@ -255,7 +255,7 @@ impl Render for AppWindow {
         // without cached icons (e.g. after scrolling), schedule a load.
         // This runs outside the render element tree and is idempotent.
         if !self.state.main_view.items.is_empty()
-            && self.state.main_view.items.len() > self.state.main_view.icon_paths.len()
+            && self.state.main_view.items.len() > self.state.main_view.icon_count()
         {
             // Only check every ~500ms max to avoid hammering the executor
             let now = std::time::Instant::now();

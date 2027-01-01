@@ -1184,10 +1184,14 @@ pub struct MainViewState {
     /// Lasso (rubber-band) selection state (runtime-only, not persisted)
     #[serde(skip)]
     pub lasso_state: Option<LassoState>,
-    /// Cached icon file paths for Windows Shell icons (populated by background extraction)
+    /// Cached icon file paths for Windows Shell icons (populated only once PNG exists on disk)
     #[serde(skip)]
     pub icon_paths:
         std::collections::HashMap<crate::core::path_util::FilesPath, std::path::PathBuf>,
+    /// In-memory `RenderImage` thumbnails for instant race-free paint before PNGs land on disk
+    #[serde(skip)]
+    pub icon_render_images:
+        std::collections::HashMap<crate::core::path_util::FilesPath, std::sync::Arc<gpui::RenderImage>>,
     /// Cached Windows Shell icons for Home view drives and quick-access folders
     #[serde(skip)]
     pub home_shell_icons:
@@ -1420,6 +1424,20 @@ pub struct VisibleCacheKey {
     pub is_tree_mode: bool,
     pub picker_folders_only: bool,
     pub picker_allowed_extensions: Vec<String>,
+}
+
+impl MainViewState {
+    /// Returns true if this pane has either an in-memory `RenderImage` or an on-disk PNG icon.
+    #[inline]
+    pub fn has_icon(&self, path: &crate::core::path_util::FilesPath) -> bool {
+        self.icon_render_images.contains_key(path) || self.icon_paths.contains_key(path)
+    }
+
+    /// Lower-bound count of items in this pane that already have an icon ready to render.
+    #[inline]
+    pub fn icon_count(&self) -> usize {
+        self.icon_paths.len().max(self.icon_render_images.len())
+    }
 }
 
 fn default_dual_pane_ratio() -> f32 {

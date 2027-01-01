@@ -287,12 +287,15 @@ impl AppWindow {
                             .encode_wide()
                             .chain(std::iter::once(0))
                             .collect();
-                        let dir_wide: Option<Vec<u16>> = simplified.parent().map(|par| {
-                            par.as_os_str()
-                                .encode_wide()
-                                .chain(std::iter::once(0))
-                                .collect()
-                        });
+                        let dir_wide: Option<Vec<u16>> =
+                            crate::platform::shell::resolve_launch_working_dir(simplified).map(
+                                |par| {
+                                    par.as_os_str()
+                                        .encode_wide()
+                                        .chain(std::iter::once(0))
+                                        .collect()
+                                },
+                            );
 
                         unsafe {
                             ShellExecuteW(

@@ -1682,6 +1682,115 @@ pub fn relaunch_elevated(target_path: Option<&std::path::Path>) -> Result<(), St
     }
 }
 
+/// Resolve the appropriate `lpDirectory` (working directory) for `ShellExecuteW` /
+/// `ShellExecuteExW` when launching `path`.
+///
+/// - For `.url` / `.appref-ms`: returns `None` so the Windows Shell decides.
+/// - For `.lnk` shortcuts: inspects the shortcut via `IShellLinkW`. If the shortcut defines its
+///   own `"Start in"` (`WorkingDirectory`), returns `None` so the Shell honors it. If it is empty,
+///   falls back to the shortcut target's parent directory. On COM error, returns `None` rather than
+///   overriding with the `.lnk`'s own parent directory (e.g. Desktop).
+/// - For executables (`.exe`, `.bat`, `.cmd`, `.com`, `.msi`, `.scr`): follows symlinks to the
+///   target binary's parent directory when possible, otherwise uses `path.parent()`.
+/// - For other files: returns `path.parent()` if it is an existing directory.
+pub fn resolve_launch_working_dir(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let simplified = dunce::simplified(path);
+    let ext = simplified
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+
+    match ext.as_deref() {
+        Some("url" | "appref-ms") => None,
+        Some("lnk") => {
+            #[cfg(windows)]
+            {
+                resolve_lnk_launch_working_dir(simplified)
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        }
+        Some("exe" | "bat" | "cmd" | "com" | "msi" | "scr") => {
+            let is_symlink = std::fs::symlink_metadata(simplified)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            if is_symlink
+                && let Ok(canon) = dunce::canonicalize(simplified)
+                && let Some(parent) = canon.parent().filter(|p| p.is_dir())
+            {
+                return Some(parent.to_path_buf());
+            }
+            simplified
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(std::path::Path::to_path_buf)
+        }
+        _ => simplified
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(std::path::Path::to_path_buf),
+    }
+}
+
+#[cfg(windows)]
+fn resolve_lnk_launch_working_dir(lnk_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{Interface, PCWSTR};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+
+    let _com = crate::platform::windows_interop::ComGuard::sta();
+    let lnk_wide: Vec<u16> = lnk_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let shell_link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistFile = shell_link.cast().ok()?;
+        persist.Load(PCWSTR(lnk_wide.as_ptr()), STGM_READ).ok()?;
+
+        let mut work_buf = [0u16; 1024];
+        if shell_link.GetWorkingDirectory(&mut work_buf).is_ok() {
+            let len = work_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(work_buf.len());
+            let work_dir = String::from_utf16_lossy(&work_buf[..len]);
+            if !work_dir.trim().is_empty() {
+                // Honor the shortcut's own "Start in" directory (including env vars).
+                return None;
+            }
+        }
+
+        let mut target_buf = [0u16; 1024];
+        if shell_link
+            .GetPath(&mut target_buf, std::ptr::null_mut(), 0)
+            .is_ok()
+        {
+            let len = target_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(target_buf.len());
+            let target_str = String::from_utf16_lossy(&target_buf[..len]);
+            if !target_str.trim().is_empty() {
+                let target_path = dunce::simplified(std::path::Path::new(target_str.trim()));
+                return target_path
+                    .parent()
+                    .filter(|p| p.is_dir())
+                    .map(std::path::Path::to_path_buf);
+            }
+        }
+    }
+    None
+}
+
 /// Open a protected file with UAC elevation (`runas`).
 pub fn open_file_as_admin(path: &std::path::Path) -> Result<(), String> {
     #[cfg(windows)]
@@ -1691,15 +1800,26 @@ pub fn open_file_as_admin(path: &std::path::Path) -> Result<(), String> {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+        let _com = crate::platform::windows_interop::ComGuard::sta();
+        let simplified = dunce::simplified(path);
         let verb_w: Vec<u16> = "runas\0".encode_utf16().collect();
-        let file_w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let file_w: Vec<u16> = simplified.as_os_str().encode_wide().chain([0]).collect();
+        let dir_wide: Option<Vec<u16>> = resolve_launch_working_dir(simplified).map(|d| {
+            d.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        });
         let hinst = unsafe {
             ShellExecuteW(
                 None,
                 PCWSTR(verb_w.as_ptr()),
                 PCWSTR(file_w.as_ptr()),
                 PCWSTR::null(),
-                PCWSTR::null(),
+                dir_wide
+                    .as_ref()
+                    .map(|d| PCWSTR(d.as_ptr()))
+                    .unwrap_or(PCWSTR::null()),
                 SW_SHOWNORMAL,
             )
         };
@@ -2245,5 +2365,74 @@ mod shell_property_tests {
                 OleUninitialize();
             }
         }
+    }
+
+    #[test]
+    fn test_resolve_launch_working_dir_basic_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let exe = dir.path().join("app.exe");
+        let doc = dir.path().join("notes.txt");
+        let url = dir.path().join("site.url");
+        let appref = dir.path().join("clickonce.appref-ms");
+        std::fs::write(&exe, b"").unwrap();
+        std::fs::write(&doc, b"hi").unwrap();
+        std::fs::write(&url, b"[InternetShortcut]\r\nURL=https://example.com\r\n").unwrap();
+        std::fs::write(&appref, b"").unwrap();
+
+        let expected = dunce::simplified(dir.path()).to_path_buf();
+        assert_eq!(resolve_launch_working_dir(&exe), Some(expected.clone()));
+        assert_eq!(resolve_launch_working_dir(&doc), Some(expected));
+        assert_eq!(resolve_launch_working_dir(&url), None);
+        assert_eq!(resolve_launch_working_dir(&appref), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_resolve_launch_working_dir_lnk_shortcuts() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::{Interface, PCWSTR};
+        use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+
+        let _com = crate::platform::windows_interop::ComGuard::sta();
+        let root = tempfile::TempDir::new().unwrap();
+        let lnk_dir = root.path().join("desktop");
+        let target_dir = root.path().join("install");
+        let custom_work_dir = root.path().join("workdir");
+        std::fs::create_dir_all(&lnk_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::create_dir_all(&custom_work_dir).unwrap();
+
+        let target_exe = target_dir.join("tool.exe");
+        std::fs::write(&target_exe, b"").unwrap();
+
+        let make_lnk = |lnk_path: &std::path::Path, target: &std::path::Path, work: Option<&std::path::Path>| {
+            let target_w: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+            let lnk_w: Vec<u16> = lnk_path.as_os_str().encode_wide().chain([0]).collect();
+            unsafe {
+                let sl: IShellLinkW =
+                    CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                sl.SetPath(PCWSTR(target_w.as_ptr())).unwrap();
+                if let Some(w) = work {
+                    let work_w: Vec<u16> = w.as_os_str().encode_wide().chain([0]).collect();
+                    sl.SetWorkingDirectory(PCWSTR(work_w.as_ptr())).unwrap();
+                }
+                let pf: IPersistFile = sl.cast().unwrap();
+                pf.Save(PCWSTR(lnk_w.as_ptr()), true).unwrap();
+            }
+        };
+
+        let lnk_with_work = lnk_dir.join("with_work.lnk");
+        let lnk_empty_work = lnk_dir.join("empty_work.lnk");
+        make_lnk(&lnk_with_work, &target_exe, Some(&custom_work_dir));
+        make_lnk(&lnk_empty_work, &target_exe, None);
+
+        // Shortcut with explicit WorkingDirectory must return None so ShellExecute honors it.
+        assert_eq!(resolve_launch_working_dir(&lnk_with_work), None);
+        // Shortcut without WorkingDirectory falls back to the target's directory, not Desktop.
+        assert_eq!(
+            resolve_launch_working_dir(&lnk_empty_work),
+            Some(dunce::simplified(&target_dir).to_path_buf())
+        );
     }
 }
